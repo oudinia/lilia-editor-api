@@ -61,8 +61,9 @@ public class Plan
     /// </summary>
     public static string ModelTier(string? slug) => slug?.ToLowerInvariant() switch
     {
-        "pro" or "pro_plus" => "pro",
-        "team" => "team",
+        "pro" => "pro",
+        // Pro Plus unlocks the top rank (29 Nov 2026, the owner: Pro Plus answers on Opus 5.5, which Pro can't pick).
+        "pro_plus" or "team" => "team",
         _ => "free",
     };
 }
