@@ -1,22 +1,33 @@
 @inherits LayoutComponentBase
+@implements IDisposable
+@inject NavigationManager Nav
 
+@* 29 Nov 2026 (the owner, on his phone): a bar across the top. On a computer the pages sit in it in one row; on a
+   narrow screen it shows the brand, the page's name and a Menu button that opens the links (they wrapped onto three
+   rows and pushed the page down). The menu closes when a link is chosen or on Escape. *@
 <div class="shell">
-    <nav class="side" data-testid="admin-nav">
-        <div class="brand">Lilia <span>// admin</span></div>
-        @* One column on a computer; on a phone, a 3 × 2 grid. *@
-        <div class="nav-links">
-            <NavLink href="" Match="NavLinkMatch.All" data-testid="admin-nav-overview">Overview</NavLink>
-            <NavLink href="stats" data-testid="admin-nav-stats">Stats</NavLink>
-            <NavLink href="users" data-testid="admin-nav-users">Users</NavLink>
-            <NavLink href="errors" data-testid="admin-nav-errors">Errors</NavLink>
-            <NavLink href="feedback" data-testid="admin-nav-feedback">Feedback</NavLink>
-            <NavLink href="operations" data-testid="admin-nav-operations">Operations</NavLink>
-            <NavLink href="actions" data-testid="admin-nav-actions">Actions</NavLink>
+    <nav class="side" data-testid="admin-nav" aria-label="Admin pages" @onkeydown="OnKey">
+        <div class="topbar">
+            <a class="brand" href="" data-testid="admin-nav-brand">Lilia admin</a>
+            <span class="here" data-testid="admin-nav-current">@Current</span>
+            <button type="button" class="menu-button" aria-expanded="@(open ? "true" : "false")" aria-controls="admin-menu"
+                    @onclick="() => open = !open" data-testid="admin-nav-toggle">Menu</button>
         </div>
-        <div class="side-foot">
-            <a href="https://reports.liliaeditor.com/production-status.md" target="_blank" rel="noopener" data-testid="admin-link-status">Production status</a>
-            <a href="https://errors.liliaeditor.com" target="_blank" rel="noopener" data-testid="admin-link-bugsink">Bugsink</a>
-            <AuthorizeView><Authorized><span class="who" data-testid="admin-who">@context.User.FindFirst("email")?.Value</span></Authorized></AuthorizeView>
+        <div id="admin-menu" class="menu @(open ? "open" : "")" data-testid="admin-nav-menu">
+            <div class="nav-links">
+                <NavLink href="" Match="NavLinkMatch.All" data-testid="admin-nav-overview">Overview</NavLink>
+                <NavLink href="stats" data-testid="admin-nav-stats">Stats</NavLink>
+                <NavLink href="users" data-testid="admin-nav-users">Users</NavLink>
+                <NavLink href="errors" data-testid="admin-nav-errors">Errors</NavLink>
+                <NavLink href="feedback" data-testid="admin-nav-feedback">Feedback</NavLink>
+                <NavLink href="operations" data-testid="admin-nav-operations">Operations</NavLink>
+                <NavLink href="actions" data-testid="admin-nav-actions">Actions</NavLink>
+            </div>
+            <div class="side-foot">
+                <a href="https://reports.liliaeditor.com/production-status.md" target="_blank" rel="noopener" data-testid="admin-link-status">Production status</a>
+                <a href="https://errors.liliaeditor.com" target="_blank" rel="noopener" data-testid="admin-link-bugsink">Bugsink</a>
+                <AuthorizeView><Authorized><span class="who" data-testid="admin-who">@context.User.FindFirst("email")?.Value</span></Authorized></AuthorizeView>
+            </div>
         </div>
     </nav>
     <main class="main">
@@ -29,3 +40,43 @@
     <a href="." class="reload">Reload</a>
     <span class="dismiss">🗙</span>
 </div>
+
+@code {
+    private bool open;
+
+    /// <summary>The page's name for the narrow bar, from the address's first part.</summary>
+    private string Current => PageName(Nav.ToBaseRelativePath(Nav.Uri));
+
+    internal static string PageName(string relativePath)
+    {
+        var first = relativePath.Split('?', '#')[0].Split('/', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+        return first.ToLowerInvariant() switch
+        {
+            "" => "Overview",
+            "stats" => "Stats",
+            "users" => "Users",
+            "errors" => "Errors",
+            "feedback" => "Feedback",
+            "operations" => "Operations",
+            "actions" => "Actions",
+            "documents" => "Document",
+            _ => "",
+        };
+    }
+
+    protected override void OnInitialized() => Nav.LocationChanged += OnLocationChanged;
+
+    // A link was chosen: close the menu, and show the new page's name.
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        open = false;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") open = false;
+    }
+
+    public void Dispose() => Nav.LocationChanged -= OnLocationChanged;
+}

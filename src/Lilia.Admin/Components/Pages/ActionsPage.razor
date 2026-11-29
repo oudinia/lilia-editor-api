@@ -8,14 +8,14 @@
 else if (rows.Count == 0) { <p class="muted" data-testid="admin-actions-empty">Nothing done from the console yet.</p> }
 else
 {
-    <table data-testid="admin-actions">
+    <table class="cards" data-testid="admin-actions">
         <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Account</th><th>Why</th><th>Details</th></tr></thead>
         <tbody>
             @foreach (var a in rows)
             {
-                <tr><td>@Fmt.When(a.At)</td><td>@a.AdminEmail</td><td><span class="chip">@a.Action</span></td>
-                    <td>@if (a.TargetUserId is { } t) { <a href="users/@Uri.EscapeDataString(t)">@t[..Math.Min(12, t.Length)]…</a> }</td>
-                    <td>@a.Reason</td><td><code>@a.Details</code></td></tr>
+                <tr><td data-label="When">@Fmt.When(a.At)</td><td data-label="Who">@a.AdminEmail</td><td data-label="Action"><span class="chip">@a.Action</span></td>
+                    <td data-label="Account">@if (a.TargetUserId is { } t) { <a href="users/@Uri.EscapeDataString(t)">@t[..Math.Min(12, t.Length)]…</a> }</td>
+                    <td data-label="Why">@a.Reason</td><td data-label="Details"><code>@a.Details</code></td></tr>
             }
         </tbody>
     </table>

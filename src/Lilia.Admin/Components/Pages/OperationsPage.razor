@@ -22,25 +22,25 @@ else
 
     <h2>Kinds and weights</h2>
     @if (error is not null) { <p class="error" data-testid="admin-operations-error">@error</p> }
-    <table data-testid="admin-operation-kinds">
+    <table class="cards" data-testid="admin-operation-kinds">
         <thead><tr><th>Kind</th><th>Category</th><th>Points</th><th>Per unit</th><th>Active</th><th>Used</th><th>Points used</th><th></th></tr></thead>
         <tbody>
             @foreach (var k in data.Kinds)
             {
                 var edit = edits.GetValueOrDefault(k.Code) ?? new Edit(k.Points, k.PointsPerUnit, k.UnitSize, k.Active);
                 <tr data-testid="admin-operation-kind" data-code="@k.Code">
-                    <td><strong>@k.Code</strong><br /><span class="muted">@k.Label</span></td>
-                    <td><span class="chip">@k.Category</span></td>
-                    <td><input type="number" min="0" value="@edit.Points" @onchange="e => Set(k.Code, edit with { Points = Int(e.Value) ?? 0 })" data-testid="admin-operation-points" style="width:4.5em" /></td>
-                    <td>
+                    <td data-label="Kind"><strong>@k.Code</strong><br /><span class="muted">@k.Label</span></td>
+                    <td data-label="Category"><span class="chip">@k.Category</span></td>
+                    <td data-label="Points"><input type="number" min="0" value="@edit.Points" @onchange="e => Set(k.Code, edit with { Points = Int(e.Value) ?? 0 })" data-testid="admin-operation-points" style="width:4.5em" /></td>
+                    <td data-label="Per unit">
                         <input type="number" min="0" value="@edit.PerUnit" @onchange="e => Set(k.Code, edit with { PerUnit = Int(e.Value) })" data-testid="admin-operation-per-unit" style="width:4em" />
                         per <input type="number" min="1" value="@edit.UnitSize" @onchange="e => Set(k.Code, edit with { UnitSize = Int(e.Value) })" data-testid="admin-operation-unit-size" style="width:4em" />
                         @(k.UnitName ?? "units")
                     </td>
-                    <td><input type="checkbox" checked="@edit.Active" @onchange="e => Set(k.Code, edit with { Active = e.Value is true })" data-testid="admin-operation-active" /></td>
-                    <td>@k.Count.ToString("N0")</td>
-                    <td>@k.TotalPoints.ToString("N0")</td>
-                    <td>@if (edits.ContainsKey(k.Code)) { <button @onclick="() => Save(k.Code)" data-testid="admin-operation-save">Save</button> }</td>
+                    <td data-label="Active"><input type="checkbox" checked="@edit.Active" @onchange="e => Set(k.Code, edit with { Active = e.Value is true })" data-testid="admin-operation-active" /></td>
+                    <td data-label="Used">@k.Count.ToString("N0")</td>
+                    <td data-label="Points used">@k.TotalPoints.ToString("N0")</td>
+                    <td data-label="">@if (edits.ContainsKey(k.Code)) { <button @onclick="() => Save(k.Code)" data-testid="admin-operation-save">Save</button> }</td>
                 </tr>
             }
         </tbody>
@@ -50,18 +50,18 @@ else
     @if (data.PerDay.Count == 0) { <p class="muted" data-testid="admin-operations-empty">No operations in this period.</p> }
     else
     {
-        <table data-testid="admin-operations-per-day">
+        <table class="cards" data-testid="admin-operations-per-day">
             <thead><tr><th>Day (UTC)</th><th>Operations</th><th>Points</th></tr></thead>
-            <tbody>@foreach (var d in data.PerDay) { <tr><td>@d.Day.ToString("d MMM")</td><td>@d.Count</td><td>@d.Points</td></tr> }</tbody>
+            <tbody>@foreach (var d in data.PerDay) { <tr><td data-label="Day (UTC)">@d.Day.ToString("d MMM")</td><td data-label="Operations">@d.Count</td><td data-label="Points">@d.Points</td></tr> }</tbody>
         </table>
 
         <h2>Accounts</h2>
-        <table data-testid="admin-operations-accounts">
+        <table class="cards" data-testid="admin-operations-accounts">
             <thead><tr><th>Account</th><th>Operations</th><th>Points</th></tr></thead>
             <tbody>
                 @foreach (var a in data.TopAccounts)
                 {
-                    <tr data-testid="admin-operations-account"><td><a href="users/@Uri.EscapeDataString(a.UserId)">@(a.Email ?? a.UserId)</a></td><td>@a.Count</td><td>@a.Points</td></tr>
+                    <tr data-testid="admin-operations-account"><td data-label="Account"><a href="users/@Uri.EscapeDataString(a.UserId)">@(a.Email ?? a.UserId)</a></td><td data-label="Operations">@a.Count</td><td data-label="Points">@a.Points</td></tr>
                 }
             </tbody>
         </table>
