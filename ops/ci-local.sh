@@ -35,6 +35,19 @@ fail=0
 
 build() {
   local log="$LOG_DIR/$BRANCH-build.log" t=$SECONDS
+  # No API test selected (29 Nov 2026, the chooser): build only what the remaining checks need. Nothing for a
+  # text-only change; the admin's tests for an admin change; the API (the migrations check starts it) for a model change.
+  if [ "$SEL_MODE" = none ]; then
+    if [ "$SEL_ADMIN" != 1 ] && [ "$SEL_MIGRATIONS" != 1 ]; then echo "skip build: nothing selected needs one"; return 0; fi
+    : >"$log"
+    if { [ "$SEL_ADMIN" != 1 ] || timeout 600 dotnet build -v q tests/Lilia.Admin.Tests >>"$log" 2>&1; } \
+       && { [ "$SEL_MIGRATIONS" != 1 ] || timeout 900 dotnet build -v q src/Lilia.Api >>"$log" 2>&1; }; then
+      echo "pass build $((SECONDS - t))s"; return 0
+    fi
+    echo "FAIL build $((SECONDS - t))s  ($log)"
+    grep -E "error [A-Z]+[0-9]+" "$log" | sort -u | head -10 | sed 's/^/     /'
+    return 1
+  fi
   # The API's tests build the API and everything it uses; the admin's add the admin console.
   if timeout 900 dotnet build -v q tests/Lilia.Api.Tests >"$log" 2>&1 \
      && timeout 600 dotnet build -v q tests/Lilia.Admin.Tests >>"$log" 2>&1; then
@@ -119,7 +132,21 @@ SEL_ADMIN=$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1])["admi
 SEL_MIGRATIONS=$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1])["migrations"]))' "$SEL")
 echo "selected: $SEL_MODE ($SEL_WHY); admin $SEL_ADMIN; migrations $SEL_MIGRATIONS"
 # What it should take (ops/ci-forecast.py, from each test class's measured time): a CI_ALL run is everything.
-[ "${CI_ALL:-0}" = 1 ] || python3 ops/ci-forecast.py origin/main 2>/dev/null | grep '^forecast' || true
+FORECAST=""
+[ "${CI_ALL:-0}" = 1 ] || FORECAST=$(python3 ops/ci-forecast.py origin/main 2>/dev/null | grep '^forecast' || true)
+[ -n "$FORECAST" ] && echo "$FORECAST"
+# The budget (29 Nov 2026, the owner: CI is too costly, "3 min max"): when the selected tests are forecast to take
+# longer than CI_BUDGET seconds (180), the fast lane runs instead (no database tests) and the nightly run covers the
+# rest. CI_BUDGET=0, CI_LANE=full or CI_ALL=1 run what was selected, however long.
+BUDGET=${CI_BUDGET:-180}
+if [ "$SEL_MODE" = some ] && [ "${CI_ALL:-0}" != 1 ] && [ "${CI_LANE:-auto}" != full ] && [ -z "${CI_ONLY:-}" ] && [ "$BUDGET" -gt 0 ]; then
+  FORECAST_TESTS=$(printf '%s' "$FORECAST" | sed -n 's/.*tests \([0-9][0-9]*\) s.*/\1/p')
+  if [ -n "$FORECAST_TESTS" ] && [ "$FORECAST_TESTS" -gt "$BUDGET" ]; then
+    SEL_MODE=fast
+    SEL_WHY="the selected tests were forecast at ${FORECAST_TESTS}s, over the ${BUDGET}s budget: the fast lane; every test runs nightly (CI_BUDGET=0 for the selection)"
+    echo "budget: $SEL_WHY"
+  fi
+fi
 
 if ! build; then echo "LOCAL CI: FAIL ($((SECONDS - START))s)"; exit 1; fi
 # Side by side, each into its own result file; printed in a fixed order once all three are done.
