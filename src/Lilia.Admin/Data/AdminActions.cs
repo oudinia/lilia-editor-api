@@ -116,6 +116,29 @@ public sealed class AdminActions(IDbContextFactory<LiliaDbContext> factory, IHtt
         return new(true, $"Two-step sign-in is off{(devices.Count > 0 ? $"; {devices.Count} trusted device(s) forgotten" : "")}. The account gets in within 30 seconds.");
     }
 
+    /// <summary>
+    /// The operator's word on an account, over the rule (<see cref="TestAccounts"/>, 29 Nov 2026): "real", "test", or
+    /// null to take the mark away and let the rule decide again. Counts and the Users filter follow at once.
+    /// </summary>
+    public async Task<ActionResult> SetAccountMarkAsync(string admin, string userId, string? mark, string? reason, CancellationToken ct = default)
+    {
+        if (CheckReason(reason) is { } bad) return new(false, bad);
+        if (mark is not (null or AccountMark.Real or AccountMark.Test)) return new(false, "Mark an account as real or as test.");
+        await using var db = await factory.CreateDbContextAsync(ct);
+        if (!await db.Users.AnyAsync(u => u.Id == userId, ct)) return new(false, "No such account.");
+        var current = await db.AccountMarks.AsTracking().FirstOrDefaultAsync(m => m.UserId == userId, ct);
+        if (current?.Kind == mark) return new(false, mark is null ? "This account has no mark: the rule already decides." : $"Already marked as {mark}.");
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var before = current?.Kind ?? "rule";
+        if (mark is null) db.AccountMarks.Remove(current!);
+        else if (current is null) db.AccountMarks.Add(new AccountMark { UserId = userId, Kind = mark, AdminEmail = admin, CreatedAt = Now });
+        else { current.Kind = mark; current.AdminEmail = admin; current.CreatedAt = Now; }
+        Log(db, admin, "account_mark", userId, reason!, new { from = before, to = mark ?? "rule" });
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return new(true, mark is null ? "Mark removed: the rule decides again." : $"Marked as a {mark} account.");
+    }
+
     /// <summary>Through the API's own endpoint, so it is the same email people get.</summary>
     public async Task<ActionResult> ResendVerificationAsync(string admin, string userId, string? reason, CancellationToken ct = default)
     {

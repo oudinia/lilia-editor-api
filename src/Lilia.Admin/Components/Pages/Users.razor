@@ -2,11 +2,19 @@
 @inject AdminQueries Queries
 
 <PageTitle>Users · Lilia admin</PageTitle>
+@* 29 Nov 2026: real accounts by default, test accounts (Data/TestAccounts) behind a filter and badged; the search
+   takes a part of the id; "Joined" says its time zone (the Overview counts new accounts in UTC). *@
 <h1>Users</h1>
 <form class="search" @onsubmit="Search" data-testid="admin-users-search">
     <input @bind="q" placeholder="Email, name or id" aria-label="Search accounts" data-testid="admin-users-q" />
     <button type="submit" data-testid="admin-users-go">Search</button>
 </form>
+<div class="filters" data-testid="admin-users-filter">
+    @foreach (var f in new[] { AccountFilter.All, AccountFilter.Real, AccountFilter.Test })
+    {
+        <button class="@(f == filter ? "on" : "")" @onclick="() => Show(f)" data-testid="admin-users-filter-option" data-filter="@f.ToString().ToLowerInvariant()">@f@(counts is { } c ? $" ({(f == AccountFilter.All ? c.Real + c.Test : f == AccountFilter.Real ? c.Real : c.Test)})" : "")</button>
+    }
+</div>
 
 @if (rows is null)
 {
@@ -14,17 +22,17 @@
 }
 else if (rows.Count == 0)
 {
-    <p class="muted" data-testid="admin-users-empty">No account matches.</p>
+    <p class="muted" data-testid="admin-users-empty">@(filter == AccountFilter.All ? "No account matches." : $"No {filter.ToString().ToLowerInvariant()} account matches: try All.")</p>
 }
 else
 {
     <table data-testid="admin-users">
-        <thead><tr><th>Email</th><th>Name</th><th>Plan</th><th>Documents</th><th>Last active</th><th>Joined</th></tr></thead>
+        <thead><tr><th>Email</th><th>Name</th><th>Plan</th><th>Documents</th><th>Last active</th><th>Joined (Paris time)</th></tr></thead>
         <tbody>
             @foreach (var u in rows)
             {
                 <tr data-testid="admin-user-row" data-user-id="@u.Id">
-                    <td><a href="users/@Uri.EscapeDataString(u.Id)" data-testid="admin-user-open">@u.Email</a>@if (u.DeletionRequested) { <span class="chip warn">closing</span> }</td>
+                    <td><a href="users/@Uri.EscapeDataString(u.Id)" data-testid="admin-user-open">@u.Email</a>@if (u.Test) { <span class="chip test" data-testid="admin-user-test-badge" title="@(u.Mark is null ? "By the rule: the address or the staff list" : "Marked by an operator")">Test</span> }@if (u.DeletionRequested) { <span class="chip warn">closing</span> }</td>
                     <td>@u.Name</td>
                     <td>@(u.Plan ?? "free")</td>
                     <td class="num">@u.Documents</td>
@@ -38,7 +46,14 @@ else
 
 @code {
     private string? q;
+    private AccountFilter filter = AccountFilter.Real;
+    private (int Real, int Test)? counts;
     private IReadOnlyList<UserRow>? rows;
-    protected override async Task OnInitializedAsync() => rows = await Queries.UsersAsync(null);
-    private async Task Search() => rows = await Queries.UsersAsync(q);
+    protected override async Task OnInitializedAsync()
+    {
+        counts = await Queries.AccountCountsAsync();
+        rows = await Queries.UsersAsync(null, filter);
+    }
+    private async Task Search() => rows = await Queries.UsersAsync(q, filter);
+    private async Task Show(AccountFilter f) { filter = f; await Search(); }
 }

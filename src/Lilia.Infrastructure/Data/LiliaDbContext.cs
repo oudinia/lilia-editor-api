@@ -122,6 +122,7 @@ public class LiliaDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<BlockValidation> BlockValidations => Set<BlockValidation>();
     public DbSet<BlockShape> BlockShapes => Set<BlockShape>();
     public DbSet<AdminAction> AdminActions => Set<AdminAction>();
+    public DbSet<AccountMark> AccountMarks => Set<AccountMark>();
     public DbSet<TwoStepCode> TwoStepCodes => Set<TwoStepCode>();
     public DbSet<TrustedDevice> TrustedDevices => Set<TrustedDevice>();
     public DbSet<DocumentSubmission> DocumentSubmissions => Set<DocumentSubmission>();

@@ -5,12 +5,22 @@ namespace Lilia.Admin.Data;
 
 public sealed record DayCount(DateOnly Day, int Count);
 
+/// <summary>
+/// The Overview's numbers. Since 29 Nov 2026 each says what it counts: the account numbers (<c>Users</c>, the new
+/// ones, the sign-ups by day, the active authors) are real accounts only, with the test accounts beside them
+/// (<c>TestUsers</c>, see <see cref="TestAccounts"/>); "new" is given both ways it was being read, over the last
+/// 24 hours and since midnight UTC; documents are the live ones (not in the Trash, not the playground) with the
+/// Trash apart, and blocks are those documents' blocks; import jobs keep failed and stuck apart.
+/// </summary>
 public sealed record Overview(
     int Users, int NewUsers24h, int NewUsers7d, IReadOnlyList<DayCount> SignupsByDay,
     int ActiveAuthors7d, int DocumentsCreated7d,
     int AskRequests7d, long AskTokens7d, int AskFailed7d,
     int Compiles7d, int CompilesFailed7d, int ImportErrors7d,
     int JobsFailed7d, int JobsStuck, int FeedbackNew,
+    int TestUsers = 0, int NewUsersToday = 0,
+    int LiveDocuments = 0, int TrashedDocuments = 0, long LiveBlocks = 0,
+    int ImportJobsFailed7d = 0, int ImportJobsStuck = 0,
     AiSpend? AiSpend = null);
 
 /// <summary>
@@ -20,7 +30,8 @@ public sealed record Overview(
 /// </summary>
 public sealed record AiSpend(decimal MonthUsd, decimal FreeUsd, decimal CapUsd, decimal FreeCapUsd);
 
-public sealed record UserRow(string Id, string Email, string? Name, DateTime CreatedAt, int Documents, DateTime? LastActive, string? Plan, bool DeletionRequested, bool Suspended = false, bool TwoStep = false);
+public sealed record UserRow(string Id, string Email, string? Name, DateTime CreatedAt, int Documents, DateTime? LastActive, string? Plan, bool DeletionRequested, bool Suspended = false, bool TwoStep = false,
+    bool Test = false, string? Mark = null);
 
 /// <summary>No title: titles can be sensitive and stay hidden unless the author grants it (17 Oct).</summary>
 public sealed record DocumentRow(Guid Id, DateTime CreatedAt, DateTime UpdatedAt, bool Deleted, int Blocks);
@@ -50,13 +61,21 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
 
     public static readonly string[] FeedbackStatuses = ["new", "acknowledged", "in-progress", "resolved", "dismissed"];
 
+    /// <summary>A job still "processing" after this long is stuck.</summary>
+    public static readonly TimeSpan StuckAfter = TimeSpan.FromMinutes(30);
+
+    private readonly TestAccountRule _rule = new(configuration);
+
     public async Task<Overview> OverviewAsync(CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var now = clock.GetUtcNow().UtcDateTime;
         var d1 = now.AddDays(-1); var d7 = now.AddDays(-7); var d14 = now.Date.AddDays(-13);
 
-        var signups = await db.Users.AsNoTracking().Where(u => u.CreatedAt >= d14)
+        // Real accounts only (29 Nov 2026): the test accounts are counted beside them, not in them.
+        var real = db.Users.AsNoTracking().Where(_rule.Real(db));
+        var testIds = await _rule.TestIdsAsync(db, ct);
+        var signups = await real.Where(u => u.CreatedAt >= d14)
             .GroupBy(u => u.CreatedAt.Date).Select(g => new { g.Key, Count = g.Count() }).ToListAsync(ct);
         var byDay = Enumerable.Range(0, 14).Select(i => d14.AddDays(i))
             .Select(day => new DayCount(DateOnly.FromDateTime(day), signups.FirstOrDefault(s => s.Key == day)?.Count ?? 0))
@@ -64,15 +83,18 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
 
         var ask = db.AiRequests.AsNoTracking().Where(r => r.CreatedAt >= d7);
         var compiles = db.LaTeXCompilationEvents.AsNoTracking().Where(e => e.OccurredAt >= d7);
-        var stuckBefore = now.AddMinutes(-30);
+        var stuckBefore = now - StuckAfter;
+        var importJobs = db.Jobs.AsNoTracking().Where(j => j.JobType.ToUpper().StartsWith("IMPORT"));
+        // Live = not in the Trash (the model's own filter on Documents) and not the playground.
+        var live = db.Documents.AsNoTracking().Where(d => !d.IsPlayground);
 
         return new Overview(
-            Users: await db.Users.CountAsync(ct),
-            NewUsers24h: await db.Users.CountAsync(u => u.CreatedAt >= d1, ct),
-            NewUsers7d: await db.Users.CountAsync(u => u.CreatedAt >= d7, ct),
+            Users: await real.CountAsync(ct),
+            NewUsers24h: await real.CountAsync(u => u.CreatedAt >= d1, ct),
+            NewUsers7d: await real.CountAsync(u => u.CreatedAt >= d7, ct),
             SignupsByDay: byDay,
-            ActiveAuthors7d: await db.Documents.AsNoTracking().Where(d => d.UpdatedAt >= d7 && d.DeletedAt == null)
-                .Select(d => d.OwnerId).Distinct().CountAsync(ct),
+            ActiveAuthors7d: (await db.Documents.AsNoTracking().Where(d => d.UpdatedAt >= d7 && d.DeletedAt == null)
+                .Select(d => d.OwnerId).Distinct().ToListAsync(ct)).Count(id => !testIds.Contains(id)),
             DocumentsCreated7d: await db.Documents.CountAsync(d => d.CreatedAt >= d7 && !d.IsPlayground, ct),
             AskRequests7d: await ask.CountAsync(ct),
             AskTokens7d: await ask.SumAsync(r => (long)r.PromptTokens + r.CompletionTokens, ct),
@@ -84,6 +106,13 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
             JobsFailed7d: await db.Jobs.CountAsync(j => j.CreatedAt >= d7 && j.Status.ToLower() == "failed", ct),
             JobsStuck: await db.Jobs.CountAsync(j => (j.Status.ToLower() == "pending" || j.Status.ToLower() == "processing") && j.UpdatedAt < stuckBefore, ct),
             FeedbackNew: await db.Feedback.CountAsync(f => f.Status == "new", ct),
+            TestUsers: testIds.Count,
+            NewUsersToday: await real.CountAsync(u => u.CreatedAt >= now.Date, ct),
+            LiveDocuments: await live.CountAsync(ct),
+            TrashedDocuments: await db.Documents.IgnoreQueryFilters().CountAsync(d => d.DeletedAt != null && !d.IsPlayground, ct),
+            LiveBlocks: await db.Blocks.LongCountAsync(b => live.Any(d => d.Id == b.DocumentId), ct),
+            ImportJobsFailed7d: await importJobs.CountAsync(j => j.CreatedAt >= d7 && j.Status.ToLower() == "failed", ct),
+            ImportJobsStuck: await importJobs.CountAsync(j => j.Status.ToLower() == "processing" && j.UpdatedAt < stuckBefore, ct),
             AiSpend: await AiSpendAsync(db, now, ct));
     }
 
@@ -96,24 +125,37 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
         var monthStart = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc);
         var spends = db.AiCreditLedger.AsNoTracking().Where(l => l.Reason == "spend" && l.CreatedAt >= monthStart);
         var paid = db.UserPlans.Where(p => p.Status == "active" && p.Plan!.Slug != "free").Select(p => p.UserId);
-        var staff = configuration?.GetSection("Entitlements:StaffUserIds").Get<string[]>() ?? [];
+        var staff = _rule.StaffIds.ToArray();
         var all = -(await spends.SumAsync(l => (int?)l.Delta, ct) ?? 0);
         var free = -(await spends.Where(l => !paid.Contains(l.UserId) && !staff.Contains(l.UserId)).SumAsync(l => (int?)l.Delta, ct) ?? 0);
         return new AiSpend(all * UsdPerCredit, free * UsdPerCredit,
             configuration?.GetValue("AI:MonthlyBudgetUsd", 0m) ?? 0m, configuration?.GetValue("AI:FreeMonthlyBudgetUsd", 0m) ?? 0m);
     }
 
-    /// <summary>Accounts, newest first; <paramref name="q"/> matches the email, the name or the id.</summary>
-    public async Task<IReadOnlyList<UserRow>> UsersAsync(string? q, int take = 50, CancellationToken ct = default)
+    /// <summary>
+    /// Accounts, newest first; <paramref name="q"/> matches a part of the email, the name or the id (29 Nov 2026: the
+    /// id only matched typed in full, so <c>bc48a1e9</c> didn't find <c>user-live-bc48a1e9-…</c>);
+    /// <paramref name="filter"/> keeps real accounts, test accounts or both (<see cref="TestAccounts"/>).
+    /// </summary>
+    public async Task<IReadOnlyList<UserRow>> UsersAsync(string? q, AccountFilter filter = AccountFilter.Real, int take = 50, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var users = db.Users.AsNoTracking();
+        var users = _rule.Apply(db.Users.AsNoTracking(), db, filter);
         if (!string.IsNullOrWhiteSpace(q))
         {
-            var like = $"%{q.Trim()}%";
-            users = users.Where(u => EF.Functions.ILike(u.Email, like) || (u.Name != null && EF.Functions.ILike(u.Name, like)) || u.Id == q.Trim());
+            // What was typed, taken literally: a "_" or "%" in it is not a wildcard.
+            var like = $"%{q.Trim().Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_")}%";
+            users = users.Where(u => EF.Functions.ILike(u.Email, like) || (u.Name != null && EF.Functions.ILike(u.Name, like)) || EF.Functions.ILike(u.Id, like));
         }
         return await Rows(db, users.OrderByDescending(u => u.CreatedAt).Take(take), ct);
+    }
+
+    /// <summary>How many accounts are real and how many test, for the Users list's filter.</summary>
+    public async Task<(int Real, int Test)> AccountCountsAsync(CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var test = await db.Users.CountAsync(_rule.Test(db), ct);
+        return (await db.Users.CountAsync(ct) - test, test);
     }
 
     public async Task<UserDetail?> UserAsync(string id, CancellationToken ct = default)
@@ -192,7 +234,7 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
         return true;
     }
 
-    private static async Task<IReadOnlyList<UserRow>> Rows(LiliaDbContext db, IQueryable<Lilia.Core.Entities.User> users, CancellationToken ct)
+    private async Task<IReadOnlyList<UserRow>> Rows(LiliaDbContext db, IQueryable<Lilia.Core.Entities.User> users, CancellationToken ct)
     {
         var list = await users.Select(u => new
         {
@@ -201,7 +243,9 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
             LastActive = db.Documents.Where(d => d.OwnerId == u.Id).Max(d => (DateTime?)d.UpdatedAt),
             Plan = db.UserPlans.Where(p => p.UserId == u.Id && p.Status == "active")
                 .Join(db.Plans, p => p.PlanId, pl => pl.Id, (p, pl) => pl.Slug).FirstOrDefault(),
+            Mark = db.AccountMarks.Where(m => m.UserId == u.Id).Select(m => m.Kind).FirstOrDefault(),
         }).ToListAsync(ct);
-        return list.Select(u => new UserRow(u.Id, u.Email, u.Name, u.CreatedAt, u.Documents, u.LastActive, u.Plan, u.Deletion, u.Suspended, u.TwoStepEnabled)).ToList();
+        return list.Select(u => new UserRow(u.Id, u.Email, u.Name, u.CreatedAt, u.Documents, u.LastActive, u.Plan, u.Deletion, u.Suspended, u.TwoStepEnabled,
+            Test: _rule.IsTest(u.Email, u.Id, u.Mark), Mark: u.Mark)).ToList();
     }
 }

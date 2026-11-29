@@ -18,7 +18,8 @@ public class AdminQueriesTests(AdminFixture fx)
         await using var db = fx.CreateDbContext();
         var id = $"adm-{tag}-{Guid.NewGuid():N}"[..28];
         var now = DateTime.UtcNow;
-        db.Users.Add(new User { Id = id, Email = $"{id}@lilia.test", Name = $"Author {tag}", CreatedAt = now, UpdatedAt = now });
+        // A real person's address: @lilia.test is a test account since 29 Nov 2026 and isn't in the account counts.
+        db.Users.Add(new User { Id = id, Email = $"{id}@example.org", Name = $"Author {tag}", CreatedAt = now, UpdatedAt = now });
         var doc = new Document { Id = Guid.NewGuid(), OwnerId = id, Title = $"Paper by {tag}", CreatedAt = now, UpdatedAt = now };
         db.Documents.Add(doc);
         for (var i = 0; i < failedCompiles; i++)
@@ -41,6 +42,8 @@ public class AdminQueriesTests(AdminFixture fx)
 
         (after.Users - before.Users).Should().Be(1);
         (after.NewUsers24h - before.NewUsers24h).Should().Be(1);
+        (after.NewUsersToday - before.NewUsersToday).Should().Be(1, "created now, so since midnight UTC too");
+        (after.LiveDocuments - before.LiveDocuments).Should().Be(1);
         (after.DocumentsCreated7d - before.DocumentsCreated7d).Should().Be(1);
         (after.CompilesFailed7d - before.CompilesFailed7d).Should().Be(2);
         after.SignupsByDay.Should().HaveCount(14);

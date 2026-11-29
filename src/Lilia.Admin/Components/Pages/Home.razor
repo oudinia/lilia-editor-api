@@ -3,7 +3,10 @@
 
 <PageTitle>Overview · Lilia admin</PageTitle>
 <h1>Overview</h1>
-<p class="lede">The last 7 days. Nothing here shows what people write.</p>
+@* 29 Nov 2026: each number says what it counts. Accounts are real accounts, with the test accounts beside them
+   (Data/TestAccounts); "new" is given over the last 24 hours and since midnight UTC, the two ways it was read;
+   documents are the live ones, the Trash apart; import jobs keep failed and stuck apart. *@
+<p class="lede">The last 7 days. Accounts are real accounts: test accounts (Lilia's own, the launch bot's, staff) are counted apart. Nothing here shows what people write.</p>
 
 @if (o is null)
 {
@@ -12,13 +15,17 @@
 else
 {
     <section class="tiles" data-testid="admin-overview">
-        <Tile Label="Accounts" Value="@o.Users" Note="@($"{o.NewUsers24h} new today, {o.NewUsers7d} this week")" Id="users" />
-        <Tile Label="Active authors" Value="@o.ActiveAuthors7d" Note="edited a document this week" Id="active" />
-        <Tile Label="Documents created" Value="@o.DocumentsCreated7d" Id="documents" />
+        <Tile Label="Real accounts" Value="@o.Users" Note="@($"+ {o.TestUsers} test accounts, not counted here")" Id="users" Href="users" />
+        <Tile Label="New real accounts" Value="@o.NewUsers24h" Note="@($"last 24 hours · {o.NewUsersToday} today (UTC) · {o.NewUsers7d} in the last 7 days")" Id="new-users" />
+        <Tile Label="Active authors" Value="@o.ActiveAuthors7d" Note="real accounts that edited a document in the last 7 days" Id="active" />
+        <Tile Label="Live documents" Value="@o.LiveDocuments" Note="@($"every account · {Fmt.Number(o.LiveBlocks)} blocks · {o.TrashedDocuments} more in the Trash")" Id="live-documents" />
+        <Tile Label="Documents created" Value="@o.DocumentsCreated7d" Note="last 7 days, every account" Id="documents" />
         <Tile Label="Ask Lilia requests" Value="@o.AskRequests7d" Note="@($"{Fmt.Number(o.AskTokens7d)} tokens · {o.AskFailed7d} failed")" Id="ask" Warn="@(o.AskFailed7d > 0)" />
         <Tile Label="Compiles" Value="@o.Compiles7d" Note="@($"{o.CompilesFailed7d} failed")" Id="compiles" Warn="@(o.CompilesFailed7d > 0)" />
         <Tile Label="Import errors" Value="@o.ImportErrors7d" Id="imports" Warn="@(o.ImportErrors7d > 0)" />
-        <Tile Label="Jobs" Value="@o.JobsFailed7d" Note="@($"failed · {o.JobsStuck} stuck now")" Id="jobs" Warn="@(o.JobsFailed7d + o.JobsStuck > 0)" />
+        <Tile Label="Jobs" Value="@o.JobsFailed7d" Note="@($"failed, every type · {o.JobsStuck} stuck now")" Id="jobs" Warn="@(o.JobsFailed7d + o.JobsStuck > 0)" />
+        <Tile Label="Import jobs failed" Value="@o.ImportJobsFailed7d" Note="last 7 days" Id="import-jobs-failed" Warn="@(o.ImportJobsFailed7d > 0)" Href="errors" />
+        <Tile Label="Import jobs stuck" Value="@o.ImportJobsStuck" Note="processing for more than 30 minutes, now" Id="import-jobs-stuck" Warn="@(o.ImportJobsStuck > 0)" />
         @if (o.AiSpend is { } ai)
         {
             <Tile Label="AI spend this month" Text="@Usd(ai.MonthUsd)" Id="ai-spend"
@@ -28,7 +35,7 @@ else
         <Tile Label="New feedback" Value="@o.FeedbackNew" Note="waiting for triage" Id="feedback" Warn="@(o.FeedbackNew > 0)" Href="feedback" />
     </section>
 
-    <h2>Sign-ups, last 14 days</h2>
+    <h2>Sign-ups by day (UTC), last 14 days, real accounts</h2>
     <div class="bars" data-testid="admin-signups">
         @{ var max = Math.Max(1, o.SignupsByDay.Max(d => d.Count)); }
         @foreach (var d in o.SignupsByDay)

@@ -21,14 +21,15 @@ public class AdminStatsTests(AdminFixture fx)
         await using (var db = fx.CreateDbContext())
         {
             foreach (var id in new[] { asker, exporter })
-                db.Users.Add(new User { Id = id, Email = $"{id}@lilia.test", CreatedAt = now, UpdatedAt = now });
+                db.Users.Add(new User { Id = id, Email = $"{id}@example.org", CreatedAt = now, UpdatedAt = now });
             db.AiRequests.Add(new AiRequest
             {
                 Id = Guid.NewGuid(), UserId = asker, Purpose = "rephrase", Provider = "anthropic", Model = "test-model",
                 PromptHash = "x", PromptTokens = 100, CompletionTokens = 50, Status = "success", LatencyMs = 1200, CreatedAt = now,
             });
             db.Documents.Add(new Document { Id = Guid.NewGuid(), OwnerId = exporter, Title = "Exported", CreatedAt = now, UpdatedAt = now });
-            db.Jobs.Add(new Job { Id = Guid.NewGuid(), TenantId = exporter, UserId = exporter, JobType = "EXPORT", Status = "completed", TargetFormat = "pdf", CreatedAt = now, UpdatedAt = now });
+            // An export is an operation (29 Nov 2026: the count read jobs, where exports make no row).
+            db.Operations.Add(new Operation { Id = Guid.NewGuid(), UserId = exporter, Kind = "export.pdf", Format = "pdf", Source = "screens", Points = 5, CreatedAt = now });
             await db.SaveChangesAsync();
         }
 
@@ -54,7 +55,7 @@ public class AdminStatsTests(AdminFixture fx)
         var now = DateTime.UtcNow;
         await using (var db = fx.CreateDbContext())
         {
-            db.Users.Add(new User { Id = id, Email = $"{id}@lilia.test", CreatedAt = now, UpdatedAt = now });
+            db.Users.Add(new User { Id = id, Email = $"{id}@example.org", CreatedAt = now, UpdatedAt = now });
             db.UserOnboarding.Add(new UserOnboarding
             {
                 UserId = id, CreatedAt = now, VerifiedAt = now, FirstDocumentAt = now, FirstDocumentRoute = "template",
@@ -66,7 +67,7 @@ public class AdminStatsTests(AdminFixture fx)
         using var scope = fx.Factory.Services.CreateScope();
         var s = await scope.ServiceProvider.GetRequiredService<AdminStats>().StatsAsync(7);
 
-        foreach (var step in new[] { "Confirmed their address", "Finished or skipped the tour", "First clean check", "Exported" })
+        foreach (var step in new[] { "Confirmed their address", "Finished or skipped the tour", AdminStats.CleanCheckStep, "Exported" })
             s.Funnel.Single(f => f.Name == step).Count.Should().BeGreaterThanOrEqualTo(1, step);
         s.FirstRoutes.Should().Contain(r => r.Name == "template" && r.Count >= 1);
     }

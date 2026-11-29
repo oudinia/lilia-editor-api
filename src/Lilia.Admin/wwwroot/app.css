@@ -93,6 +93,8 @@ tr.dim td { color: var(--dim); }
 .chip { display: inline-block; font: 600 10.5px/1.6 var(--mono); text-transform: uppercase; letter-spacing: .08em; padding: 0 8px; border-radius: 99px;
         background: rgba(34, 211, 238, .1); color: var(--cyan); border: 1px solid rgba(34, 211, 238, .3); margin-left: 6px; }
 .chip.warn { background: rgba(251, 191, 36, .1); color: var(--amber); border-color: rgba(251, 191, 36, .35); }
+/* A test account, not a real user (29 Nov 2026). */
+.chip.test { background: rgba(167, 139, 250, .12); color: #c4b5fd; border-color: rgba(167, 139, 250, .4); }
 
 /* Controls */
 .search { display: flex; gap: 8px; margin: 12px 0 18px; max-width: 560px; }

@@ -3,6 +3,8 @@
 @inject NavigationManager Nav
 
 <PageTitle>Stats · Lilia admin</PageTitle>
+@* 29 Nov 2026: the account numbers are real accounts only (Data/TestAccounts), the test accounts counted beside;
+   exports come from the operations log, split by where they were asked; the funnel says which check it counts. *@
 <h1>Stats</h1>
 <p class="lede">Trends, active accounts, who stays, what is used and how fast. An account is active on a day when it saved, asked Lilia, compiled, imported or exported, or created a document. Nothing here reads what people write.</p>
 
@@ -19,6 +21,7 @@
 }
 else
 {
+    <p class="muted" data-testid="admin-stats-accounts-note">Sign-ups, active accounts, cohorts, the funnel, plans and the most active accounts count real accounts only: @s.TestAccounts test accounts (Lilia's own, the launch bot's, staff) are left out. Documents, requests, compiles, exports and imports count everything done, by any account. Days are UTC days.</p>
     <section class="tiles" data-testid="admin-stats-kpis">
         @foreach (var k in s.Kpis)
         {
@@ -65,7 +68,7 @@ else
     </table>
 
     <h2>From sign-up to first export</h2>
-    <p class="muted">Accounts that signed up in this period, and how far they went.</p>
+    <p class="muted">Real accounts that signed up in this period, and how far they went. "First clean check" is recorded by the web editor only; a check asked through the connector (clean or not) has its own row.</p>
     <div class="funnel" data-testid="admin-funnel">
         @{ var top = Math.Max(1, s.Funnel[0].Count); }
         @foreach (var f in s.Funnel)
@@ -93,14 +96,18 @@ else
         </section>
         <section>
             <h2>Exports, by format</h2>
-            <BarList Rows="s.Exports" Label="Format" ExtraLabel="Failed" Id="exports" Empty="No export in this period." />
+            <BarList Rows="s.Exports" Label="Format" ExtraLabel="Through the connector" Id="exports" Empty="No export in this period." />
+        </section>
+        <section>
+            <h2>Exports, by where they were asked</h2>
+            <BarList Rows="s.ExportsBySource" Label="Source" Id="exports-source" Empty="No export in this period." />
         </section>
         <section>
             <h2>Imports, by format</h2>
             <BarList Rows="s.Imports" Label="Format" ExtraLabel="Failed" Id="imports" Empty="No import in this period." />
         </section>
         <section>
-            <h2>Accounts by plan</h2>
+            <h2>Real accounts by plan</h2>
             <BarList Rows="s.Plans" Label="Plan" Id="plans" />
         </section>
         <section>
