@@ -38,10 +38,13 @@ build() {
   # No API test selected (29 Nov 2026, the chooser): build only what the remaining checks need. Nothing for a
   # text-only change; the admin's tests for an admin change; the API (the migrations check starts it) for a model change.
   if [ "$SEL_MODE" = none ]; then
-    if [ "$SEL_ADMIN" != 1 ] && [ "$SEL_MIGRATIONS" != 1 ]; then echo "skip build: nothing selected needs one"; return 0; fi
+    if [ "$SEL_ADMIN" != 1 ] && [ "$SEL_MIGRATIONS" != 1 ] && [ "$SEL_BUILD" != 1 ]; then echo "skip build: only text or scripts changed"; return 0; fi
     : >"$log"
+    # The admin's tests when the admin changed; the API itself (not its 7,000 tests) for any other code or model change.
+    local api=0; [ "$SEL_MIGRATIONS" = 1 ] && api=1
+    [ "$SEL_BUILD" = 1 ] && [ "$SEL_ADMIN" != 1 ] && api=1
     if { [ "$SEL_ADMIN" != 1 ] || timeout 600 dotnet build -v q tests/Lilia.Admin.Tests >>"$log" 2>&1; } \
-       && { [ "$SEL_MIGRATIONS" != 1 ] || timeout 900 dotnet build -v q src/Lilia.Api >>"$log" 2>&1; }; then
+       && { [ "$api" != 1 ] || timeout 900 dotnet build -v q src/Lilia.Api >>"$log" 2>&1; }; then
       echo "pass build $((SECONDS - t))s"; return 0
     fi
     echo "FAIL build $((SECONDS - t))s  ($log)"
@@ -130,22 +133,29 @@ SEL_WHY=$(python3 -c 'import json,sys; print("; ".join(json.loads(sys.argv[1])["
 SEL_FILTER=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["filter"])' "$SEL")
 SEL_ADMIN=$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1])["admin"]))' "$SEL")
 SEL_MIGRATIONS=$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1])["migrations"]))' "$SEL")
+SEL_BUILD=$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1]).get("build", True)))' "$SEL")
 echo "selected: $SEL_MODE ($SEL_WHY); admin $SEL_ADMIN; migrations $SEL_MIGRATIONS"
 # What it should take (ops/ci-forecast.py, from each test class's measured time): a CI_ALL run is everything.
 FORECAST=""
 [ "${CI_ALL:-0}" = 1 ] || FORECAST=$(python3 ops/ci-forecast.py origin/main 2>/dev/null | grep '^forecast' || true)
 [ -n "$FORECAST" ] && echo "$FORECAST"
-# The budget (29 Nov 2026, the owner: CI is too costly, "3 min max"): when the selected tests are forecast to take
-# longer than CI_BUDGET seconds (180), the fast lane runs instead (no database tests) and the nightly run covers the
-# rest. CI_BUDGET=0, CI_LANE=full or CI_ALL=1 run what was selected, however long.
+# The budget (29 Nov 2026, the owner: CI is too costly, "3 min max", "dependency checks, not full run"): when the
+# selected tests are forecast over CI_BUDGET seconds (180), the dependency check is narrowed, first to the direct users
+# of what changed (depth 1), then to the tests that name it (depth 0). CI_BUDGET=0, CI_LANE=full or CI_ALL=1: no narrowing.
 BUDGET=${CI_BUDGET:-180}
+forecast_tests() { printf '%s' "$1" | sed -n 's/.*tests \([0-9][0-9]*\) s.*/\1/p'; }
 if [ "$SEL_MODE" = some ] && [ "${CI_ALL:-0}" != 1 ] && [ "${CI_LANE:-auto}" != full ] && [ -z "${CI_ONLY:-}" ] && [ "$BUDGET" -gt 0 ]; then
-  FORECAST_TESTS=$(printf '%s' "$FORECAST" | sed -n 's/.*tests \([0-9][0-9]*\) s.*/\1/p')
-  if [ -n "$FORECAST_TESTS" ] && [ "$FORECAST_TESTS" -gt "$BUDGET" ]; then
-    SEL_MODE=fast
-    SEL_WHY="the selected tests were forecast at ${FORECAST_TESTS}s, over the ${BUDGET}s budget: the fast lane; every test runs nightly (CI_BUDGET=0 for the selection)"
-    echo "budget: $SEL_WHY"
-  fi
+  for depth in 1 0; do
+    T=$(forecast_tests "$FORECAST")
+    [ -n "$T" ] && [ "$T" -gt "$BUDGET" ] || break
+    NARROW=$(AFFECTED_DEPTH=$depth python3 ops/affected-tests.py origin/main 2>/dev/null) || break
+    [ "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["mode"])' "$NARROW")" = some ] || break
+    SEL=$NARROW
+    SEL_FILTER=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["filter"])' "$SEL")
+    SEL_WHY="$(python3 -c 'import json,sys; print("; ".join(json.loads(sys.argv[1])["why"]))' "$SEL"); narrowed to depth $depth (forecast ${T}s was over the ${BUDGET}s budget)"
+    FORECAST=$(AFFECTED_DEPTH=$depth python3 ops/ci-forecast.py origin/main 2>/dev/null | grep '^forecast' || true)
+    echo "budget: depth $depth; ${FORECAST:-no forecast}"
+  done
 fi
 
 if ! build; then echo "LOCAL CI: FAIL ($((SECONDS - START))s)"; exit 1; fi
