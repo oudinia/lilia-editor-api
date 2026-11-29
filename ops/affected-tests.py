@@ -44,6 +44,19 @@ MODEL = [r"^src/Lilia\.Infrastructure/Migrations/", r"^src/Lilia\.Infrastructure
 # Nothing a test runs: documentation, the GitHub workflows (disabled), server scripts.
 NOTHING = [r"\.md$", r"^docs/", r"^\.github/", r"^ops/", r"\.gitignore$", r"^LICENSE"]
 
+# The chooser (29 Nov 2026, the owner: "3 min max" for an admin change, "add a layer to choose what to run each time").
+#   CI_ONLY="AskLilia Billing"  run only the tests whose name holds one of these words, whatever changed
+#   CI_LANE=full                shared ground and wide changes run every test, as before
+#   CI_ALL=1                    everything (ops/ci-local.sh)
+# By default CI is the dependency check alone (the owner, 29 Nov: "run through dependency checks, not full run
+# anymore"): the tests that name what the change reaches, and the build. Shared ground (settings, project files,
+# Program.cs, the DbContext) is followed like any other file: what no test names is checked by the build only.
+# Nothing runs every test on a schedule any more (the nightly run was stopped the same day): CI_ALL=1 before a risky change.
+ONLY = [w for w in os.environ.get("CI_ONLY", "").replace(",", " ").split() if re.fullmatch(r"[A-Za-z0-9_.]+", w)]
+LANE = os.environ.get("CI_LANE", "auto")
+# The model files every schema change touches, whoever owns the table.
+MODEL_PLUMBING = [r"^src/Lilia\.Infrastructure/Migrations/", r"^src/Lilia\.Infrastructure/Data/LiliaDbContext\.cs$"]
+
 DEPTH = int(os.environ.get("AFFECTED_DEPTH", "2"))
 # The API's code: Lilia.Api, its contracts, and the slices that are projects (2 Nov 2026).
 API_CODE = ("src/Lilia.Api/", "src/Lilia.Api.Contracts/", "src/Lilia.Features.")
@@ -194,16 +207,57 @@ def index():
     return INDEX
 
 
+def api_words():
+    """Every identifier the API's own code uses (not the entities, not the admin)."""
+    words = set()
+    for prefix in API_CODE:
+        for f in sources(prefix):
+            words.update(WORD.findall(COMMENT.sub("", read(f))))
+    return words
+
+
+def admin_only(changed):
+    """
+    True when the change is the admin console's alone: its code and tests, plus (for a table of its own) the model
+    plumbing and entity or configuration files whose types the API's code never names. Then the admin's tests and the
+    migrations check are the whole of CI: no API test can tell the difference.
+    """
+    if not any(any_match(c, ADMIN) for c in changed):
+        return False
+    entities = []
+    for c in changed:
+        if any_match(c, ADMIN) or any_match(c, NOTHING) or any_match(c, MODEL_PLUMBING):
+            continue
+        if c.startswith(("src/Lilia.Core/Entities/", "src/Lilia.Infrastructure/Data/Configurations/")):
+            entities.append(c)
+            continue
+        return False
+    if not entities:
+        return True
+    used = api_words()
+    for f in entities:
+        for name in DECL.findall(read(f)):
+            if name.removesuffix("Configuration") in used or name in used:
+                return False
+    return True
+
+
 def select(changed):
     """What to run for these changed paths: {"mode", "why", "classes": [...], "admin", "migrations"}."""
     out = {"mode": "none", "why": "", "classes": [],
+           "build": any(not any_match(c, NOTHING) for c in changed),
            "admin": any(any_match(c, ADMIN) for c in changed),
            "migrations": any(any_match(c, MODEL) for c in changed)}
     if not changed:
         return {**out, "why": "no change"}
-    for c in changed:
-        if any_match(c, EVERYTHING):
-            return {**out, "mode": "all", "why": f"{c} is shared ground"}
+    if ONLY:
+        return {**out, "mode": "some", "classes": ONLY, "why": "CI_ONLY: " + " ".join(ONLY)}
+    if LANE != "full" and admin_only(changed):
+        return {**out, "why": "the admin console alone (its code, tests and own tables): the admin's tests and the migrations check"}
+    if LANE == "full":
+        for c in changed:
+            if any_match(c, EVERYTHING):
+                return {**out, "mode": "all", "why": f"{c} is shared ground"}
     code = [c for c in changed if not any_match(c, NOTHING) and not any_match(c, ADMIN)]
     if not code:
         return {**out, "why": "only documentation, scripts or the admin console changed"}
@@ -284,11 +338,13 @@ def select(changed):
     all_classes = sum(len(re.findall(r"^\s*public\s+(?:sealed\s+|partial\s+)*class\s+\w+", read(f), re.M))
                       for f in test_files)
     if not classes:
-        return {**out, "mode": "fast", "why": "code changed but no test names what it reaches: the fast lane"}
+        if LANE == "full":
+            return {**out, "mode": "fast", "why": "code changed but no test names what it reaches: the fast lane"}
+        return {**out, "why": "no test names what the change reaches: the build is the check"}
     # The slices' boundary test reads the source, not a type: it names nothing a change reaches.
     if any(c.startswith(API_CODE) for c in changed):
         classes.add("Lilia.Api.Tests.Shared.SliceBoundaryTests.")
-    if len(classes) > 0.7 * all_classes:
+    if LANE == "full" and len(classes) > 0.7 * all_classes:
         return {**out, "mode": "all", "why": f"{len(classes)} of {all_classes} test classes reached: all of them"}
     return {**out, "mode": "some", "classes": sorted(classes),
             "why": f"{len(reached)} types reached, {len(routes)} routes; {len(classes)} of {all_classes} test classes"}
@@ -303,7 +359,8 @@ def main():
     sel = select(changed)
     flt = "(" + "|".join(f"FullyQualifiedName~{c}" for c in sel["classes"]) + ")" if sel["classes"] else ""
     print(json.dumps({"mode": sel["mode"], "filter": flt, "classes": len(sel["classes"]), "why": [sel["why"]],
-                      "changed": len(changed), "admin": sel["admin"], "migrations": sel["migrations"]}))
+                      "changed": len(changed), "admin": sel["admin"], "migrations": sel["migrations"],
+                      "build": sel.get("build", True)}))
 
 
 if __name__ == "__main__":
