@@ -15,17 +15,17 @@
 else if (rows.Count == 0) { <p class="muted" data-testid="admin-feedback-empty">Nothing here.</p> }
 else
 {
-    <table data-testid="admin-feedback">
+    <table class="cards" data-testid="admin-feedback">
         <thead><tr><th>When</th><th>Type</th><th>Message</th><th>Where</th><th>Status</th></tr></thead>
         <tbody>
             @foreach (var f in rows)
             {
                 <tr data-testid="admin-feedback-row" data-feedback-id="@f.Id">
-                    <td>@Fmt.When(f.At)</td>
-                    <td><span class="chip">@f.Type</span></td>
-                    <td class="msg">@f.Message</td>
-                    <td>@f.Page @if (f.UserId is not null) { <br /><a href="users/@Uri.EscapeDataString(f.UserId)">account</a> }</td>
-                    <td>
+                    <td data-label="When">@Fmt.When(f.At)</td>
+                    <td data-label="Type"><span class="chip">@f.Type</span></td>
+                    <td data-label="Message" class="msg">@f.Message</td>
+                    <td data-label="Where">@f.Page @if (f.UserId is not null) { <br /><a href="users/@Uri.EscapeDataString(f.UserId)">account</a> }</td>
+                    <td data-label="Status">
                         <select value="@f.Status" @onchange="e => SetStatus(f.Id, e.Value?.ToString())" data-testid="admin-feedback-status">
                             @foreach (var s in AdminQueries.FeedbackStatuses) { <option value="@s">@s</option> }
                         </select>

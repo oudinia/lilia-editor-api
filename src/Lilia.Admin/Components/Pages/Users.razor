@@ -26,18 +26,18 @@ else if (rows.Count == 0)
 }
 else
 {
-    <table data-testid="admin-users">
+    <table class="cards" data-testid="admin-users">
         <thead><tr><th>Email</th><th>Name</th><th>Plan</th><th>Documents</th><th>Last active</th><th>Joined (Paris time)</th></tr></thead>
         <tbody>
             @foreach (var u in rows)
             {
                 <tr data-testid="admin-user-row" data-user-id="@u.Id">
-                    <td><a href="users/@Uri.EscapeDataString(u.Id)" data-testid="admin-user-open">@u.Email</a>@if (u.Test) { <span class="chip test" data-testid="admin-user-test-badge" title="@(u.Mark is null ? "By the rule: the address or the staff list" : "Marked by an operator")">Test</span> }@if (u.DeletionRequested) { <span class="chip warn">closing</span> }</td>
-                    <td>@u.Name</td>
-                    <td>@(u.Plan ?? "free")</td>
-                    <td class="num">@u.Documents</td>
-                    <td>@Fmt.When(u.LastActive)</td>
-                    <td>@Fmt.Day(u.CreatedAt)</td>
+                    <td data-label="Email"><a href="users/@Uri.EscapeDataString(u.Id)" data-testid="admin-user-open">@u.Email</a>@if (u.Test) { <span class="chip test" data-testid="admin-user-test-badge" title="@(u.Mark is null ? "By the rule: the address or the staff list" : "Marked by an operator")">Test</span> }@if (u.DeletionRequested) { <span class="chip warn">closing</span> }</td>
+                    <td data-label="Name">@u.Name</td>
+                    <td data-label="Plan">@(u.Plan ?? "free")</td>
+                    <td data-label="Documents" class="num">@u.Documents</td>
+                    <td data-label="Last active">@Fmt.When(u.LastActive)</td>
+                    <td data-label="Joined (Paris time)">@Fmt.Day(u.CreatedAt)</td>
                 </tr>
             }
         </tbody>

@@ -4,12 +4,12 @@
 }
 else
 {
-    <table data-testid="admin-errors-@Id">
+    <table class="cards" data-testid="admin-errors-@Id">
         <thead><tr><th>Kind</th><th>Detail</th><th class="num">Count</th><th>Last</th><th>Example document</th></tr></thead>
         <tbody>
             @foreach (var g in Rows)
             {
-                <tr><td>@g.Kind</td><td><code>@g.Detail</code></td><td class="num">@g.Count</td><td>@Fmt.When(g.LastSeen)</td><td>@if (Guid.TryParse(g.Example, out var did)) { <a href="documents/@did"><code>@did.ToString()[..8]</code></a> }</td></tr>
+                <tr><td data-label="Kind">@g.Kind</td><td data-label="Detail"><code>@g.Detail</code></td><td data-label="Count" class="num">@g.Count</td><td data-label="Last">@Fmt.When(g.LastSeen)</td><td data-label="Example document">@if (Guid.TryParse(g.Example, out var did)) { <a href="documents/@did"><code>@did.ToString()[..8]</code></a> }</td></tr>
             }
         </tbody>
     </table>

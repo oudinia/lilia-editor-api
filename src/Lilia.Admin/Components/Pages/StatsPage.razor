@@ -123,12 +123,12 @@ else
     </div>
 
     <h2>Most active accounts</h2>
-    <table data-testid="admin-top-authors">
+    <table class="cards" data-testid="admin-top-authors">
         <thead><tr><th>Account</th><th class="num">Active days</th><th class="num">Documents</th><th class="num">Ask tokens</th></tr></thead>
         <tbody>
             @foreach (var a in s.TopAuthors)
             {
-                <tr><td><a href="users/@Uri.EscapeDataString(a.UserId)">@a.Email</a></td><td class="num">@a.ActiveDays</td><td class="num">@a.Documents</td><td class="num">@Fmt.Number(a.AskTokens)</td></tr>
+                <tr><td data-label="Account"><a href="users/@Uri.EscapeDataString(a.UserId)">@a.Email</a></td><td data-label="Active days" class="num">@a.ActiveDays</td><td data-label="Documents" class="num">@a.Documents</td><td data-label="Ask tokens" class="num">@Fmt.Number(a.AskTokens)</td></tr>
             }
         </tbody>
     </table>

@@ -88,22 +88,22 @@ else if (u is not null)
     @if (history.Count == 0) { <p class="muted" data-testid="admin-user-history-empty">Nothing yet.</p> }
     else
     {
-        <table data-testid="admin-user-history">
+        <table class="cards" data-testid="admin-user-history">
             <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Why</th><th>Details</th></tr></thead>
-            <tbody>@foreach (var h in history) { <tr><td>@Fmt.When(h.At)</td><td>@h.AdminEmail</td><td><span class="chip">@h.Action</span></td><td>@h.Reason</td><td><code>@h.Details</code></td></tr> }</tbody>
+            <tbody>@foreach (var h in history) { <tr><td data-label="When">@Fmt.When(h.At)</td><td data-label="Who">@h.AdminEmail</td><td data-label="Action"><span class="chip">@h.Action</span></td><td data-label="Why">@h.Reason</td><td data-label="Details"><code>@h.Details</code></td></tr> }</tbody>
         </table>
     }
 
     <h2>Documents</h2>
     <p class="muted">No titles and no text: open a document to see its blocks and errors, with every word replaced by lorem ipsum.</p>
-    <table data-testid="admin-user-documents">
+    <table class="cards" data-testid="admin-user-documents">
         <thead><tr><th>Document</th><th class="num">Blocks</th><th>Created</th><th>Changed</th></tr></thead>
         <tbody>
             @foreach (var d in u.Documents)
             {
                 <tr class="@(d.Deleted ? "dim" : "")">
-                    <td><a href="documents/@d.Id" data-testid="admin-document-open"><code>@d.Id.ToString()[..8]</code></a> @if (d.Deleted) { <span class="chip">in trash</span> }</td>
-                    <td class="num">@d.Blocks</td><td>@Fmt.Day(d.CreatedAt)</td><td>@Fmt.When(d.UpdatedAt)</td>
+                    <td data-label="Document"><a href="documents/@d.Id" data-testid="admin-document-open"><code>@d.Id.ToString()[..8]</code></a> @if (d.Deleted) { <span class="chip">in trash</span> }</td>
+                    <td data-label="Blocks" class="num">@d.Blocks</td><td data-label="Created">@Fmt.Day(d.CreatedAt)</td><td data-label="Changed">@Fmt.When(d.UpdatedAt)</td>
                 </tr>
             }
         </tbody>
@@ -112,9 +112,9 @@ else if (u is not null)
     @if (u.RecentCompileFailures.Count > 0)
     {
         <h2>Compile failures</h2>
-        <table>
+        <table class="cards">
             <thead><tr><th>When</th><th>Category</th><th>Token</th><th>Document</th></tr></thead>
-            <tbody>@foreach (var c in u.RecentCompileFailures) { <tr><td>@Fmt.When(c.At)</td><td>@c.Category</td><td><code>@c.Token</code></td><td>@if (c.DocumentId is { } did) { <a href="documents/@did"><code>@did.ToString()[..8]</code></a> }</td></tr> }</tbody>
+            <tbody>@foreach (var c in u.RecentCompileFailures) { <tr><td data-label="When">@Fmt.When(c.At)</td><td data-label="Category">@c.Category</td><td data-label="Token"><code>@c.Token</code></td><td data-label="Document">@if (c.DocumentId is { } did) { <a href="documents/@did"><code>@did.ToString()[..8]</code></a> }</td></tr> }</tbody>
         </table>
     }
 
@@ -122,16 +122,16 @@ else if (u is not null)
     @if (u.Ledger.Count == 0) { <p class="muted">No credit movements.</p> }
     else
     {
-        <table><thead><tr><th>When</th><th>Change</th><th>Reason</th><th>Note</th></tr></thead>
-            <tbody>@foreach (var l in u.Ledger) { <tr><td>@Fmt.When(l.At)</td><td class="num">@l.Delta</td><td>@l.Reason</td><td>@l.Note</td></tr> }</tbody></table>
+        <table class="cards"><thead><tr><th>When</th><th>Change</th><th>Reason</th><th>Note</th></tr></thead>
+            <tbody>@foreach (var l in u.Ledger) { <tr><td data-label="When">@Fmt.When(l.At)</td><td data-label="Change" class="num">@l.Delta</td><td data-label="Reason">@l.Reason</td><td data-label="Note">@l.Note</td></tr> }</tbody></table>
     }
 
     <h2>Activity</h2>
     @if (u.Audit.Count == 0) { <p class="muted">No recorded activity.</p> }
     else
     {
-        <table data-testid="admin-user-audit"><thead><tr><th>When</th><th>Action</th><th>On</th></tr></thead>
-            <tbody>@foreach (var a in u.Audit) { <tr><td>@Fmt.When(a.At)</td><td>@a.Action</td><td>@a.EntityType <code>@a.EntityId</code></td></tr> }</tbody></table>
+        <table class="cards" data-testid="admin-user-audit"><thead><tr><th>When</th><th>Action</th><th>On</th></tr></thead>
+            <tbody>@foreach (var a in u.Audit) { <tr><td data-label="When">@Fmt.When(a.At)</td><td data-label="Action">@a.Action</td><td data-label="On">@a.EntityType <code>@a.EntityId</code></td></tr> }</tbody></table>
     }
 }
 

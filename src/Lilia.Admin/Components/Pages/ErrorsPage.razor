@@ -16,8 +16,8 @@ else
     @if (e.Jobs.Count == 0) { <p class="muted">No failed job this week.</p> }
     else
     {
-        <table data-testid="admin-errors-jobs"><thead><tr><th>When</th><th>Type</th><th>Error</th><th>Account</th></tr></thead>
-            <tbody>@foreach (var j in e.Jobs) { <tr><td>@Fmt.When(j.At)</td><td>@j.Type</td><td>@j.Error</td><td><a href="users/@Uri.EscapeDataString(j.UserId)">@j.UserId</a></td></tr> }</tbody></table>
+        <table class="cards" data-testid="admin-errors-jobs"><thead><tr><th>When</th><th>Type</th><th>Error</th><th>Account</th></tr></thead>
+            <tbody>@foreach (var j in e.Jobs) { <tr><td data-label="When">@Fmt.When(j.At)</td><td data-label="Type">@j.Type</td><td data-label="Error">@j.Error</td><td data-label="Account"><a href="users/@Uri.EscapeDataString(j.UserId)">@j.UserId</a></td></tr> }</tbody></table>
     }
 }
 
