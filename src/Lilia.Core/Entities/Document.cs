@@ -162,6 +162,14 @@ public class Document
     public string? HelpSlug { get; set; }
     public string? SearchText { get; set; }
 
+    /// <summary>
+    /// The blog example this document was opened from ("Open in Lilia", 29 Nov 2026): the example's slug, or null for
+    /// every other document. An example copy does not count towards the plan's documents (Free holds 3; a reader of the
+    /// blog can still open the example), and an owner holds at most one live copy per example: a unique index on
+    /// (owner, slug) for documents out of the Trash. A duplicate of it is an ordinary document (<c>DocumentCopy</c>).
+    /// </summary>
+    public string? ExampleSlug { get; set; }
+
     // Validation summary — populated by the validate endpoint, shown as badge in the document list
     public int ValidationErrorCount { get; set; }
     public int ValidationWarningCount { get; set; }

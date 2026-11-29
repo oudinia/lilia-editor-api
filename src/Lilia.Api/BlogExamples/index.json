@@ -1,0 +1,22 @@
+[
+  {
+    "slug": "booktabs-table",
+    "title": "A plain booktabs table",
+    "post": "latex-tables-booktabs-siunitx"
+  },
+  {
+    "slug": "siunitx-table-uncertainties",
+    "title": "Decimal alignment and uncertainties with siunitx",
+    "post": "latex-tables-booktabs-siunitx"
+  },
+  {
+    "slug": "booktabs-grouped-headers-table-notes",
+    "title": "Grouped headers and table notes with booktabs and threeparttable",
+    "post": "latex-tables-booktabs-siunitx"
+  },
+  {
+    "slug": "amsmath-equations-align-eqref-cref",
+    "title": "Numbered, aligned and referenced equations: the damped harmonic oscillator",
+    "post": "latex-equations-align-eqref-cref"
+  }
+]

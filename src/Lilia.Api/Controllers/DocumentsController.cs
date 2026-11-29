@@ -175,6 +175,30 @@ public class DocumentsController : ControllerBase
         return CreatedAtAction(nameof(GetDocument), new { id = document.Id }, document);
     }
 
+    public record OpenExampleRequest(string? Slug);
+
+    /// <summary>
+    /// "Open in Lilia" on the blog (29 Nov 2026): the signed-in reader's copy of a fixed example, by its slug; never
+    /// text from the request. The copy is outside the plan's document count and uses none of the month's imports, and
+    /// opening the same example again returns the same document (<see cref="BlogExampleService"/>).
+    /// </summary>
+    [HttpPost("from-example")]
+    public async Task<IActionResult> OpenExample([FromBody] OpenExampleRequest request,
+        [FromServices] IBlogExampleService examples, CancellationToken ct)
+    {
+        var userId = GetUserId();
+        if (string.IsNullOrEmpty(userId)) return Unauthorized();
+        if (string.IsNullOrWhiteSpace(request?.Slug))
+            return BadRequest(new { code = LiliaErrorCodes.ValidationFailed, message = "Give the example's slug." });
+
+        var opened = await examples.OpenAsync(userId, request.Slug, ct);
+        if (opened is null)
+            return NotFound(new { code = LiliaErrorCodes.ExampleNotFound, message = "There is no example with this name." });
+        if (opened.Created)
+            await _auditService.LogAsync("document.example.open", "Document", opened.Id.ToString(), new { opened.Slug });
+        return Ok(opened);
+    }
+
     [HttpPut("{id:guid}")]
     public async Task<ActionResult<DocumentDto>> UpdateDocument(Guid id, [FromBody] UpdateDocumentDto dto)
     {

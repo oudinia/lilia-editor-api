@@ -20,6 +20,8 @@ public static class LiliaErrorCodes
     public const string DocumentNotFound       = "DOCUMENT_NOT_FOUND";
     public const string DocumentAccessDenied   = "DOCUMENT_ACCESS_DENIED";
     public const string DocumentTrashed        = "DOCUMENT_TRASHED";
+    /// <summary>"Open in Lilia" (29 Nov 2026): no blog example has this slug.</summary>
+    public const string ExampleNotFound        = "EXAMPLE_NOT_FOUND";
 
     // ── Blocks ───────────────────────────────────────────────────────────────
     public const string BlockNotFound          = "BLOCK_NOT_FOUND";

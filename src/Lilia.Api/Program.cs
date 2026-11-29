@@ -547,6 +547,8 @@ builder.Services.AddScoped<ISnippetService, SnippetService>();
 builder.Services.AddScoped<IDiagnosticCaptureService, DiagnosticCaptureService>();
 builder.Services.AddScoped<IDraftBlockService, DraftBlockService>();
 builder.Services.AddScoped<IJobService, JobService>();
+// "Open in Lilia" on the blog (29 Nov 2026): a reader's copy of a fixed example, outside the plan's document count.
+builder.Services.AddScoped<IBlogExampleService, BlogExampleService>();
 // Bulk import (21 Nov 2026): the slice, and the single PDF import's steps it uses.
 builder.Services.AddScoped<IPdfImportPipeline, PdfImportPipeline>();
 // A finished bulk import's document compiled once in the background, to time it (21 Nov 2026).
