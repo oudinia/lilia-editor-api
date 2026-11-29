@@ -158,89 +158,113 @@ public class UserSyncMiddleware
                     return;
                 }
 
-                // Try to get email/name from JWT claims (supports Stytch + standard OIDC)
-                var email = context.User.FindFirst("email")?.Value
-                         ?? context.User.FindFirst(ClaimTypes.Email)?.Value
-                         ?? context.User.FindFirst("preferred_username")?.Value;
-                var name = context.User.FindFirst("name")?.Value
-                        ?? context.User.FindFirst(ClaimTypes.Name)?.Value
-                        ?? context.User.FindFirst("given_name")?.Value;
-                var image = context.User.FindFirst("picture")?.Value;
-
-                _logger.LogDebug("JWT Claims - UserId: {UserId}, Email: {Email}, Name: {Name}",
-                    userId, email ?? "NULL", name ?? "NULL");
-
-                // If email is missing from JWT, check if user already exists in DB
-                if (string.IsNullOrEmpty(email))
+                // One request at a time does a user's first sync (29 Nov 2026). A new account's first page sends
+                // seven requests at once; each asked Stytch for the address and tried to insert the user row, six
+                // lost on PK_users (logged as errors), and the first answers took 3 to 6 seconds. The others now
+                // wait for the first and find the cache set.
+                var gate = SyncGates.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
+                await gate.WaitAsync(context.RequestAborted);
+                try
                 {
-                    var existingUser = await userService.GetUserAsync(userId);
-                    // Stytch's tokens carry no email by default: ask Stytch (when Lilia has its secret) for a
-                    // new user, and for one still on the stand-in address (the first Google sign-up, 20 Oct).
-                    if ((existingUser is null || StytchUserLookup.IsPlaceholder(existingUser.Email))
-                        && stytchUsers is not null && await stytchUsers.FindAsync(userId, context.RequestAborted) is { Email: { Length: > 0 } found } info
-                        // Emails are unique: one another account already holds stays with it.
-                        && await EmailFreeForAsync(userService, found, userId))
-                    {
-                        email = found;
-                        if (string.IsNullOrWhiteSpace(name)) name = info.Name;
-                        _logger.LogInformation("[Stytch] email for {UserId} read from Stytch", userId);
-                        existingUser = null;   // sync below, with the real address
-                    }
-                    if (existingUser != null)
-                    {
-                        // User already in DB, no need to sync — just cache and move on
-                        await cache.SetAsync(cacheKey, [1], new DistributedCacheEntryOptions
-                        {
-                            AbsoluteExpirationRelativeToNow = SyncCacheDuration
-                        });
-                        await _next(context);
-                        return;
-                    }
-
-                    if (string.IsNullOrEmpty(email))
-                    {
-                        // User not in DB, no email in JWT, and Stytch can't say: a placeholder email
-                        _logger.LogWarning("Email not in JWT for new user {UserId}, using placeholder", userId);
-                        email = $"{userId}{StytchUserLookup.PlaceholderDomain}";
-                    }
+                    if (await cache.GetAsync(cacheKey) == null)
+                        await SyncAsync(context, userId, cacheKey, userService, cache, stytchUsers);
                 }
-
-                // Sync user to database if we have the required data
-                if (!string.IsNullOrEmpty(email))
+                finally
                 {
-                    try
-                    {
-                        await userService.CreateOrUpdateUserAsync(new CreateOrUpdateUserDto(
-                            userId,
-                            email,
-                            name,
-                            image,
-                            InterfaceLanguage(context.Request)
-                        ));
-
-                        // Mark as synced in distributed cache (TTL handles cleanup)
-                        await cache.SetAsync(cacheKey, [1], new DistributedCacheEntryOptions
-                        {
-                            AbsoluteExpirationRelativeToNow = SyncCacheDuration
-                        });
-
-                        _logger.LogDebug("User {UserId} synced to database and cached", userId);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogError(ex, "Failed to sync user {UserId} to database", userId);
-                        throw;
-                    }
-                }
-                else
-                {
-                    _logger.LogWarning("Cannot sync user - missing required data. UserId: {UserId}, Email: {Email}",
-                        userId, email ?? "NULL");
+                    gate.Release();
+                    // Nobody waiting: forget the gate (a late arrival finds the cache, or makes a new one).
+                    if (gate.CurrentCount == 1) SyncGates.TryRemove(new KeyValuePair<string, SemaphoreSlim>(userId, gate));
                 }
             }
         }
 
         await _next(context);
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> SyncGates = new();
+
+    /// <summary>The first sync of a signed-in user: the address (the token's, else Stytch's), then the row, then the cache mark.</summary>
+    private async Task SyncAsync(HttpContext context, string userId, string cacheKey, IUserService userService,
+        IDistributedCache cache, IStytchUserLookup? stytchUsers)
+    {
+        // Try to get email/name from JWT claims (supports Stytch + standard OIDC)
+        var email = context.User.FindFirst("email")?.Value
+                 ?? context.User.FindFirst(ClaimTypes.Email)?.Value
+                 ?? context.User.FindFirst("preferred_username")?.Value;
+        var name = context.User.FindFirst("name")?.Value
+                ?? context.User.FindFirst(ClaimTypes.Name)?.Value
+                ?? context.User.FindFirst("given_name")?.Value;
+        var image = context.User.FindFirst("picture")?.Value;
+
+        _logger.LogDebug("JWT Claims - UserId: {UserId}, Email: {Email}, Name: {Name}",
+            userId, email ?? "NULL", name ?? "NULL");
+
+        // If email is missing from JWT, check if user already exists in DB
+        if (string.IsNullOrEmpty(email))
+        {
+            var existingUser = await userService.GetUserAsync(userId);
+            // Stytch's tokens carry no email by default: ask Stytch (when Lilia has its secret) for a
+            // new user, and for one still on the stand-in address (the first Google sign-up, 20 Oct).
+            if ((existingUser is null || StytchUserLookup.IsPlaceholder(existingUser.Email))
+                && stytchUsers is not null && await stytchUsers.FindAsync(userId, context.RequestAborted) is { Email: { Length: > 0 } found } info
+                // Emails are unique: one another account already holds stays with it.
+                && await EmailFreeForAsync(userService, found, userId))
+            {
+                email = found;
+                if (string.IsNullOrWhiteSpace(name)) name = info.Name;
+                _logger.LogInformation("[Stytch] email for {UserId} read from Stytch", userId);
+                existingUser = null;   // sync below, with the real address
+            }
+            if (existingUser != null)
+            {
+                // User already in DB, no need to sync — just cache and move on
+                await cache.SetAsync(cacheKey, [1], new DistributedCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = SyncCacheDuration
+                });
+                return;
+            }
+
+            if (string.IsNullOrEmpty(email))
+            {
+                // User not in DB, no email in JWT, and Stytch can't say: a placeholder email
+                _logger.LogWarning("Email not in JWT for new user {UserId}, using placeholder", userId);
+                email = $"{userId}{StytchUserLookup.PlaceholderDomain}";
+            }
+        }
+
+        // Sync user to database if we have the required data
+        if (!string.IsNullOrEmpty(email))
+        {
+            try
+            {
+                await userService.CreateOrUpdateUserAsync(new CreateOrUpdateUserDto(
+                    userId,
+                    email,
+                    name,
+                    image,
+                    InterfaceLanguage(context.Request)
+                ));
+
+                // Mark as synced in distributed cache (TTL handles cleanup)
+                await cache.SetAsync(cacheKey, [1], new DistributedCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = SyncCacheDuration
+                });
+
+                _logger.LogDebug("User {UserId} synced to database and cached", userId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to sync user {UserId} to database", userId);
+                throw;
+            }
+        }
+        else
+        {
+            _logger.LogWarning("Cannot sync user - missing required data. UserId: {UserId}, Email: {Email}",
+                userId, email ?? "NULL");
+        }
     }
 }
 
