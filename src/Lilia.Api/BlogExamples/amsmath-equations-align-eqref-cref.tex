@@ -1,0 +1,53 @@
+\documentclass{article}
+\usepackage{amsmath}   % equation, align, split, cases, \eqref
+\usepackage{hyperref}  % clickable references (load before cleveref)
+\usepackage{cleveref}  % \cref: "eq. (2)" with the right word added
+
+\begin{document}
+
+The damped harmonic oscillator obeys
+\begin{equation}
+  m\ddot{x} + c\dot{x} + kx = 0 .
+  \label{eq:oscillator}
+\end{equation}
+
+Dividing \eqref{eq:oscillator} by $m$ and defining
+$\omega_0^2 = k/m$ and $\gamma = c/(2m)$:
+\begin{align}
+  \ddot{x} + 2\gamma\dot{x} + \omega_0^2 x &= 0 , \label{eq:normalised}\\
+  x(t) &= A e^{-\gamma t}\cos(\omega_d t + \varphi) ,
+         \quad \omega_d = \sqrt{\omega_0^2 - \gamma^2} . \label{eq:solution}
+\end{align}
+
+The energy of the oscillator changes as
+\begin{align}
+  E &= \tfrac{1}{2} m \dot{x}^2 + \tfrac{1}{2} k x^2 \nonumber\\
+  \frac{dE}{dt} &= \dot{x}\,(m\ddot{x} + kx) \nonumber\\
+                &= -c\,\dot{x}^2 \le 0 . \label{eq:energy}
+\end{align}
+
+The quality factor is
+\begin{equation}
+  \begin{split}
+    Q &= \frac{\omega_0}{2\gamma} \\
+      &= \frac{\sqrt{km}}{c} .
+  \end{split}
+  \label{eq:quality}
+\end{equation}
+
+The motion falls into three regimes:
+\begin{equation}
+  x(t) \sim
+  \begin{cases}
+    e^{-\gamma t}\cos(\omega_d t), & \gamma < \omega_0 \text{ (underdamped)},\\
+    (1 + \omega_0 t)\,e^{-\omega_0 t}, & \gamma = \omega_0 \text{ (critical)},\\
+    e^{-(\gamma - \sqrt{\gamma^2-\omega_0^2})\,t}, & \gamma > \omega_0 \text{ (overdamped)}.
+  \end{cases}
+  \label{eq:regimes}
+\end{equation}
+
+Energy is lost at the rate given in \eqref{eq:energy};
+\cref{eq:normalised,eq:solution} describe the motion,
+and \cref{eq:regimes} sorts it into three regimes.
+
+\end{document}

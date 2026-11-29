@@ -1,0 +1,24 @@
+\documentclass{article}
+\usepackage{booktabs}
+\usepackage{siunitx}
+
+\begin{document}
+\begin{table}[htbp]
+  \centering
+  \caption{Rate constants at three temperatures (mean $\pm$ s.d., $n = 3$).}
+  \label{tab:rates}
+  \begin{tabular}{
+      S[table-format=3.0]
+      S[table-format=1.3(1)]
+      S[table-format=2.1]
+    }
+    \toprule
+    {$T$ (\unit{\kelvin})} & {$k$ (\unit{\per\second})} & {$t_{1/2}$ (\unit{\second})} \\
+    \midrule
+    298 & 0.012(1) & 57.8 \\
+    310 & 0.031(2) & 22.4 \\
+    323 & 0.084(5) &  8.3 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+\end{document}

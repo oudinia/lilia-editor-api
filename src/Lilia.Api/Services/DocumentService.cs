@@ -1079,7 +1079,12 @@ public class DocumentService : IDocumentService
         if (document.OwnerId != userId) return false;
         // Back in the list, it counts again: a Free account with 3 documents could hold more by trashing
         // and restoring (PROD-25, found 23 Oct). Refused like a new document when the plan's are used.
-        await EnsureRoomForDocumentAsync(userId);
+        // A blog example's copy (29 Nov 2026) is outside the count, one per example: restored while a newer copy of the
+        // same example is in the list, it comes back as an ordinary document, which needs room like any other.
+        if (document.ExampleSlug is { } slug
+            && await _context.Documents.AnyAsync(d => d.OwnerId == userId && d.ExampleSlug == slug))
+            document.ExampleSlug = null;
+        if (document.ExampleSlug is null) await EnsureRoomForDocumentAsync(userId);
 
         document.DeletedAt = null;
         document.UpdatedAt = DateTime.UtcNow;

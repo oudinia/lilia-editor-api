@@ -60,6 +60,8 @@ public static class DocumentCopy
         copy.HelpCategory = null;
         copy.HelpOrder = 0;
         copy.HelpSlug = null;
+        // A copy of a blog example is an ordinary document: it counts towards the plan (29 Nov 2026).
+        copy.ExampleSlug = null;
         copy.ValidationErrorCount = 0;
         copy.ValidationWarningCount = 0;
         copy.ValidationCheckedAt = null;

@@ -88,5 +88,10 @@
     <EmbeddedResource Include="Kb\**\*.md">
       <LogicalName>Kb.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- The blog's "Open in Lilia" examples (29 Nov 2026): <slug>.tex and index.json. WithCulture=false so a slug
+         ending in a language code is never taken for a satellite resource (see Kb above). -->
+    <EmbeddedResource Include="BlogExamples\*.tex;BlogExamples\index.json" WithCulture="false">
+      <LogicalName>BlogExamples.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 </Project>

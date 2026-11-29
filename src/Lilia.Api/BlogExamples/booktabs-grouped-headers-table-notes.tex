@@ -1,0 +1,28 @@
+\documentclass{article}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage{threeparttable}
+
+\begin{document}
+\begin{table}[htbp]
+  \centering
+  \caption{Accuracy of two classifiers on two datasets.}
+  \label{tab:grouped}
+  \begin{threeparttable}
+  \begin{tabular}{l S[table-format=2.1] S[table-format=2.1]
+                    S[table-format=2.1] S[table-format=2.1]}
+    \toprule
+    & \multicolumn{2}{c}{Dataset 1} & \multicolumn{2}{c}{Dataset 2} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5}
+    Method & {Acc. (\%)} & {F1 (\%)} & {Acc. (\%)} & {F1 (\%)} \\
+    \midrule
+    Baseline      & 71.2 & 68.4 & 64.0 & 60.3 \\
+    Ours\tnote{a} & 86.5 & 84.1 & 79.8 & 77.2 \\
+    \bottomrule
+  \end{tabular}
+  \begin{tablenotes}\footnotesize
+    \item[a] Mean of five runs with different random seeds.
+  \end{tablenotes}
+  \end{threeparttable}
+\end{table}
+\end{document}

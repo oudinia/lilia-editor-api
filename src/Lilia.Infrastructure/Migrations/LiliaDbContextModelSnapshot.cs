@@ -2166,6 +2166,11 @@ namespace Lilia.Infrastructure.Migrations
                         .HasColumnType("character varying(30)")
                         .HasColumnName("document_category");
 
+                    b.Property<string>("ExampleSlug")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("example_slug");
+
                     b.Property<bool>("ExperimentalLatexEdit")
                         .HasColumnType("boolean");
 
@@ -2481,6 +2486,11 @@ namespace Lilia.Infrastructure.Migrations
                         .IsUnique();
 
                     b.HasIndex("TeamId");
+
+                    b.HasIndex("OwnerId", "ExampleSlug")
+                        .IsUnique()
+                        .HasDatabaseName("ix_documents_owner_example_slug")
+                        .HasFilter("example_slug IS NOT NULL AND deleted_at IS NULL");
 
                     b.ToTable("documents", null, t =>
                         {

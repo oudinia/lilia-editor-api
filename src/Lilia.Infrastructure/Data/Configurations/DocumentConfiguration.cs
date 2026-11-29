@@ -104,6 +104,14 @@ public class DocumentConfiguration : IEntityTypeConfiguration<Document>
         builder.HasIndex(d => d.TeamId);
         builder.HasIndex(d => d.ShareLink).IsUnique();
 
+        // A blog example's copy ("Open in Lilia", 29 Nov 2026). One live copy per owner and example: opening the same
+        // example twice gives the same document, and the plan's document count leaves at most one out per example.
+        builder.Property(d => d.ExampleSlug).HasColumnName("example_slug").HasMaxLength(100);
+        builder.HasIndex(d => new { d.OwnerId, d.ExampleSlug })
+            .IsUnique()
+            .HasDatabaseName("ix_documents_owner_example_slug")
+            .HasFilter("example_slug IS NOT NULL AND deleted_at IS NULL");
+
         builder.HasOne(d => d.Owner)
             .WithMany(u => u.OwnedDocuments)
             .HasForeignKey(d => d.OwnerId)
