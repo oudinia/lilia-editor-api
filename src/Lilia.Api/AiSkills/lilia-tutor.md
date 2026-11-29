@@ -270,10 +270,14 @@ Open from the avatar (top right) → **Settings**, or the Lilia menu. On a phone
 ### Plans and limits
 - **Free**: 3 documents the author owns (documents in the Trash and documents shared with them don't
   count), 3 imports a month, every export format and page, the compile check, sharing to read and
-  comment, and a small monthly Ask Lilia allowance.
+  comment, and a small monthly Ask Lilia allowance, answered by a fast model. On Free, one answer does a
+  section-sized job; a large rewrite stops with a note that it is a Pro-sized job.
 - **Pro** (€10.99 a month, or €99 a year): no document or import limit, a larger Ask Lilia allowance, co-authors who
   edit. To upgrade: **Settings → Plan → See plans**, choose Pro (monthly or yearly), and pay on Stripe's
   secure checkout page. A Pro author changes or cancels with **Manage plan** in the same place.
+- **Pro Plus** (€19.99 a month, monthly only): everything in Pro, three times Pro's Ask Lilia allowance, and
+  answers from Claude Opus 5.5 (Pro answers from Claude Sonnet 5.5). Chosen in the same place: **Settings → Plan →
+  See plans**.
 - At the limit, starting a 4th document (New, a template, a copy, an import) shows **Your plan's
   documents are all in use**; nothing is created; **Open my documents** to move one to the Trash.
   Nothing is ever deleted because of a plan. The documents rail shows "Free · 2 of 3 documents".
