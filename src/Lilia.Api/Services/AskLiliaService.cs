@@ -112,6 +112,7 @@ public sealed partial class AskLiliaService : IAskLiliaService
     // Ask Lilia on the Free plan (28 Nov 2026, the owner: 75 credits must not be enough to write or repair a whole
     // document, or Free replaces Pro). Free answers come from the light model (AI:Free:Model), each answer stops at
     // AI:Free:CreditCapPerAnswer credits, and the whole-document tools are off. Unset model or cap 0: as before.
+    private readonly Dictionary<string, string> _planModels;
     private readonly string? _freeModel;
     private readonly string? _freeEffort;
     private readonly int _freeCreditCap;
@@ -160,6 +161,9 @@ public sealed partial class AskLiliaService : IAskLiliaService
         if (await FreeModelForAsync(userId, ct) is { } free) return (free, _freeEffort);
         var model = await ResolveModelAsync(userId, requested, ct);
         if (!string.IsNullOrWhiteSpace(requested) && model == requested) return (model, null);
+        // The plan's own model (29 Nov 2026, the owner: Pro Plus answers on Opus 5.5), for everything but the quick
+        // skills below, which stay on the fast tier for every plan.
+        if (await PlanModelForAsync(userId, ct) is { } planModel) model = planModel;
         // The tier's model and effort go together: a tier whose model isn't in the catalog falls back to
         // the default as it was, not the default at the cheap tier's effort.
         if (_tiers.TryGetValue(skill.Tier, out var tier)
@@ -339,6 +343,8 @@ public sealed partial class AskLiliaService : IAskLiliaService
         _mathModel = configuration["AI:Math:Model"];
         _tiers = configuration.GetSection("AI:Tiers").Get<Dictionary<string, AiTierOptions>>() ?? new();
         _creditsPerCompile = configuration.GetValue("AI:CheckDocument:CreditsPerCompile", 1);
+        _planModels = new Dictionary<string, string>(
+            configuration.GetSection("AI:PlanModels").Get<Dictionary<string, string>>() ?? new(), StringComparer.OrdinalIgnoreCase);
         _freeModel = configuration["AI:Free:Model"] is { Length: > 0 } fm ? fm : null;
         _freeEffort = configuration["AI:Free:Effort"] is { Length: > 0 } fe ? fe : null;
         _freeCreditCap = Math.Max(0, configuration.GetValue("AI:Free:CreditCapPerAnswer", 0));
@@ -753,6 +759,15 @@ public sealed partial class AskLiliaService : IAskLiliaService
     {
         var plan = await _entitlement.GetActivePlanAsync(userId, ct);
         return plan is null || string.Equals(plan.Slug, "free", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The model configured for the account's plan (AI:PlanModels:&lt;slug&gt;), when it is enabled in the catalog.</summary>
+    private async Task<string?> PlanModelForAsync(string userId, CancellationToken ct)
+    {
+        if (_planModels.Count == 0) return null;
+        var slug = (await _entitlement.GetActivePlanAsync(userId, ct))?.Slug;
+        return slug is not null && _planModels.TryGetValue(slug, out var id) && !string.IsNullOrWhiteSpace(id)
+            && _catalog.Get(id) is { Enabled: true } ? id : null;
     }
 
     /// <summary>The light model a Free account's answers come from, when one is configured and in the catalog.</summary>

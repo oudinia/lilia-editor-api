@@ -225,7 +225,7 @@ public class AiBudgetTests : IntegrationTestBase, IDisposable
         plans["pro_plus"].MonthlyPrice.Should().Be(19.99m);
         // Hidden (not listed, not sold) while Ask Lilia is "coming soon": the connector-first decision, 10 Nov 2026.
         plans["pro_plus"].IsActive.Should().BeFalse();
-        Plan.ModelTier("pro_plus").Should().Be("pro");
+        Plan.ModelTier("pro_plus").Should().Be("team");   // 29 Nov 2026: Pro Plus unlocks Opus 5.5
         Plan.ModelTier("beta").Should().Be("free");
 
         static int Credits(Plan p) => p.Caps.RootElement.GetProperty("aiCreditsPerMonth").GetInt32();

@@ -35,7 +35,7 @@ public class FreeAskLimitsTests
         var catalog = new Mock<IAiCatalogService>();
         catalog.Setup(c => c.DefaultModelId()).Returns("claude-sonnet-5");
         catalog.Setup(c => c.IsAllowedFor(It.IsAny<string>(), It.IsAny<string>())).Returns(true);
-        catalog.Setup(c => c.Get(It.IsAny<string>())).Returns<string>(id => new AiModel { Id = id });
+        catalog.Setup(c => c.Get(It.IsAny<string>())).Returns<string>(id => new AiModel { Id = id, Enabled = true });
         catalog.Setup(c => c.CreditsFor(It.IsAny<string>(), It.IsAny<AiTokenUse>()))
             .Returns<string, AiTokenUse>((_, use) => use.Input / 100 * creditsPerRound);
         var entitlement = new Mock<IEntitlementService>();
@@ -44,6 +44,8 @@ public class FreeAskLimitsTests
         {
             ["AI:Tiers:fast:Model"] = "claude-haiku-5-5",
             ["AI:Tiers:fast:Effort"] = "low",
+            // As appsettings.json ships it (29 Nov 2026): Pro Plus answers on Opus 5.5.
+            ["AI:PlanModels:pro_plus"] = "claude-opus-5-5",
         };
         if (freeSettings)
         {
@@ -76,6 +78,31 @@ public class FreeAskLimitsTests
     {
         (await Service(Plan(slug)).ChooseModelAsync("u1", null, Citations, default)).Should().Be(("claude-sonnet-5", (string?)null));
         (await Service(Plan(slug)).IsFreeAskAsync("u1", default)).Should().BeFalse();
+    }
+
+    private static readonly AiSkill Polish = new("lilia-polish", "Polish", "", [], "fast", 5);
+
+    [Fact]
+    public async Task Pro_Plus_is_answered_by_its_plan_s_model_and_Pro_by_the_default()
+    {
+        // The mocked catalog's default stands for Sonnet 5.5 (the migration makes it the default).
+        (await Service(Plan("pro_plus")).ChooseModelAsync("u1", null, Citations, default)).Should().Be(("claude-opus-5-5", (string?)null));
+        (await Service(Plan("pro")).ChooseModelAsync("u1", null, Citations, default)).Should().Be(("claude-sonnet-5", (string?)null));
+    }
+
+    [Fact]
+    public async Task The_quick_skills_stay_on_the_fast_model_for_Pro_Plus_too()
+    {
+        (await Service(Plan("pro_plus")).ChooseModelAsync("u1", null, Polish, default)).Should().Be(("claude-haiku-5-5", "low"));
+    }
+
+    [Fact]
+    public void Pro_Plus_unlocks_the_top_model_rank_and_Pro_does_not()
+    {
+        Lilia.Core.Entities.Plan.ModelTier("pro_plus").Should().Be("team");
+        Lilia.Core.Entities.Plan.ModelTier("pro").Should().Be("pro");
+        Lilia.Core.Entities.Plan.ModelTier("free").Should().Be("free");
+        Lilia.Core.Entities.Plan.ModelTier(null).Should().Be("free");
     }
 
     [Fact]
