@@ -1,0 +1,24 @@
+Lilia
+
+{{credits}} crédits ajoutés
+
+Merci. Vos crédits sont sur votre compte. Ils sont utilisés une fois l’allocation du mois épuisée, et durent jusqu’au {{use_by}}.
+
+  Pack: {{credits}} crédits
+{{#if amount_paid}}  Payé: {{amount_paid}}
+{{/if}}  Ajoutés: +{{credits}}
+  Vos crédits maintenant: {{balance}}
+  À utiliser avant le: {{use_by}}
+
+Voir mes crédits:
+{{action_url}}
+
+Vos crédits sont toujours affichés dans le menu sous votre nom, et dans Paramètres → Offre.
+
+Une question sur ce paiement ? Écrivez à support@liliaeditor.com et nous regarderons.
+
+—
+Vous recevez ce message car des crédits Demander à Lilia ont été achetés pour {{recipient_email}}.
+
+Aide: https://editor.liliaeditor.com/help
+{{publisher_line}}

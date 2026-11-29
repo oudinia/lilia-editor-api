@@ -1,0 +1,24 @@
+Lilia
+
+{{credits}} créditos añadidos
+
+Gracias. Tus créditos ya están en tu cuenta. Se usan cuando se agota la asignación del mes y duran hasta el {{use_by}}.
+
+  Paquete: {{credits}} créditos
+{{#if amount_paid}}  Pagado: {{amount_paid}}
+{{/if}}  Añadidos: +{{credits}}
+  Tus créditos ahora: {{balance}}
+  Usar antes del: {{use_by}}
+
+Ver mis créditos:
+{{action_url}}
+
+Tus créditos se muestran siempre en el menú bajo tu nombre y en Ajustes → Plan.
+
+¿Una pregunta sobre este pago? Escribe a support@liliaeditor.com y lo revisamos.
+
+—
+Recibes este mensaje porque se compraron créditos de Preguntar a Lilia para {{recipient_email}}.
+
+Ayuda: https://editor.liliaeditor.com/help
+{{publisher_line}}

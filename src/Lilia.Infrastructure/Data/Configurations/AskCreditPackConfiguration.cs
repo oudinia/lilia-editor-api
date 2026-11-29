@@ -20,6 +20,8 @@ public class AskCreditPackConfiguration : IEntityTypeConfiguration<AskCreditPack
         builder.Property(p => p.Credits).HasColumnName("credits").IsRequired();
         builder.Property(p => p.Used).HasColumnName("used").HasDefaultValue(0).IsRequired();
         builder.Property(p => p.StripeSessionId).HasColumnName("stripe_session_id").HasMaxLength(255).IsRequired();
+        builder.Property(p => p.AmountPaid).HasColumnName("amount_paid");
+        builder.Property(p => p.Currency).HasColumnName("currency").HasMaxLength(3);
         builder.Property(p => p.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("NOW()");
         builder.Property(p => p.ExpiresAt).HasColumnName("expires_at").IsRequired();
 

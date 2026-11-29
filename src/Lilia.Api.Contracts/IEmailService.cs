@@ -80,6 +80,12 @@ public interface IEmailService
     /// <summary>The account export is ready to download (Settings → Your data), until <paramref name="expiresAt"/>.</summary>
     Task SendExportReadyAsync(string toEmail, string? locale, DateTime requestedAt, DateTime expiresAt, string fileName, int documents, long bytes);
 
+    /// <summary>
+    /// The receipt for an Ask Lilia credit pack (29 Nov 2026): the credits added, what was paid (left out when it
+    /// isn't known), the bought credits the account has now, and the pack's use-by date. An account email.
+    /// </summary>
+    Task SendAskCreditsReceiptAsync(string toEmail, string? locale, int credits, long? amountPaidCents, string? currency, int balance, DateTime useBy);
+
     /// <summary>The account is closed; it can be restored until <paramref name="eraseOn"/>.</summary>
     Task SendAccountClosedAsync(string toEmail, string? locale, DateTime closedAt, DateTime eraseOn);
 

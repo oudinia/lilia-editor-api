@@ -1,6 +1,7 @@
 using Lilia.Core.Entities;
 using Lilia.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using Stripe;
 using Stripe.Checkout;
@@ -37,11 +38,39 @@ public interface IBillingService
     /// <summary>Create a Stripe Checkout for one Ask Lilia credit pack ("small" or "large"); returns the URL.</summary>
     Task<string> CreateAskPackCheckoutAsync(string userId, string pack, CancellationToken ct = default);
 
+    /// <summary>
+    /// What a credit pack's Checkout session came to, for the page Stripe returns the buyer to: the pack, what was
+    /// paid, and whether its credits are added yet. Null when the session isn't this user's pack purchase.
+    /// </summary>
+    Task<AskPackPurchase?> GetAskPackPurchaseAsync(string userId, string sessionId, CancellationToken ct = default);
+
     /// <summary>Create a Stripe billing-portal session for the user; returns the URL.</summary>
     Task<string> CreatePortalSessionAsync(string userId, CancellationToken ct = default);
 
     /// <summary>Verify + process a Stripe webhook payload. Idempotent.</summary>
     Task HandleWebhookAsync(string payload, string signatureHeader, CancellationToken ct = default);
+}
+
+/// <summary>
+/// A credit pack purchase as the confirmation page shows it (29 Nov 2026). <see cref="Credited"/> is true once the
+/// pack's row exists (the webhook wrote it); until then the pack and the amount come from Stripe's session, and are
+/// null when Stripe couldn't be asked: the page then waits without them.
+/// </summary>
+public sealed record AskPackPurchase(string? Pack, int? Credits, long? AmountCents, string? Currency, bool Credited, DateTime? UseBy = null);
+
+/// <summary>
+/// Reads one Checkout session from Stripe. Its own service so the purchase page's tests answer in Stripe's place:
+/// nothing in a test reaches Stripe.
+/// </summary>
+public interface IStripeSessionReader
+{
+    Task<StripeCheckoutSession> GetAsync(string sessionId, CancellationToken ct = default);
+}
+
+public sealed class StripeSessionReader(IOptions<StripeOptions> opts) : IStripeSessionReader
+{
+    public Task<StripeCheckoutSession> GetAsync(string sessionId, CancellationToken ct = default) =>
+        new SessionService().GetAsync(sessionId, null, new RequestOptions { ApiKey = opts.Value.SecretKey }, ct);
 }
 
 /// <summary>Billing can't proceed — not configured, bad request, or signature failure.</summary>
@@ -53,13 +82,20 @@ public class BillingService : IBillingService
     private readonly StripeOptions _opts;
     private readonly ILogger<BillingService> _logger;
     private readonly OperationPacks _packs;
+    private readonly IEmailService _email;
+    private readonly IStripeSessionReader _sessions;
+    private readonly IMemoryCache _cache;
 
-    public BillingService(LiliaDbContext db, IOptions<StripeOptions> opts, ILogger<BillingService> logger, OperationPacks packs)
+    public BillingService(LiliaDbContext db, IOptions<StripeOptions> opts, ILogger<BillingService> logger, OperationPacks packs,
+        IEmailService email, IStripeSessionReader sessions, IMemoryCache cache)
     {
         _db = db;
         _opts = opts.Value;
         _logger = logger;
         _packs = packs;
+        _email = email;
+        _sessions = sessions;
+        _cache = cache;
     }
 
     /// <summary>The metadata kind a pack Checkout carries, so the webhook tells it from a membership.</summary>
@@ -155,6 +191,7 @@ public class BillingService : IBillingService
             LineItems = [new SessionLineItemOptions { Price = price, Quantity = 1 }],
             Metadata = metadata,
             PaymentIntentData = new SessionPaymentIntentDataOptions { Metadata = metadata },
+            // Stripe writes the session's id where {CHECKOUT_SESSION_ID} stands: the confirmation page asks for it.
             SuccessUrl = _opts.AskPacks.SuccessUrl,
             CancelUrl = _opts.AskPacks.CancelUrl,
         };
@@ -178,32 +215,114 @@ public class BillingService : IBillingService
         }
         var pack = session.Metadata?.GetValueOrDefault("pack");
         var offer = _opts.AskPacks.Get(pack) ?? throw new BillingException($"Ask pack checkout {session.Id}: unknown pack '{pack}'.");
-        var credited = await GrantAskPackAsync(userId, pack!, offer.Credits, session.Id, _opts.AskPacks.ExpiryMonths, ct);
+        // What was paid (the total, tax included when there is some), kept with the pack: Settings → Plan and the
+        // receipt show it. A session without a total (none seen) falls back to its subtotal.
+        var paid = session.AmountTotal ?? session.AmountSubtotal;
+        var granted = await GrantAskPackAsync(userId, pack!, offer.Credits, session.Id, _opts.AskPacks.ExpiryMonths, ct,
+            paid is > 0 ? paid : null, paid is > 0 ? session.Currency : null);
         _logger.LogInformation("Ask pack checkout {SessionId}: {Pack} ({Credits} credits) for {UserId}{Again}",
-            session.Id, pack, offer.Credits, userId, credited ? "" : ", already credited");
+            session.Id, pack, offer.Credits, userId, granted is null ? ", already credited" : "");
+        // The receipt goes with the grant, so once per pack: a webhook delivered again grants nothing and sends nothing.
+        if (granted is not null) await SendAskPackReceiptAsync(granted);
     }
 
-    /// <summary>Writes the bought pack once per Checkout session: false when that session was already credited.</summary>
-    internal async Task<bool> GrantAskPackAsync(string userId, string pack, int credits, string stripeSessionId, int expiryMonths, CancellationToken ct)
+    /// <summary>Writes the bought pack once per Checkout session: null when that session was already credited.</summary>
+    internal async Task<AskCreditPack?> GrantAskPackAsync(string userId, string pack, int credits, string stripeSessionId, int expiryMonths,
+        CancellationToken ct, long? amountPaid = null, string? currency = null)
     {
-        if (await _db.AskCreditPacks.AnyAsync(p => p.StripeSessionId == stripeSessionId, ct)) return false;
+        if (await _db.AskCreditPacks.AnyAsync(p => p.StripeSessionId == stripeSessionId, ct)) return null;
         var now = DateTime.UtcNow;
-        _db.AskCreditPacks.Add(new AskCreditPack
+        var row = new AskCreditPack
         {
             Id = Guid.NewGuid(), UserId = userId, Pack = pack, Credits = credits, Used = 0,
             StripeSessionId = stripeSessionId, CreatedAt = now, ExpiresAt = now.AddMonths(Math.Max(1, expiryMonths)),
-        });
+            // A currency is three letters (ISO 4217); anything else isn't kept, and the amount shows without one.
+            AmountPaid = amountPaid, Currency = currency?.Trim() is { Length: 3 } code ? code.ToLowerInvariant() : null,
+        };
+        _db.AskCreditPacks.Add(row);
         try
         {
             await _db.SaveChangesAsync(ct);
-            return true;
+            return row;
         }
         catch (DbUpdateException)
         {
             // The same session, credited by a webhook delivered at the same moment; anything else is a real failure.
-            if (await _db.AskCreditPacks.AsNoTracking().AnyAsync(p => p.StripeSessionId == stripeSessionId, ct)) return false;
+            _db.Entry(row).State = EntityState.Detached;
+            if (await _db.AskCreditPacks.AsNoTracking().AnyAsync(p => p.StripeSessionId == stripeSessionId, ct)) return null;
             throw;
         }
+    }
+
+    /// <summary>
+    /// The receipt for a pack just credited (the owner, 29 Nov 2026: after paying he had a one-line thank-you and
+    /// nothing in his inbox): the pack, what was paid, the credits now and their use-by date, in the account's
+    /// language. Never fails the webhook: the credits are added whether or not the email leaves.
+    /// </summary>
+    private async Task SendAskPackReceiptAsync(AskCreditPack pack)
+    {
+        try
+        {
+            var user = await _db.Users.AsNoTracking().Where(u => u.Id == pack.UserId)
+                .Select(u => new { u.Email, u.Locale }).FirstOrDefaultAsync();
+            if (user is null || string.IsNullOrWhiteSpace(user.Email))
+            {
+                _logger.LogWarning("Ask pack {PackId}: no address for {UserId}, no receipt sent", pack.Id, pack.UserId);
+                return;
+            }
+            var now = DateTime.UtcNow;
+            var balance = await _db.AskCreditPacks.AsNoTracking().Where(p => p.UserId == pack.UserId && p.ExpiresAt > now)
+                .SumAsync(p => (int?)(p.Credits - p.Used)) ?? 0;
+            await _email.SendAskCreditsReceiptAsync(user.Email, user.Locale, pack.Credits, pack.AmountPaid, pack.Currency, balance, pack.ExpiresAt);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Ask pack {PackId}: the receipt to {UserId} was not sent (the credits are added)", pack.Id, pack.UserId);
+        }
+    }
+
+    /// <summary>What Stripe said of a pack's session, kept a few minutes: the page asks every few seconds while it waits.</summary>
+    private sealed record AskPackSession(string UserId, string? Pack, long? AmountCents, string? Currency);
+
+    public async Task<AskPackPurchase?> GetAskPackPurchaseAsync(string userId, string sessionId, CancellationToken ct = default)
+    {
+        // The stored pack first: once the webhook has written it, Stripe isn't asked at all.
+        var row = await _db.AskCreditPacks.AsNoTracking().FirstOrDefaultAsync(p => p.StripeSessionId == sessionId, ct);
+        if (row is not null)
+            return row.UserId == userId
+                ? new AskPackPurchase(row.Pack, row.Credits, row.AmountPaid, row.Currency, Credited: true, UseBy: row.ExpiresAt)
+                : null;
+
+        // Not credited yet: the pack and the amount come from Stripe. Without them the page still waits (the credits
+        // arrive by the webhook either way), so Stripe not answering is never an error here.
+        var waiting = new AskPackPurchase(null, null, null, null, Credited: false);
+        if (!_opts.IsConfigured) return waiting;
+        var key = "ask-pack-session:" + sessionId;
+        if (!_cache.TryGetValue(key, out AskPackSession? known) || known is null)
+        {
+            StripeCheckoutSession session;
+            try
+            {
+                session = await _sessions.GetAsync(sessionId, ct);
+            }
+            catch (StripeException ex) when (ex.HttpStatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Ask pack purchase {SessionId}: Stripe couldn't be asked", sessionId);
+                return waiting;
+            }
+            // Someone else's session, or one that isn't a credit pack: as if it didn't exist.
+            if (!IsAskPackCheckout(session)) return null;
+            known = new AskPackSession(session.Metadata?.GetValueOrDefault("user_id") ?? session.ClientReferenceId ?? "",
+                session.Metadata?.GetValueOrDefault("pack"), session.AmountTotal ?? session.AmountSubtotal, session.Currency);
+            _cache.Set(key, known, TimeSpan.FromMinutes(10));
+        }
+        if (!string.Equals(known.UserId, userId, StringComparison.Ordinal)) return null;
+        return new AskPackPurchase(known.Pack, _opts.AskPacks.Get(known.Pack)?.Credits, known.AmountCents is > 0 ? known.AmountCents : null,
+            known.AmountCents is > 0 ? known.Currency : null, Credited: false);
     }
 
     private static bool IsAskPackCheckout(StripeCheckoutSession session) =>
