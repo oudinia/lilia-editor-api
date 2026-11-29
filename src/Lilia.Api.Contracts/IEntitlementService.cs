@@ -72,6 +72,9 @@ public interface IEntitlementService
     /// <summary>The plan and how much of it is used, for <c>GET /api/plan</c>.</summary>
     Task<PlanUsageDto?> GetUsageAsync(string userId, CancellationToken ct = default);
 
+    /// <summary>Bought Ask Lilia credits left (unexpired packs). 0 for an implementation that sells none.</summary>
+    Task<int> GetAskPackBalanceAsync(string userId, CancellationToken ct = default) => Task.FromResult(0);
+
     /// <summary>True if the user's active plan grants the feature key.</summary>
     Task<bool> HasFeatureAsync(string userId, string featureKey, CancellationToken ct = default);
 
@@ -133,7 +136,10 @@ public record PlanMeterDto(int Used, int Limit, DateTime? ResetsAt);
 /// <see cref="Enforced"/>: whether a used allowance stops Ask Lilia (<c>AI:EnforceCredits</c>).
 /// </summary>
 /// <param name="ComingSoon">Ask Lilia is "coming soon" (AI:ComingSoon): the panel says so instead of asking.</param>
-public record PlanAllowanceDto(double Fraction, bool Unlimited, DateTime ResetsAt, bool Enforced = false, bool ComingSoon = false);
+/// <param name="Bought">Bought Ask Lilia credits left (credit packs, 29 Nov 2026); the only number shown: the month's allowance stays a share.</param>
+/// <param name="BoughtExpiresAt">When the bought credits that expire first do; null with none left.</param>
+public record PlanAllowanceDto(double Fraction, bool Unlimited, DateTime ResetsAt, bool Enforced = false, bool ComingSoon = false,
+    int Bought = 0, DateTime? BoughtExpiresAt = null);
 
 public record PlanNameDto(string Slug, string Name);
 

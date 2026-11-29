@@ -34,6 +34,9 @@ public interface IBillingService
     /// <summary>Create a Stripe Checkout for operation packs (1 to 20, adjustable on Stripe's page); returns the URL.</summary>
     Task<string> CreatePackCheckoutAsync(string userId, int quantity, CancellationToken ct = default);
 
+    /// <summary>Create a Stripe Checkout for one Ask Lilia credit pack ("small" or "large"); returns the URL.</summary>
+    Task<string> CreateAskPackCheckoutAsync(string userId, string pack, CancellationToken ct = default);
+
     /// <summary>Create a Stripe billing-portal session for the user; returns the URL.</summary>
     Task<string> CreatePortalSessionAsync(string userId, CancellationToken ct = default);
 
@@ -125,6 +128,87 @@ public class BillingService : IBillingService
         _logger.LogInformation("Pack checkout {SessionId}: {Packs} pack(s) for {UserId} ({Operations} operations){Again}",
             session.Id, packs, userId, OperationPacks.OperationsFor(packs), credited ? "" : ", already credited");
     }
+
+    // ── Ask Lilia credit packs (the owner, 28 Nov 2026) ──────────────
+
+    /// <summary>The metadata kind an Ask Lilia credit pack's Checkout carries.</summary>
+    public const string AskPackKind = "ask_pack";
+
+    public async Task<string> CreateAskPackCheckoutAsync(string userId, string pack, CancellationToken ct = default)
+    {
+        RequireConfigured();
+        var offer = _opts.AskPacks.Get(pack) ?? throw new BillingException("Choose the small or the large pack.");
+        if (string.IsNullOrEmpty(offer.PriceId))
+            throw new BillingException("Ask Lilia credit packs have no Stripe price configured.");
+        var price = _opts.AskPacks.OfferOn(offer, DateTime.UtcNow) ? offer.OfferPriceId : offer.PriceId;
+
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct)
+            ?? throw new BillingException("User not found.");
+        var customerId = await EnsureStripeCustomerAsync(user, ct);
+
+        var metadata = new Dictionary<string, string> { ["user_id"] = userId, ["kind"] = AskPackKind, ["pack"] = pack };
+        var options = new SessionCreateOptions
+        {
+            Mode = "payment",
+            Customer = customerId,
+            ClientReferenceId = userId,
+            LineItems = [new SessionLineItemOptions { Price = price, Quantity = 1 }],
+            Metadata = metadata,
+            PaymentIntentData = new SessionPaymentIntentDataOptions { Metadata = metadata },
+            SuccessUrl = _opts.AskPacks.SuccessUrl,
+            CancelUrl = _opts.AskPacks.CancelUrl,
+        };
+        var session = await new SessionService().CreateAsync(options, RequestOpts(), ct);
+        _logger.LogInformation("Stripe Ask pack checkout {SessionId} created — user {UserId}, {Pack}", session.Id, userId, pack);
+        return session.Url;
+    }
+
+    /// <summary>
+    /// Credits a paid Ask Lilia pack: the pack's credits, valid for the configured months, once per Checkout session
+    /// (a webhook delivered twice credits nothing more). Ignored while unpaid.
+    /// </summary>
+    internal async Task HandleAskPackCheckoutAsync(StripeCheckoutSession session, CancellationToken ct)
+    {
+        var userId = session.Metadata?.GetValueOrDefault("user_id") ?? session.ClientReferenceId;
+        if (string.IsNullOrEmpty(userId)) { _logger.LogWarning("Ask pack checkout {SessionId}: no user", session.Id); return; }
+        if (!string.Equals(session.PaymentStatus, "paid", StringComparison.Ordinal))
+        {
+            _logger.LogInformation("Ask pack checkout {SessionId}: payment {Status}, not credited yet", session.Id, session.PaymentStatus);
+            return;
+        }
+        var pack = session.Metadata?.GetValueOrDefault("pack");
+        var offer = _opts.AskPacks.Get(pack) ?? throw new BillingException($"Ask pack checkout {session.Id}: unknown pack '{pack}'.");
+        var credited = await GrantAskPackAsync(userId, pack!, offer.Credits, session.Id, _opts.AskPacks.ExpiryMonths, ct);
+        _logger.LogInformation("Ask pack checkout {SessionId}: {Pack} ({Credits} credits) for {UserId}{Again}",
+            session.Id, pack, offer.Credits, userId, credited ? "" : ", already credited");
+    }
+
+    /// <summary>Writes the bought pack once per Checkout session: false when that session was already credited.</summary>
+    internal async Task<bool> GrantAskPackAsync(string userId, string pack, int credits, string stripeSessionId, int expiryMonths, CancellationToken ct)
+    {
+        if (await _db.AskCreditPacks.AnyAsync(p => p.StripeSessionId == stripeSessionId, ct)) return false;
+        var now = DateTime.UtcNow;
+        _db.AskCreditPacks.Add(new AskCreditPack
+        {
+            Id = Guid.NewGuid(), UserId = userId, Pack = pack, Credits = credits, Used = 0,
+            StripeSessionId = stripeSessionId, CreatedAt = now, ExpiresAt = now.AddMonths(Math.Max(1, expiryMonths)),
+        });
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+            return true;
+        }
+        catch (DbUpdateException)
+        {
+            // The same session, credited by a webhook delivered at the same moment; anything else is a real failure.
+            if (await _db.AskCreditPacks.AsNoTracking().AnyAsync(p => p.StripeSessionId == stripeSessionId, ct)) return false;
+            throw;
+        }
+    }
+
+    private static bool IsAskPackCheckout(StripeCheckoutSession session) =>
+        string.Equals(session.Mode, "payment", StringComparison.Ordinal)
+        && string.Equals(session.Metadata?.GetValueOrDefault("kind"), AskPackKind, StringComparison.Ordinal);
 
     private static bool IsPackCheckout(StripeCheckoutSession session) =>
         string.Equals(session.Mode, "payment", StringComparison.Ordinal)
@@ -254,7 +338,8 @@ public class BillingService : IBillingService
                 case "checkout.session.completed":
                 case "checkout.session.async_payment_succeeded":
                     var completed = (StripeCheckoutSession)stripeEvent.Data.Object;
-                    if (IsPackCheckout(completed)) await HandlePackCheckoutAsync(completed, ct);
+                    if (IsAskPackCheckout(completed)) await HandleAskPackCheckoutAsync(completed, ct);
+                    else if (IsPackCheckout(completed)) await HandlePackCheckoutAsync(completed, ct);
                     else if (stripeEvent.Type == "checkout.session.completed") await HandleCheckoutCompletedAsync(completed, ct);
                     break;
                 case "customer.subscription.created":

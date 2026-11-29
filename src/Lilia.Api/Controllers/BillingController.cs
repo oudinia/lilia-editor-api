@@ -180,6 +180,56 @@ public class BillingController : ControllerBase
         }
     }
 
+    public record AskPackCheckoutRequest(string? Pack);
+
+    /// <summary>
+    /// Ask Lilia credit packs (the owner, 28 Nov 2026), for Settings → Plan and the Ask panel: the bought credits left
+    /// and when the first of them expire, and the two packs with what they cost now (an offer price while it lasts)
+    /// and normally. <c>onSale</c> is false until the packs' Stripe prices are configured.
+    /// </summary>
+    [HttpGet("ask-packs")]
+    [Authorize]
+    public async Task<IActionResult> AskPacks([FromServices] IEntitlementService plans, [FromServices] Microsoft.Extensions.Options.IOptions<StripeOptions> stripe, CancellationToken ct)
+    {
+        var userId = GetUserId();
+        if (string.IsNullOrEmpty(userId)) return Unauthorized();
+        var o = stripe.Value.AskPacks;
+        var now = DateTime.UtcNow;
+        var usage = await plans.GetUsageAsync(userId, ct);
+        object Pack(string id, AskPackOffer p)
+        {
+            var offer = o.OfferOn(p, now);
+            return new { id, credits = p.Credits, priceCents = offer ? p.OfferCents : p.RegularCents, regularCents = p.RegularCents, offer = offer ? o.OfferName : null };
+        }
+        return Ok(new
+        {
+            balance = usage?.Ask.Bought ?? 0,
+            expiresAt = usage?.Ask.BoughtExpiresAt,
+            onSale = stripe.Value.IsConfigured && !string.IsNullOrEmpty(o.Small.PriceId) && !string.IsNullOrEmpty(o.Large.PriceId),
+            expiryMonths = o.ExpiryMonths,
+            packs = new[] { Pack("small", o.Small), Pack("large", o.Large) },
+        });
+    }
+
+    /// <summary>Start a Stripe Checkout for one Ask Lilia credit pack.</summary>
+    [HttpPost("ask-packs/checkout")]
+    [Authorize]
+    public async Task<IActionResult> AskPackCheckout([FromBody] AskPackCheckoutRequest req, CancellationToken ct)
+    {
+        var userId = GetUserId();
+        if (string.IsNullOrEmpty(userId)) return Unauthorized();
+        if (req.Pack is not ("small" or "large"))
+            return BadRequest(new { error = "unknown_pack", message = "Choose the small or the large pack." });
+        try
+        {
+            return Ok(new { url = await _billing.CreateAskPackCheckoutAsync(userId, req.Pack, ct) });
+        }
+        catch (BillingException ex)
+        {
+            return StatusCode(503, new { error = "billing_unavailable", message = ex.Message });
+        }
+    }
+
     /// <summary>Open the Stripe customer portal to manage the membership.</summary>
     [HttpPost("portal")]
     [Authorize]

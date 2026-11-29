@@ -657,8 +657,10 @@ public sealed partial class AskLiliaService : IAskLiliaService
                 RawRepresentationFactory = _ => CachedRequest(model, effort),
             };
 
+            // Bought credits (29 Nov 2026) lift Free's per-answer limit: the author pays for what the answer uses.
+            var capped = freeAsk && _freeCreditCap > 0 && await _entitlement.GetAskPackBalanceAsync(userId, ct) <= 0;
             var loop = await RunToolLoopAsync(messages, options, tools, webSearch, repair, skill.Id, documentId, aiRequestId, ct, spend,
-                creditCap: freeAsk ? _freeCreditCap : 0, model: model);
+                creditCap: capped ? _freeCreditCap : 0, model: model);
             var (response, use, toolCalls, webSearches, partialApply, citations) =
                 (loop.Response, loop.Use, loop.ToolCalls, loop.WebSearches, loop.PartialApply, loop.Citations);
             var (inputTokens, outputTokens) = (use.Input, use.Output);
