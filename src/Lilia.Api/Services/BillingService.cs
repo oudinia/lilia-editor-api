@@ -292,7 +292,7 @@ public class BillingService : IBillingService
         Event stripeEvent;
         try
         {
-            stripeEvent = EventUtility.ConstructEvent(payload, signatureHeader, _opts.WebhookSecret);
+            stripeEvent = ParseWebhookEvent(payload, signatureHeader, _opts.WebhookSecret);
         }
         catch (StripeException ex)
         {
@@ -367,6 +367,15 @@ public class BillingService : IBillingService
     }
 
     // ── Webhook handlers ──────────────────────────────────────────────
+
+    /// <summary>
+    /// Checks the signature and reads the event. The event's API version is the one fixed on the webhook endpoint
+    /// in Stripe (2025-04-30.basil), not the library's: Stripe.net refused it by default, so every webhook answered
+    /// 400 and the first credit pack paid on 29 Nov 2026 added nothing. The signature is still verified; only the
+    /// version check is off. The fields read here (ids, metadata, status, periods) are the same in both versions.
+    /// </summary>
+    public static Event ParseWebhookEvent(string payload, string signatureHeader, string secret) =>
+        EventUtility.ConstructEvent(payload, signatureHeader, secret, throwOnApiVersionMismatch: false);
 
     private async Task HandleCheckoutCompletedAsync(StripeCheckoutSession session, CancellationToken ct)
     {
