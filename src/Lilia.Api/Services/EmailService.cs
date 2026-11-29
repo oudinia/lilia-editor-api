@@ -271,6 +271,37 @@ public class EmailService : IEmailService
             ["date"] = EmailTemplates.Date(erasedAt, locale),
         });
 
+    /// <summary>
+    /// The receipt for a credit pack (the owner, 29 Nov 2026: after paying €3.99 for 250 credits he had a one-line
+    /// thank-you and nothing in his inbox). Its button opens Settings → Plan, where the credits are listed.
+    /// </summary>
+    public Task SendAskCreditsReceiptAsync(string toEmail, string? locale, int credits, long? amountPaidCents, string? currency, int balance, DateTime useBy)
+    {
+        var lang = EmailTemplates.Language(locale);
+        return SendAccountTemplateAsync("ask_credits", toEmail, locale, new()
+        {
+            ["action_url"] = _settings.BaseUrl.TrimEnd('/') + "/settings/billing",
+            ["credits"] = credits.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["amount_paid"] = amountPaidCents is > 0 ? Money(amountPaidCents.Value, currency, lang) : null,
+            ["balance"] = balance.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["use_by"] = EmailTemplates.Date(useBy, locale),
+        });
+    }
+
+    /// <summary>
+    /// An amount as each language writes it: €3.99, 3,99 €, 3,99 €. Stripe's amounts are in cents for the currencies
+    /// Lilia charges in (euros); a currency without a sign here is written by its code (3.99 CHF).
+    /// </summary>
+    internal static string Money(long cents, string? currency, string lang)
+    {
+        var culture = System.Globalization.CultureInfo.GetCultureInfo(lang == "fr" ? "fr-FR" : lang == "es" ? "es-ES" : "en-GB");
+        var number = (cents / 100m).ToString("0.00", culture);
+        var code = (currency ?? "eur").Trim().ToUpperInvariant();
+        var sign = code switch { "EUR" => "€", "USD" => "$", "GBP" => "£", _ => null };
+        if (sign is null) return $"{number}\u00A0{code}";
+        return lang is "fr" or "es" ? $"{number}\u00A0{sign}" : $"{sign}{number}";
+    }
+
     private Task SendAccountTemplateAsync(string key, string toEmail, string? locale, Dictionary<string, string?> values)
     {
         values["recipient_email"] = toEmail;

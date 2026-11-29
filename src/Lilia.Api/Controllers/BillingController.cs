@@ -18,6 +18,9 @@ namespace Lilia.Api.Controllers;
 //    POST /api/billing/portal    — open the Stripe customer portal (auth)
 //    GET  /api/billing/packs     — the author's connector operations and the pack offer (auth)
 //    POST /api/billing/packs/checkout — start a Checkout for 1 to 20 operation packs (auth)
+//    GET  /api/billing/ask-packs — the author's bought Ask Lilia credits, pack by pack, and the two packs on sale (auth)
+//    POST /api/billing/ask-packs/checkout — start a Checkout for one credit pack (auth)
+//    GET  /api/billing/ask-packs/purchase?session= — a pack purchase after paying: credited yet? (auth, the buyer only)
 //    POST /api/billing/webhook   — Stripe subscription webhook (anon,
 //                                  authenticated by the Stripe signature)
 // =====================================================================
@@ -186,6 +189,12 @@ public class BillingController : ControllerBase
     /// Ask Lilia credit packs (the owner, 28 Nov 2026), for Settings → Plan and the Ask panel: the bought credits left
     /// and when the first of them expire, and the two packs with what they cost now (an offer price while it lasts)
     /// and normally. <c>onSale</c> is false until the packs' Stripe prices are configured.
+    ///
+    /// Since 29 Nov 2026 (the owner bought a pack and couldn't see his credits), on every plan, Beta and staff
+    /// included: <c>owned</c>, one line per bought pack that still has credits and hasn't expired, in the order they
+    /// are used (the one that expires first, first), each with the day it was bought, its credits, what is left, what
+    /// was paid (absent on packs bought before the amount was kept) and its use-by date; and <c>unlimited</c>, true
+    /// when the plan's Ask Lilia allowance has no monthly limit, so nothing is taken from these credits for now.
     /// </summary>
     [HttpGet("ask-packs")]
     [Authorize]
@@ -196,6 +205,11 @@ public class BillingController : ControllerBase
         var o = stripe.Value.AskPacks;
         var now = DateTime.UtcNow;
         var usage = await plans.GetUsageAsync(userId, ct);
+        var owned = await _db.AskCreditPacks.AsNoTracking()
+            .Where(p => p.UserId == userId && p.ExpiresAt > now && p.Used < p.Credits)
+            .OrderBy(p => p.ExpiresAt).ThenBy(p => p.CreatedAt)
+            .Select(p => new { id = p.Id, pack = p.Pack, boughtAt = p.CreatedAt, credits = p.Credits, left = p.Credits - p.Used, amountCents = p.AmountPaid, currency = p.Currency, expiresAt = p.ExpiresAt })
+            .ToListAsync(ct);
         object Pack(string id, AskPackOffer p)
         {
             var offer = o.OfferOn(p, now);
@@ -203,8 +217,10 @@ public class BillingController : ControllerBase
         }
         return Ok(new
         {
-            balance = usage?.Ask.Bought ?? 0,
-            expiresAt = usage?.Ask.BoughtExpiresAt,
+            balance = owned.Sum(p => p.left),
+            expiresAt = owned.Count > 0 ? owned[0].expiresAt : (DateTime?)null,
+            unlimited = usage?.Ask.Unlimited ?? false,
+            owned,
             onSale = stripe.Value.IsConfigured && !string.IsNullOrEmpty(o.Small.PriceId) && !string.IsNullOrEmpty(o.Large.PriceId),
             expiryMonths = o.ExpiryMonths,
             packs = new[] { Pack("small", o.Small), Pack("large", o.Large) },
@@ -228,6 +244,37 @@ public class BillingController : ControllerBase
         {
             return StatusCode(503, new { error = "billing_unavailable", message = ex.Message });
         }
+    }
+
+    /// <summary>
+    /// A credit pack purchase, for the page Stripe returns the buyer to (29 Nov 2026): the pack, what was paid, and
+    /// <c>credited</c>, true once the webhook has added the credits; then also the credits the account has now
+    /// (<c>balance</c>) and this pack's use-by date. The page asks every few seconds until <c>credited</c>.
+    /// Only the buyer gets an answer: anyone else's session, or one that isn't a credit pack, is a 404. While Stripe
+    /// can't be asked the answer is still 200, <c>credited: false</c> without the pack: the page waits.
+    /// </summary>
+    [HttpGet("ask-packs/purchase")]
+    [Authorize]
+    public async Task<IActionResult> AskPackPurchase([FromQuery] string? session, [FromServices] IEntitlementService plans, CancellationToken ct)
+    {
+        var userId = GetUserId();
+        if (string.IsNullOrEmpty(userId)) return Unauthorized();
+        // A Checkout session's id: cs_live_… or cs_test_…, letters, digits and underscores.
+        if (string.IsNullOrEmpty(session) || session.Length > 255 || !session.StartsWith("cs_", StringComparison.Ordinal)
+            || !session.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            return BadRequest(new { error = "unknown_session", message = "This isn't a payment's address." });
+        var purchase = await _billing.GetAskPackPurchaseAsync(userId, session, ct);
+        if (purchase is null) return NotFound(new { error = "unknown_session", message = "No credit pack purchase of yours has this address." });
+        return Ok(new
+        {
+            pack = purchase.Pack,
+            credits = purchase.Credits,
+            amountCents = purchase.AmountCents,
+            currency = purchase.Currency,
+            credited = purchase.Credited,
+            balance = purchase.Credited ? await plans.GetAskPackBalanceAsync(userId, ct) : (int?)null,
+            useBy = purchase.UseBy,
+        });
     }
 
     /// <summary>Open the Stripe customer portal to manage the membership.</summary>

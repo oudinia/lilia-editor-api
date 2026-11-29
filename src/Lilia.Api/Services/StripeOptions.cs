@@ -56,7 +56,12 @@ public class AskPackOptions
     public string OfferName { get; set; } = "";
     /// <summary>The offer ends at this moment (UTC); null: no offer.</summary>
     public DateTime? OfferUntil { get; set; }
-    public string SuccessUrl { get; set; } = "https://editor.liliaeditor.com/settings/billing?ask=bought";
+    /// <summary>
+    /// Where a paid pack returns the buyer: the confirmation page (29 Nov 2026), which waits for the credits and then
+    /// shows them. Stripe replaces <c>{CHECKOUT_SESSION_ID}</c> with the session's id; without it the page can't say
+    /// which purchase it confirms. Set on a server as <c>Stripe__AskPacks__SuccessUrl</c>.
+    /// </summary>
+    public string SuccessUrl { get; set; } = "https://editor.liliaeditor.com/billing/credits?session={CHECKOUT_SESSION_ID}";
     public string CancelUrl { get; set; } = "https://editor.liliaeditor.com/settings/billing";
 
     public AskPackOffer? Get(string? pack) => pack switch { "small" => Small, "large" => Large, _ => null };

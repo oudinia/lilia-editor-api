@@ -19,6 +19,13 @@ public class AskCreditPack
     public int Used { get; set; }
     /// <summary>The Checkout session that paid for it: a session credits once.</summary>
     public string StripeSessionId { get; set; } = string.Empty;
+    /// <summary>
+    /// What was paid, in the currency's smallest unit (399 for €3.99), as the Checkout session says it. Null on the
+    /// packs bought before it was kept (29 Nov 2026): Settings → Plan shows a dash for those.
+    /// </summary>
+    public long? AmountPaid { get; set; }
+    /// <summary>The currency paid in, as Stripe writes it ("eur"); null with <see cref="AmountPaid"/>.</summary>
+    public string? Currency { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime ExpiresAt { get; set; }
 

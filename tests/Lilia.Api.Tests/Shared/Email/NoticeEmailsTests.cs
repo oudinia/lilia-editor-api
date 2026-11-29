@@ -48,6 +48,7 @@ public class NoticeEmailsTests
         await s.SendExportReadyAsync("ana@lilia.test", lang, new DateTime(2026, 10, 31), new DateTime(2026, 11, 7), "lilia-export-2026-10-31.zip", 12, 3_500_000);
         await s.SendAccountClosedAsync("ana@lilia.test", lang, new DateTime(2026, 10, 31), new DateTime(2026, 11, 30));
         await s.SendAccountErasedAsync("ana@lilia.test", lang, new DateTime(2026, 11, 30));
+        await s.SendAskCreditsReceiptAsync("ana@lilia.test", lang, 250, 399, "eur", 350, new DateTime(2027, 11, 29));
     }
 
     [Theory]
@@ -57,7 +58,7 @@ public class NoticeEmailsTests
         var (service, outbox) = Make();
         await SendAll(service, lang);
 
-        outbox.Sent.Should().HaveCount(11);
+        outbox.Sent.Should().HaveCount(12);
         foreach (var email in outbox.Sent)
         {
             email.Subject.Should().NotContain("{{").And.NotBeNullOrWhiteSpace();
@@ -131,5 +132,35 @@ public class NoticeEmailsTests
         EmailTemplates.Date(day, "en").Should().Be("31 October 2026");
         EmailTemplates.Date(day, "fr-FR").Should().Be("31 octobre 2026");
         EmailTemplates.Date(day, "es").Should().Be("31 de octubre de 2026");
+    }
+
+    /// <summary>The credit pack receipt (29 Nov 2026): what was bought, paid, and is there now, in the reader's language.</summary>
+    [Theory]
+    [InlineData("en", "Your Ask Lilia credits: 250 added", "€3.99", "29 November 2027", "Settings → Plan")]
+    [InlineData("fr", "Vos crédits Demander à Lilia : 250 ajoutés", "3,99\u00A0€", "29 novembre 2027", "Paramètres → Offre")]
+    [InlineData("es", "Tus créditos de Preguntar a Lilia: 250 añadidos", "3,99\u00A0€", "29 de noviembre de 2027", "Ajustes → Plan")]
+    public async Task The_credit_pack_receipt_says_what_was_paid_and_what_is_there_now(string lang, string subject, string paid, string useBy, string where)
+    {
+        var (service, outbox) = Make();
+        await service.SendAskCreditsReceiptAsync("ana@lilia.test", lang, 250, 399, "eur", 350, new DateTime(2027, 11, 29));
+
+        var email = outbox.Sent.Single();
+        email.Kind.Should().Be(EmailKind.Account, "a receipt carries no Unsubscribe link");
+        email.Subject.Should().Be(subject);
+        email.Text.Should().Contain(paid).And.Contain("+250").And.Contain("350").And.Contain(useBy).And.Contain(where)
+            .And.Contain("https://editor.liliaeditor.com/settings/billing").And.Contain("ana@lilia.test");
+        email.Html.Should().Contain(System.Net.WebUtility.HtmlEncode(paid)).And.Contain("+250").And.Contain(">350<").And.Contain(useBy)
+            .And.Contain("href=\"https://editor.liliaeditor.com/settings/billing\"");
+    }
+
+    [Fact]
+    public async Task A_receipt_without_a_known_amount_leaves_the_paid_line_out()
+    {
+        var (service, outbox) = Make();
+        await service.SendAskCreditsReceiptAsync("ana@lilia.test", "en", 600, null, null, 600, new DateTime(2027, 11, 29));
+
+        var email = outbox.Sent.Single();
+        email.Text.Should().NotContain("Paid").And.Contain("Added: +600").And.NotContain("{{");
+        email.Html.Should().NotContain(">Paid<").And.NotContain("{{");
     }
 }

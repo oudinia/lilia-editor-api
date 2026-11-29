@@ -36,6 +36,7 @@ public sealed class RecordingEmailService : IEmailService
     public Task SendAccessChangedAsync(string toEmail, EmailActor changedBy, string documentTitle, string oldRole, string newRole, string documentUrl, string? locale) => Record("role-changed", toEmail, $"{EmailService.RoleLine(oldRole, locale)} → {EmailService.RoleLine(newRole, locale)}");
     public Task SendAccessRemovedAsync(string toEmail, EmailActor removedBy, string documentTitle, bool allowReply, string? locale) => Record("removed", toEmail, allowReply ? removedBy.Email ?? "" : "");
     public Task SendExportReadyAsync(string toEmail, string? locale, DateTime requestedAt, DateTime expiresAt, string fileName, int documents, long bytes) => Record("export", toEmail, fileName);
+    public Task SendAskCreditsReceiptAsync(string toEmail, string? locale, int credits, long? amountPaidCents, string? currency, int balance, DateTime useBy) => Record("ask-credits", toEmail, $"{credits} {amountPaidCents} {currency} {balance}");
     public Task SendAccountClosedAsync(string toEmail, string? locale, DateTime closedAt, DateTime eraseOn) => Record("closed", toEmail);
     public Task SendAccountErasedAsync(string toEmail, string? locale, DateTime erasedAt) => Record("erased", toEmail);
 }

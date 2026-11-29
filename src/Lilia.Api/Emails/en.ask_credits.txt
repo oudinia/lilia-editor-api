@@ -1,0 +1,24 @@
+Lilia
+
+{{credits}} credits added
+
+Thank you. Your credits are on your account now. They are used once the month’s allowance is, and last until {{use_by}}.
+
+  Pack: {{credits}} credits
+{{#if amount_paid}}  Paid: {{amount_paid}}
+{{/if}}  Added: +{{credits}}
+  Your credits now: {{balance}}
+  Use by: {{use_by}}
+
+See my credits:
+{{action_url}}
+
+Your credits always show in the menu under your name, and in Settings → Plan.
+
+A question about this payment? Write to support@liliaeditor.com and we’ll look into it.
+
+—
+You’re receiving this because Ask Lilia credits were bought for {{recipient_email}}.
+
+Help: https://editor.liliaeditor.com/help
+{{publisher_line}}

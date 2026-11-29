@@ -242,5 +242,19 @@
       "subject": "Tu cuenta de Lilia está borrada",
       "preheader": "Tu cuenta y sus documentos se borraron el {{date}}."
     }
+  },
+  "ask_credits": {
+    "en": {
+      "subject": "Your Ask Lilia credits: {{credits}} added",
+      "preheader": "You now have {{balance}} credits, to use by {{use_by}}."
+    },
+    "fr": {
+      "subject": "Vos crédits Demander à Lilia : {{credits}} ajoutés",
+      "preheader": "Vous avez maintenant {{balance}} crédits, à utiliser avant le {{use_by}}."
+    },
+    "es": {
+      "subject": "Tus créditos de Preguntar a Lilia: {{credits}} añadidos",
+      "preheader": "Ahora tienes {{balance}} créditos, para usar antes del {{use_by}}."
+    }
   }
 }

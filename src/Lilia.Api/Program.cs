@@ -654,6 +654,7 @@ builder.Services.AddScoped<OperationLog>();
 builder.Services.AddScoped<OperationPacks>();
 builder.Services.AddScoped<AccountExportService>();
 builder.Services.AddScoped<IBillingService, BillingService>();
+builder.Services.AddSingleton<IStripeSessionReader, StripeSessionReader>();
 builder.Services.AddScoped<Lilia.Import.Services.ILatexProjectExtractor, Lilia.Import.Services.LatexProjectExtractor>();
 builder.Services.AddSingleton<IAssetOptimizer, AssetOptimizerService>();
 builder.Services.AddScoped<IDocumentSizeService, DocumentSizeService>();
