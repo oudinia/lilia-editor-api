@@ -1,4 +1,5 @@
 @page "/users/{Id}"
+@using Lilia.Core.Entities
 @inject AdminQueries Queries
 @inject AdminActions Actions
 @inject AuthenticationStateProvider Auth
@@ -12,7 +13,8 @@
 }
 else if (u is not null)
 {
-    <h1 data-testid="admin-user-email">@u.User.Email</h1>
+    @* 29 Nov 2026: a Test badge by the rule (Data/TestAccounts) or the operator's mark, and the mark itself below. *@
+    <h1 data-testid="admin-user-email">@u.User.Email @if (u.User.Test) { <span class="chip test" data-testid="admin-user-test-badge">Test</span> }</h1>
     <p class="lede">@(u.User.Name ?? "No name") · joined @Fmt.Day(u.User.CreatedAt) · plan @(u.User.Plan ?? "free")
         @if (u.User.DeletionRequested) { <span class="chip warn">asked to close the account</span> }
         @if (u.User.Suspended) { <span class="chip warn" data-testid="admin-user-suspended">suspended</span> }</p>
@@ -58,6 +60,21 @@ else if (u is not null)
             @if (u.User.TwoStep)
             {
                 <ActionButton Key="two-step-off" Label="Turn off" Confirm="Turn off two-step sign-in? A password or Google alone will sign in." Pending="@pending" OnArm="Arm" OnRun="TwoStepOff" Danger="true" />
+            }
+        </div>
+        <div class="action-row">
+            <span data-testid="admin-user-kind">@(u.User.Test ? "Test account" : "Real account"): @(u.User.Mark is null ? "by the rule (address, staff list)" : "marked by an operator")</span>
+            @if (u.User.Test)
+            {
+                <ActionButton Key="mark-real" Label="Mark as real" Confirm="Count this account as a real user?" Pending="@pending" OnArm="Arm" OnRun="() => Mark(AccountMark.Real)" />
+            }
+            else
+            {
+                <ActionButton Key="mark-test" Label="Mark as test" Confirm="Count this account as a test account?" Pending="@pending" OnArm="Arm" OnRun="() => Mark(AccountMark.Test)" />
+            }
+            @if (u.User.Mark is not null)
+            {
+                <ActionButton Key="mark-clear" Label="Back to the rule" Confirm="Remove the mark and let the rule decide?" Pending="@pending" OnArm="Arm" OnRun="() => Mark(null)" />
             }
         </div>
         <div class="action-row">
@@ -150,5 +167,6 @@ else if (u is not null)
     private async Task SetPlan() => await Done(await Actions.SetPlanAsync(await Admin(), Id, plan ?? "free", reason));
     private async Task Suspend(bool on) => await Done(await Actions.SetSuspendedAsync(await Admin(), Id, on, reason));
     private async Task TwoStepOff() => await Done(await Actions.TwoStepOffAsync(await Admin(), Id, reason));
+    private async Task Mark(string? mark) => await Done(await Actions.SetAccountMarkAsync(await Admin(), Id, mark, reason));
     private async Task Resend() => await Done(await Actions.ResendVerificationAsync(await Admin(), Id, reason));
 }

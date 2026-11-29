@@ -20,17 +20,29 @@ public sealed record Stats(
     int Dau, int Wau, int Mau,
     IReadOnlyList<Cohort> Cohorts, IReadOnlyList<FunnelStep> Funnel, IReadOnlyList<Slice> FirstRoutes,
     IReadOnlyList<Slice> AskByPurpose, IReadOnlyList<Slice> AskByModel, IReadOnlyList<Slice> Exports, IReadOnlyList<Slice> Imports,
-    IReadOnlyList<Slice> Plans, Percentiles CompileMs, Percentiles AskMs, IReadOnlyList<TopAuthor> TopAuthors);
+    IReadOnlyList<Slice> Plans, Percentiles CompileMs, Percentiles AskMs, IReadOnlyList<TopAuthor> TopAuthors,
+    IReadOnlyList<Slice> ExportsBySource, int TestAccounts);
 
 /// <summary>
 /// The console's statistics: daily trends, active accounts, weekly cohorts, the first-use funnel,
 /// what features are used, how fast. "Active" means the account did something that day: a saved
 /// version, an Ask Lilia request, a compile, an import or export, a new document or an audited
 /// action. Every query reads ids and dates only, never a document's content.
+///
+/// Since 29 Nov 2026 (the launch bot's check of the console) the numbers about accounts (sign-ups, active accounts,
+/// cohorts, the funnel, plans, most active) count real accounts only: test accounts (<see cref="TestAccounts"/>) are
+/// left out and their number is given beside (<c>Stats.TestAccounts</c>). The volumes (documents, requests, compiles,
+/// exports, imports) still count everything done, by any account. Exports are counted from <c>operations</c>, where
+/// every download is recorded (screens and connector): those exports make no row in <c>jobs</c>, which the count read.
 /// </summary>
-public sealed class AdminStats(IDbContextFactory<LiliaDbContext> factory, TimeProvider clock)
+public sealed class AdminStats(IDbContextFactory<LiliaDbContext> factory, TimeProvider clock, IConfiguration? configuration = null)
 {
     internal sealed record Act(string UserId, DateTime Day);
+
+    public const string CleanCheckStep = "First clean check (in the editor)";
+    public const string ConnectorCheckStep = "Checked through the connector";
+
+    private readonly TestAccountRule _rule = new(configuration);
 
     public async Task<Stats> StatsAsync(int days = 30, CancellationToken ct = default)
     {
@@ -43,16 +55,20 @@ public sealed class AdminStats(IDbContextFactory<LiliaDbContext> factory, TimePr
         var cohortFrom = StartOfWeek(today).AddDays(-7 * 7);
         var activeFrom = new[] { prevFrom, cohortFrom, today.AddDays(-29) }.Min();
 
-        var activity = await ActivityAsync(db, activeFrom, ct);
+        var testIds = await _rule.TestIdsAsync(db, ct);
+        var activity = (await ActivityAsync(db, activeFrom, ct)).Where(a => !testIds.Contains(a.UserId)).ToList();
         var axis = Enumerable.Range(0, days).Select(i => from.AddDays(i)).ToList();
 
-        var signups = await DailyAsync(db.Users.Where(u => u.CreatedAt >= prevFrom).Select(u => u.CreatedAt), ct);
+        var signups = await DailyAsync(db.Users.Where(_rule.Real(db)).Where(u => u.CreatedAt >= prevFrom).Select(u => u.CreatedAt), ct);
         var docs = await DailyAsync(db.Documents.Where(d => d.CreatedAt >= prevFrom && !d.IsPlayground).Select(d => d.CreatedAt), ct);
         var ask = await DailyAsync(db.AiRequests.Where(r => r.CreatedAt >= prevFrom).Select(r => r.CreatedAt), ct);
         var compiles = await db.LaTeXCompilationEvents.Where(e => e.OccurredAt >= prevFrom)
             .GroupBy(e => new { e.OccurredAt.Date, e.Success }).Select(g => new { g.Key.Date, g.Key.Success, N = g.Count() }).ToListAsync(ct);
         var jobs = await db.Jobs.Where(j => j.CreatedAt >= prevFrom)
             .GroupBy(j => new { j.CreatedAt.Date, Type = j.JobType.ToUpper() }).Select(g => new { g.Key.Date, g.Key.Type, N = g.Count() }).ToListAsync(ct);
+        // Exports: every download is an operation (export.pdf, export.accessible_pdf, export.file), none is a job.
+        var exportOps = db.Operations.Where(o => o.Kind.StartsWith("export."));
+        var exports = await DailyAsync(exportOps.Where(o => o.CreatedAt >= prevFrom).Select(o => o.CreatedAt), ct);
         var askTokens = await db.AiRequests.Where(r => r.CreatedAt >= prevFrom)
             .GroupBy(r => r.CreatedAt.Date).Select(g => new { g.Key, T = g.Sum(r => (long)r.PromptTokens + r.CompletionTokens) }).ToListAsync(ct);
 
@@ -60,7 +76,6 @@ public sealed class AdminStats(IDbContextFactory<LiliaDbContext> factory, TimePr
         var activeByDay = activity.GroupBy(a => a.Day).ToDictionary(g => g.Key, g => g.Select(a => a.UserId).Distinct().Count());
         var ok = compiles.Where(c => c.Success).ToDictionary(c => c.Date, c => c.N);
         var failed = compiles.Where(c => !c.Success).ToDictionary(c => c.Date, c => c.N);
-        var exports = jobs.Where(j => j.Type == "EXPORT").ToDictionary(j => j.Date, j => j.N);
         var imports = jobs.Where(j => j.Type == "IMPORT").ToDictionary(j => j.Date, j => j.N);
 
         var daily = new List<Series>
@@ -90,7 +105,7 @@ public sealed class AdminStats(IDbContextFactory<LiliaDbContext> factory, TimePr
             new("Exports", Sum(exports, from, end), Sum(exports, prevFrom, from)),
         };
 
-        var users = await db.Users.Where(u => u.CreatedAt >= cohortFrom || u.CreatedAt >= from)
+        var users = await db.Users.Where(_rule.Real(db)).Where(u => u.CreatedAt >= cohortFrom || u.CreatedAt >= from)
             .Select(u => new { u.Id, u.CreatedAt }).ToListAsync(ct);
 
         return new Stats(
@@ -103,14 +118,18 @@ public sealed class AdminStats(IDbContextFactory<LiliaDbContext> factory, TimePr
                 .Select(g => new Slice(g.Key, g.Count(), g.Sum(r => (long)r.PromptTokens + r.CompletionTokens))), byExtra: false, ct),
             AskByModel: await Slices(db.AiRequests.Where(r => r.CreatedAt >= from).GroupBy(r => r.Model)
                 .Select(g => new Slice(g.Key, g.Count(), g.Sum(r => (long)r.PromptTokens + r.CompletionTokens))), byExtra: true, ct),
-            Exports: await Slices(db.Jobs.Where(j => j.CreatedAt >= from && j.JobType.ToUpper() == "EXPORT").GroupBy(j => j.TargetFormat ?? "?")
-                .Select(g => new Slice(g.Key, g.Count(), g.Count(j => j.Status.ToLower() == "failed"))), byExtra: false, ct),
+            // By format, with how many of them went through the connector (the rest: the export screens).
+            Exports: await Slices(exportOps.Where(o => o.CreatedAt >= from).GroupBy(o => o.Format == "" ? "?" : o.Format)
+                .Select(g => new Slice(g.Key, g.Count(), g.Count(o => o.Source == "connector"))), byExtra: false, ct),
             Imports: await Slices(db.Jobs.Where(j => j.CreatedAt >= from && j.JobType.ToUpper() == "IMPORT").GroupBy(j => j.SourceFormat ?? "?")
                 .Select(g => new Slice(g.Key, g.Count(), g.Count(j => j.Status.ToLower() == "failed"))), byExtra: false, ct),
-            Plans: await PlansAsync(db, ct),
+            Plans: await PlansAsync(db, testIds, ct),
             CompileMs: Pct(await db.LaTeXCompilationEvents.Where(e => e.OccurredAt >= from && e.Success).Select(e => e.DurationMs).ToListAsync(ct)),
             AskMs: Pct(await db.AiRequests.Where(r => r.CreatedAt >= from && r.LatencyMs != null).Select(r => r.LatencyMs!.Value).ToListAsync(ct)),
-            TopAuthors: await TopAsync(db, activity.Where(a => a.Day >= from).ToList(), from, ct));
+            TopAuthors: await TopAsync(db, activity.Where(a => a.Day >= from).ToList(), from, ct),
+            ExportsBySource: await Slices(exportOps.Where(o => o.CreatedAt >= from).GroupBy(o => o.Source)
+                .Select(g => new Slice(g.Key, g.Count(), 0)), byExtra: false, ct),
+            TestAccounts: testIds.Count);
     }
 
     /// <summary>(account, day) pairs: something the account did that day, from every timestamped source.</summary>
@@ -126,6 +145,9 @@ public sealed class AdminStats(IDbContextFactory<LiliaDbContext> factory, TimePr
                 .Select(e => new { U = e.UserId!, D = e.OccurredAt.Date }).Distinct().Select(x => new Act(x.U, x.D)).ToListAsync(ct),
             await db.Jobs.Where(j => j.CreatedAt >= from)
                 .Select(j => new { U = j.UserId, D = j.CreatedAt.Date }).Distinct().Select(x => new Act(x.U, x.D)).ToListAsync(ct),
+            // An export is an operation, not a job (29 Nov 2026).
+            await db.Operations.Where(o => o.CreatedAt >= from && o.Kind.StartsWith("export."))
+                .Select(o => new { U = o.UserId, D = o.CreatedAt.Date }).Distinct().Select(x => new Act(x.U, x.D)).ToListAsync(ct),
             await db.Documents.Where(d => d.CreatedAt >= from)
                 .Select(d => new { U = d.OwnerId, D = d.CreatedAt.Date }).Distinct().Select(x => new Act(x.U, x.D)).ToListAsync(ct),
             await db.AuditLogs.Where(a => a.CreatedAt >= from)
@@ -163,11 +185,13 @@ public sealed class AdminStats(IDbContextFactory<LiliaDbContext> factory, TimePr
     /// <summary>
     /// Sign-up to first export, for accounts created in the period. The onboarding steps (verified,
     /// tour, first clean check) come from user_onboarding (reports/2026-10-21-welcome-onboarding.md):
-    /// timestamps only, like the rest.
+    /// timestamps only, like the rest. "First clean check" is the web editor's only (first_validate_pass_at is set
+    /// there), and says so since 29 Nov 2026; a check asked through the connector is its own row, from operations
+    /// (kind check, source connector), and is a check asked, clean or not. "Exported" takes the export operations too.
     /// </summary>
     private static async Task<IReadOnlyList<FunnelStep>> FunnelAsync(LiliaDbContext db, List<string> newUsers, List<Act> activity, CancellationToken ct)
     {
-        string[] names = ["Signed up", "Confirmed their address", "Created a document", "Finished or skipped the tour", "First clean check", "Exported", "Came back another day", "Asked Lilia"];
+        string[] names = ["Signed up", "Confirmed their address", "Created a document", "Finished or skipped the tour", CleanCheckStep, ConnectorCheckStep, "Exported", "Came back another day", "Asked Lilia"];
         if (newUsers.Count == 0) return names.Select(n => new FunnelStep(n, 0)).ToList();
         var steps = db.UserOnboarding.Where(o => newUsers.Contains(o.UserId));
         var verified = await steps.CountAsync(o => o.VerifiedAt != null, ct);
@@ -179,8 +203,11 @@ public sealed class AdminStats(IDbContextFactory<LiliaDbContext> factory, TimePr
         var exportJobs = await db.Jobs.Where(j => newUsers.Contains(j.UserId) && j.JobType.ToUpper() == "EXPORT").Select(j => j.UserId).Distinct().ToListAsync(ct);
         // One-click exports don't make a job; the onboarding record has them.
         var exportedFirst = await steps.Where(o => o.FirstExportAt != null).Select(o => o.UserId).ToListAsync(ct);
-        var exported = exportJobs.Union(exportedFirst).Count();
-        int[] counts = [newUsers.Count, verified, withDoc, toured, checkedClean, exported, returned, asked];
+        var exportOps = await db.Operations.Where(o => newUsers.Contains(o.UserId) && o.Kind.StartsWith("export.")).Select(o => o.UserId).Distinct().ToListAsync(ct);
+        var exported = exportJobs.Union(exportedFirst).Union(exportOps).Count();
+        var connectorChecks = await db.Operations.Where(o => newUsers.Contains(o.UserId) && o.Kind.StartsWith("check") && o.Source == "connector")
+            .Select(o => o.UserId).Distinct().CountAsync(ct);
+        int[] counts = [newUsers.Count, verified, withDoc, toured, checkedClean, connectorChecks, exported, returned, asked];
         return names.Zip(counts, (n, c) => new FunnelStep(n, c)).ToList();
     }
 
@@ -196,11 +223,12 @@ public sealed class AdminStats(IDbContextFactory<LiliaDbContext> factory, TimePr
         return (byExtra ? rows.OrderByDescending(r => r.Extra) : rows.OrderByDescending(r => r.Count)).ToList();
     }
 
-    private static async Task<IReadOnlyList<Slice>> PlansAsync(LiliaDbContext db, CancellationToken ct)
+    /// <summary>Real accounts by plan: the test accounts' plans (staff on Pro) aren't customers.</summary>
+    private static async Task<IReadOnlyList<Slice>> PlansAsync(LiliaDbContext db, HashSet<string> testIds, CancellationToken ct)
     {
-        var paid = await db.UserPlans.Where(p => p.Status == "active").Join(db.Plans, p => p.PlanId, pl => pl.Id, (p, pl) => pl.Slug)
-            .GroupBy(s => s).Select(g => new Slice(g.Key, g.Count())).ToListAsync(ct);
-        var total = await db.Users.CountAsync(ct);
+        var rows = await db.UserPlans.Where(p => p.Status == "active").Join(db.Plans, p => p.PlanId, pl => pl.Id, (p, pl) => new { p.UserId, pl.Slug }).ToListAsync(ct);
+        var paid = rows.Where(r => !testIds.Contains(r.UserId)).GroupBy(r => r.Slug).Select(g => new Slice(g.Key, g.Count())).ToList();
+        var total = await db.Users.CountAsync(ct) - testIds.Count;
         var onPlans = paid.Sum(s => s.Count);
         return [new Slice("free (no plan row)", Math.Max(0, total - onPlans)), .. paid.OrderByDescending(s => s.Count)];
     }

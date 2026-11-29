@@ -96,6 +96,39 @@ namespace Lilia.Infrastructure.Migrations
                     b.ToTable("accounts", (string)null);
                 });
 
+            modelBuilder.Entity("Lilia.Core.Entities.AccountMark", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("user_id");
+
+                    b.Property<string>("AdminEmail")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("admin_email");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("NOW()");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("kind");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("account_marks", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_account_mark_kind", "kind IN ('real','test')");
+                        });
+                });
+
             modelBuilder.Entity("Lilia.Core.Entities.AdminAction", b =>
                 {
                     b.Property<Guid>("Id")
@@ -147,7 +180,7 @@ namespace Lilia.Infrastructure.Migrations
 
                     b.ToTable("admin_actions", null, t =>
                         {
-                            t.HasCheckConstraint("ck_admin_action_action", "action IN ('grant_credits','set_plan','suspend','unsuspend','resend_verification','feedback_status','two_step_off','operation_weight')");
+                            t.HasCheckConstraint("ck_admin_action_action", "action IN ('grant_credits','set_plan','suspend','unsuspend','resend_verification','feedback_status','two_step_off','operation_weight','account_mark')");
                         });
                 });
 
@@ -9251,6 +9284,15 @@ namespace Lilia.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Lilia.Core.Entities.AccountMark", b =>
+                {
+                    b.HasOne("Lilia.Core.Entities.User", null)
+                        .WithOne()
+                        .HasForeignKey("Lilia.Core.Entities.AccountMark", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Lilia.Core.Entities.AiChat", b =>
