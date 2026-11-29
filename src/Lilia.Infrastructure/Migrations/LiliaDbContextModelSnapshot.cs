@@ -331,7 +331,7 @@ namespace Lilia.Infrastructure.Migrations
 
                     b.ToTable("ai_credit_ledger", null, t =>
                         {
-                            t.HasCheckConstraint("ck_ai_credit_reason", "reason IN ('grant','spend','adjustment','refund')");
+                            t.HasCheckConstraint("ck_ai_credit_reason", "reason IN ('grant','spend','adjustment','refund','pack')");
                         });
                 });
 
@@ -656,6 +656,69 @@ namespace Lilia.Infrastructure.Migrations
                             t.HasCheckConstraint("ck_ai_request_purpose", "purpose IN ('rephrase','summarise','suggest_headings','suggest_bibliography','fix_latex','expand_outline','review_finding','redact_pii','other')");
 
                             t.HasCheckConstraint("ck_ai_request_status", "status IN ('pending','success','error','rate_limited','redacted_refused')");
+                        });
+                });
+
+            modelBuilder.Entity("Lilia.Core.Entities.AskCreditPack", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("NOW()");
+
+                    b.Property<int>("Credits")
+                        .HasColumnType("integer")
+                        .HasColumnName("credits");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("Pack")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("pack");
+
+                    b.Property<string>("StripeSessionId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("stripe_session_id");
+
+                    b.Property<int>("Used")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("used");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StripeSessionId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_ask_credit_packs_stripe_session");
+
+                    b.HasIndex("UserId", "ExpiresAt")
+                        .HasDatabaseName("ix_ask_credit_packs_user_expiry");
+
+                    b.ToTable("ask_credit_packs", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_ask_credit_pack_kind", "pack IN ('small','large')");
+
+                            t.HasCheckConstraint("ck_ask_credit_pack_used", "used >= 0 AND used <= credits");
                         });
                 });
 
@@ -9359,6 +9422,17 @@ namespace Lilia.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Document");
+                });
+
+            modelBuilder.Entity("Lilia.Core.Entities.AskCreditPack", b =>
+                {
+                    b.HasOne("Lilia.Core.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("Lilia.Core.Entities.Asset", b =>

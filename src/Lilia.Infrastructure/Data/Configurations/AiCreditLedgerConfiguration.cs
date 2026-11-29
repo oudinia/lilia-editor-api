@@ -11,7 +11,8 @@ public class AiCreditLedgerConfiguration : IEntityTypeConfiguration<AiCreditLedg
         builder.ToTable("ai_credit_ledger", t =>
         {
             t.HasCheckConstraint("ck_ai_credit_reason",
-                "reason IN ('grant','spend','adjustment','refund')");
+                // 'pack': a spend paid from bought credits (AskCreditPack, 29 Nov 2026), outside the month's allowance.
+                "reason IN ('grant','spend','adjustment','refund','pack')");
         });
 
         builder.HasKey(l => l.Id);

@@ -187,10 +187,13 @@ public class EntitlementService : IEntitlementService
         var cap = ReadCap(plan.Caps, capKey);
         if (resource == QuotaResource.AiCredits && cap > 0)
             cap += await AskCarryAsync(userId, cap, ct);
-        if (cap >= 0 && used + delta > cap)           // -1 = unlimited
+        // Bought credits (AskCreditPack, 29 Nov 2026) are used once the month's allowance is: with some left, Ask Lilia
+        // stays open, and the free accounts' shared budget doesn't apply (this author paid for them).
+        var bought = resource == QuotaResource.AiCredits ? await GetAskPackBalanceAsync(userId, ct) : 0;
+        if (cap >= 0 && used + delta > cap && bought <= 0)           // -1 = unlimited
             throw new QuotaExceededException(capKey, cap, used, resetsAt, QuotaMessage(capKey, cap, resetsAt));
         if (resource == QuotaResource.AiCredits)
-            await EnsureSiteAiBudgetAsync(plan.Slug, ct);
+            await EnsureSiteAiBudgetAsync(bought > 0 ? "paid-by-pack" : plan.Slug, ct);
     }
 
     /// <summary>
@@ -329,7 +332,9 @@ public class EntitlementService : IEntitlementService
                 Unlimited: askCap < 0,
                 ResetsAt: NextMonthStart(),
                 Enforced: _aiEnforced,
-                ComingSoon: AiComingSoonFor(plan) && !IsStaff(userId)),
+                ComingSoon: AiComingSoonFor(plan) && !IsStaff(userId),
+                Bought: await GetAskPackBalanceAsync(userId, ct),
+                BoughtExpiresAt: await AskPackExpiryAsync(userId, ct)),
             ReadOnly: await ReadOnlyAsync(userId, plan, ct),
             // Staff aren't limited (PdfPagesLeftThisMonthAsync), so their meter says unlimited too: on 21 Nov 2026 the owner's
             // account showed "0 of 100 PDF pages left" and "See plans" after the launch bot's bulk-import tests.
@@ -381,16 +386,73 @@ public class EntitlementService : IEntitlementService
     {
         // 1 credit ≈ 1000 tokens. Ceiling so a 1-token call still spends 1.
         var credits = Math.Max(1, (tokensUsed + 999) / 1000);
-        _context.AiCreditLedger.Add(new AiCreditLedger
+        await ChargeAsync(userId, credits, $"{tokensUsed} tokens", aiRequestId, ct);
+    }
+
+    // ── Bought credits (AskCreditPack, 29 Nov 2026) ───────────────────
+
+    public async Task<int> GetAskPackBalanceAsync(string userId, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        return await _context.AskCreditPacks.AsNoTracking().Where(p => p.UserId == userId && p.ExpiresAt > now)
+            .SumAsync(p => (int?)(p.Credits - p.Used), ct) ?? 0;
+    }
+
+    /// <summary>When the bought credits that expire first do; null with none left.</summary>
+    private async Task<DateTime?> AskPackExpiryAsync(string userId, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        return await _context.AskCreditPacks.AsNoTracking().Where(p => p.UserId == userId && p.ExpiresAt > now && p.Used < p.Credits)
+            .OrderBy(p => p.ExpiresAt).Select(p => (DateTime?)p.ExpiresAt).FirstOrDefaultAsync(ct);
+    }
+
+    /// <summary>
+    /// Writes a spend of <paramref name="credits"/>: against the month's allowance while it lasts ("spend"), then
+    /// against bought credits ("pack": the pack that expires first, first), and past both as "spend" again (a turn
+    /// that went over, as before packs existed). The month's meter and the site's budgets count "spend" rows only.
+    /// </summary>
+    private async Task ChargeAsync(string userId, int credits, string note, Guid? aiRequestId, CancellationToken ct)
+    {
+        if (credits <= 0) return;
+        var fromPack = 0;
+        if (!IsStaff(userId))
         {
-            Id = Guid.NewGuid(),
-            UserId = userId,
-            Delta = -credits,
-            Reason = "spend",
-            AiRequestId = aiRequestId,
-            Note = $"{tokensUsed} tokens",
-            CreatedAt = DateTime.UtcNow,
-        });
+            var now = DateTime.UtcNow;
+            var packs = await _context.AskCreditPacks.Where(p => p.UserId == userId && p.ExpiresAt > now && p.Used < p.Credits)
+                .OrderBy(p => p.ExpiresAt).ThenBy(p => p.CreatedAt).ToListAsync(ct);
+            if (packs.Count > 0)
+            {
+                var plan = await GetActivePlanAsync(userId, ct);
+                var cap = plan is null ? -1 : ReadCap(plan.Caps, "aiCreditsPerMonth");
+                if (cap > 0) cap += await AskCarryAsync(userId, cap, ct);
+                if (cap >= 0)
+                {
+                    var room = Math.Max(0, cap - await GetAiCreditsSpentThisMonthAsync(userId, ct));
+                    var over = Math.Max(0, credits - room);
+                    foreach (var pack in packs)
+                    {
+                        if (over == 0) break;
+                        var take = Math.Min(over, pack.Credits - pack.Used);
+                        pack.Used += take;
+                        fromPack += take;
+                        over -= take;
+                    }
+                }
+            }
+        }
+        if (note.Length > 500) note = note[..500];
+        if (credits - fromPack > 0)
+            _context.AiCreditLedger.Add(new AiCreditLedger
+            {
+                Id = Guid.NewGuid(), UserId = userId, Delta = -(credits - fromPack), Reason = "spend",
+                AiRequestId = aiRequestId, Note = note, CreatedAt = DateTime.UtcNow,
+            });
+        if (fromPack > 0)
+            _context.AiCreditLedger.Add(new AiCreditLedger
+            {
+                Id = Guid.NewGuid(), UserId = userId, Delta = -fromPack, Reason = "pack",
+                AiRequestId = aiRequestId, Note = note, CreatedAt = DateTime.UtcNow,
+            });
         await _context.SaveChangesAsync(ct);
     }
 
@@ -401,38 +463,17 @@ public class EntitlementService : IEntitlementService
     {
         var credits = _aiCatalog.CreditsFor(modelId, use);
         var (inputTokens, outputTokens) = (use.Input, use.Output);
-        _context.AiCreditLedger.Add(new AiCreditLedger
-        {
-            Id = Guid.NewGuid(),
-            UserId = userId,
-            Delta = -credits,
-            Reason = "spend",
-            AiRequestId = aiRequestId,
-            // The cache part only when there is one, so earlier rows and uncached calls read as before.
-            Note = use.CacheWrite + use.CacheRead > 0
-                ? $"{modelId}: {inputTokens}+{outputTokens} tok (cache write {use.CacheWrite}, read {use.CacheRead})"
-                : $"{modelId}: {inputTokens}+{outputTokens} tok",
-            CreatedAt = DateTime.UtcNow,
-        });
-        await _context.SaveChangesAsync(ct);
+        // The cache part only when there is one, so earlier rows and uncached calls read as before.
+        await ChargeAsync(userId, credits, use.CacheWrite + use.CacheRead > 0
+            ? $"{modelId}: {inputTokens}+{outputTokens} tok (cache write {use.CacheWrite}, read {use.CacheRead})"
+            : $"{modelId}: {inputTokens}+{outputTokens} tok", aiRequestId, ct);
         return credits;
     }
 
     public async Task RecordAiSurchargeAsync(string userId, int credits, string note, Guid aiRequestId, CancellationToken ct = default)
     {
         if (credits <= 0) return;
-        note ??= string.Empty;
-        _context.AiCreditLedger.Add(new AiCreditLedger
-        {
-            Id = Guid.NewGuid(),
-            UserId = userId,
-            Delta = -credits,
-            Reason = "spend",
-            AiRequestId = aiRequestId,
-            Note = note.Length > 500 ? note[..500] : note,
-            CreatedAt = DateTime.UtcNow,
-        });
-        await _context.SaveChangesAsync(ct);
+        await ChargeAsync(userId, credits, note ?? string.Empty, aiRequestId, ct);
     }
 
     /// <summary>Total credits consumed (sum of spend magnitudes) for a user.</summary>

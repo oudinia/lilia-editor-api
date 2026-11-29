@@ -140,6 +140,7 @@ public class LiliaDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<Operation> Operations => Set<Operation>();
     public DbSet<OperationKind> OperationKinds => Set<OperationKind>();
     public DbSet<OperationCredit> OperationCredits => Set<OperationCredit>();
+    public DbSet<AskCreditPack> AskCreditPacks => Set<AskCreditPack>();
     public DbSet<StripeEvent> StripeEvents => Set<StripeEvent>();
 
     // Bulk import (21 Nov 2026): many PDFs at once, split into chunks read by Mathpix, one document per PDF.

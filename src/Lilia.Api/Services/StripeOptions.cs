@@ -35,5 +35,42 @@ public class StripeOptions
     public string PacksSuccessUrl { get; set; } = "https://editor.liliaeditor.com/settings/billing?packs=bought";
     public string PacksCancelUrl { get; set; } = "https://editor.liliaeditor.com/settings/billing";
 
+    /// <summary>Ask Lilia credit packs (the owner, 28 Nov 2026): two one-time prices, each with an optional offer price.</summary>
+    public AskPackOptions AskPacks { get; set; } = new();
+
     public bool IsConfigured => !string.IsNullOrWhiteSpace(SecretKey);
+}
+
+/// <summary>
+/// Ask Lilia credit packs: small (250 credits, €5) and large (600 credits, €10), bought once, valid
+/// <see cref="ExpiryMonths"/> months, used after the month's allowance (the owner, 28 Nov 2026). An offer (Black
+/// Friday 2026: €3.99 and €8) applies while <see cref="OfferUntil"/> is in the future and a pack has an offer price.
+/// The price ids are set on the server (<c>Stripe__AskPacks__Small__PriceId</c>…); without them packs aren't on sale.
+/// </summary>
+public class AskPackOptions
+{
+    public AskPackOffer Small { get; set; } = new() { Credits = 250, RegularCents = 500 };
+    public AskPackOffer Large { get; set; } = new() { Credits = 600, RegularCents = 1000 };
+    public int ExpiryMonths { get; set; } = 12;
+    /// <summary>The offer's name, as the interface is told it (e.g. black_friday_2026).</summary>
+    public string OfferName { get; set; } = "";
+    /// <summary>The offer ends at this moment (UTC); null: no offer.</summary>
+    public DateTime? OfferUntil { get; set; }
+    public string SuccessUrl { get; set; } = "https://editor.liliaeditor.com/settings/billing?ask=bought";
+    public string CancelUrl { get; set; } = "https://editor.liliaeditor.com/settings/billing";
+
+    public AskPackOffer? Get(string? pack) => pack switch { "small" => Small, "large" => Large, _ => null };
+
+    /// <summary>The offer applies to this pack now.</summary>
+    public bool OfferOn(AskPackOffer pack, DateTime now) =>
+        OfferUntil is { } until && now < until && !string.IsNullOrEmpty(pack.OfferPriceId) && pack.OfferCents > 0;
+}
+
+public class AskPackOffer
+{
+    public int Credits { get; set; }
+    public string PriceId { get; set; } = "";
+    public long RegularCents { get; set; }
+    public string OfferPriceId { get; set; } = "";
+    public long OfferCents { get; set; }
 }
