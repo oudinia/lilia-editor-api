@@ -18,14 +18,17 @@ public sealed record SummaryDay(DateOnly Day, IReadOnlyList<KindCount> Kinds);
 public sealed record KindCount(string Kind, int Count, int Errors);
 
 /// <summary>A getting-started card: when it was reached, and how long after sign-up (1 Dec 2026: every offset from sign-up).</summary>
-public sealed record FunnelBadge(string Label, DateTime? At, string? After);
+/// <param name="Missing">What the card says when not reached, when "not yet" would mislead ("Connected Claude, no tool call yet").</param>
+public sealed record FunnelBadge(string Label, DateTime? At, string? After, string? Missing = null);
 
 public sealed record UserStory(string UserId, string Email, bool Test, DateTime CreatedAt, IReadOnlyList<FunnelBadge> Funnel,
     IReadOnlyList<StoryDay> Days, IReadOnlyList<SummaryDay> Older);
 
 public sealed record StageCount(string Stage, int Reached, int StoppedHere);
 /// <summary>An account in the cross-user view: its furthest stage (name and index), and whether it used an app (the connector).</summary>
-public sealed record JourneyRow(string UserId, string Email, DateTime CreatedAt, string Furthest, DateTime? LastStep, bool Test, int Stage = 0, bool UsedApp = false);
+/// <param name="LastStep">The newest step or operation, whichever is later; <paramref name="LastWhat"/> says what it was ("Claude: read").</param>
+public sealed record JourneyRow(string UserId, string Email, DateTime CreatedAt, string Furthest, DateTime? LastStep, bool Test, int Stage = 0, bool UsedApp = false,
+    string? LastWhat = null);
 public sealed record Journeys(int Days, AccountFilter Filter, int Accounts, IReadOnlyList<StageCount> Stages, IReadOnlyList<JourneyRow> Rows, int UsedApp = 0);
 
 /// <summary>The week's (or month's) compiles: how many failed, of how many.</summary>
@@ -203,14 +206,20 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
         var firstConnector = Min(First("connector.call"), await db.Operations.AsNoTracking()
             .Where(o => o.UserId == userId && o.Source == "connector").MinAsync(o => (DateTime?)o.CreatedAt, ct));
 
+        // An app connected without a tool call yet: the card says so (connecting is not a tool call).
+        var connectedApp = steps.FirstOrDefault(s => s.Kind == "connector.connected" || (s.Kind == "session.start" && s.Source == "connector"));
+        var noCallYet = connectedApp is null ? null
+            : $"Connected {StoryText.Named(StoryText.AppName(connectedApp.Detail))}, no tool call yet";
+
         var badges = new List<FunnelBadge> { new("Account created", signedUp, null) };
-        foreach (var (label, at) in new[]
+        foreach (var (label, at, missing) in new[]
                  {
-                     ("Email address confirmed", confirmed), ("First document created", firstDoc), ("First tool call through an app", firstConnector),
+                     ("Email address confirmed", confirmed, (string?)null), ("First document created", firstDoc, null),
+                     ("First tool call through an app", firstConnector, noCallYet),
                  })
             badges.Add(new FunnelBadge(label, at, at is { } a && signedUp is { } s0
                 ? a >= s0 ? $"{Fmt.Span(a - s0)} after sign-up" : $"{Fmt.Span(s0 - a)} before sign-up"
-                : null));
+                : null, missing));
         return badges;
     }
 
@@ -240,7 +249,15 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
         // The operations log (since 11 Nov 2026) says what the connector and the downloads did before the steps began:
         // a connector edit is "edit.small" or "document.write", a check "check", every export "export.*" (any source).
         var operations = (await db.Operations.AsNoTracking().Where(o => ids.Contains(o.UserId))
-            .Select(o => new { o.UserId, o.Kind, o.Source }).Distinct().ToListAsync(ct)).ToLookup(o => o.UserId);
+            .GroupBy(o => new { o.UserId, o.Kind, o.Source })
+            .Select(g => new { g.Key.UserId, g.Key.Kind, g.Key.Source, Last = g.Max(o => o.CreatedAt) }).ToListAsync(ct)).ToLookup(o => o.UserId);
+        // The app each person used, by name, when a step says it ("Claude"): for the last operation's label.
+        var appNames = (await db.UserSteps.AsNoTracking()
+                .Where(s => ids.Contains(s.UserId) && s.Source == "connector" && (s.Kind == "connector.connected" || s.Kind == "session.start") && s.Detail != null)
+                .Select(s => new { s.UserId, s.Detail }).Distinct().ToListAsync(ct))
+            .Select(a => (a.UserId, Name: StoryText.AppName(a.Detail)))
+            .Where(a => a.Name is { Length: > 0 } and not "app")
+            .GroupBy(a => a.UserId).ToDictionary(g => g.Key, g => g.First().Name);
         // The connector's tool calls (steps): which tools each person called with success.
         var tools = (await db.UserSteps.AsNoTracking().Where(s => ids.Contains(s.UserId) && s.Kind == "connector.call" && s.Detail != null)
             .Select(s => new { s.UserId, s.Detail }).Distinct().ToListAsync(ct))
@@ -271,8 +288,20 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
             for (var i = 0; i < at.Length; i++)
                 if (at[i]) { reached[i]++; furthest = i; }
             stopped[furthest]++;
-            rows.Add(new JourneyRow(u.Id, u.Email, u.CreatedAt, Stages[furthest], has[u.Id].Select(k => (DateTime?)k.Last).Max(),
-                _rule.IsTest(u.Email, u.Id, u.Mark), furthest, app));
+            // Last step: the newest step, or the newest operation when it is later (the log goes back to 11 Nov).
+            var appName = appNames.GetValueOrDefault(u.Id);
+            var lastStep = has[u.Id].MaxBy(k => k.Last);
+            var lastOp = ops.MaxBy(o => o.Last);
+            DateTime? lastAt = null;
+            string? lastWhat = null;
+            if (lastStep is not null) { lastAt = lastStep.Last; lastWhat = StoryText.Short(lastStep.Kind, appName); }
+            if (lastOp is not null && (lastAt is null || lastOp.Last > lastAt))
+            {
+                lastAt = lastOp.Last;
+                lastWhat = $"{(lastOp.Source == "connector" ? appName ?? "App" : "Web")}: {lastOp.Kind}";
+            }
+            rows.Add(new JourneyRow(u.Id, u.Email, u.CreatedAt, Stages[furthest], lastAt,
+                _rule.IsTest(u.Email, u.Id, u.Mark), furthest, app, lastWhat));
         }
         // Furthest first, then newest (1 Dec 2026, launch-bot #305: sort by stage).
         return new Journeys(days, filter, users.Count,
@@ -374,7 +403,7 @@ public static class StoryText
             // The step is the first call seen from this app for this person: the app's registration id goes in the tooltip.
             "connector.connected" => ($"Connected {Named(AppName(d))} (first time)", false),
             "connector.call" => ConnectorCall(d, ms, app),
-            "error" => ($"Error {status?.ToString() ?? "?"} on {route ?? "(no route)"}{(d.Length > 0 ? $" ({d})" : "")}{time}", true),
+            "error" => (ErrorText(status, route, d, ms), true),
             _ => ($"{kind}{Paren(d)}", false),
         };
     }
@@ -397,7 +426,56 @@ public static class StoryText
         return paren > 0 ? d[..paren] : d;
     }
 
-    private static string Named(string app) => app is { Length: > 0 } and not "app" ? app : "an app";
+    public static string Named(string app) => app is { Length: > 0 } and not "app" ? app : "an app";
+
+    /// <summary>An HTTP status in short words (1 Dec 2026, launch-bot #305).</summary>
+    public static string? StatusWords(int? status) => status switch
+    {
+        400 => "bad request",
+        403 => "refused",
+        404 => "not found",
+        405 => "method not allowed",
+        409 => "conflict",
+        413 => "too large",
+        429 => "too many requests",
+        500 => "server error",
+        502 => "bad gateway",
+        503 => "unavailable",
+        _ => null,
+    };
+
+    /// <summary>
+    /// "Error 405 (method not allowed) on an app call", "Error 500 (server error) on /api/documents/{id}/compile": never
+    /// "(no route)" or a step code.
+    /// </summary>
+    private static string ErrorText(int? status, string? route, string detail, int? ms)
+    {
+        var words = StatusWords(status) is { } w ? $" ({w})" : "";
+        var where = route is { Length: > 0 } and not "(no route)" ? route
+            : detail == "connector.call" ? "an app call"
+            : "a request";
+        return $"Error {status?.ToString() ?? "?"}{words} on {where}{(ms is > 0 ? $", {Fmt.Number(ms.Value)} ms" : "")}";
+    }
+
+    /// <summary>A step in two or three words, for a list's "Last step" column.</summary>
+    public static string Short(string kind, string? app = null) => kind switch
+    {
+        "account.created" => "Signed up",
+        "session.start" => "Visit",
+        "email.confirmed" => "Confirmed the email",
+        "entry" => "Arrived",
+        "document.create" => "Created a document",
+        "document.open" => "Opened a document",
+        "editor.edit" => "Edited",
+        "import" => "Imported",
+        "export" => "Exported",
+        "compile" => "Compiled",
+        "ask" => "Asked Lilia",
+        "connector.call" => $"{app ?? "App"}: tool call",
+        "connector.connected" => $"Connected {Named(app ?? "")}",
+        "error" => "Error",
+        _ => kind,
+    };
 
     /// <summary>A line's tooltip: the app's registration id for a connection, nothing otherwise.</summary>
     public static string? Tooltip(string kind, string? detail)
@@ -432,6 +510,11 @@ public static class StoryText
         "syntax_error" => "Syntax error",
         "bibliography_error" => "Bibliography problem",
         "timeout" => "Took too long",
+        "unicode_character" => "Character LaTeX can't print",
+        "already_defined" => "Defined twice",
+        "fontspec" => "Font setup problem",
+        "needs_xelatex" => "Needs XeLaTeX",
+        "package_error" => "Package error",
         null or "" or "unknown" => "Unknown error",
         _ => category,
     };
@@ -456,6 +539,25 @@ public static class StoryText
     }
 
     private static string Paren(string d) => d.Length > 0 ? $" ({d})" : "";
+
+    /// <summary>A file format in plain words: "Word" for docx.</summary>
+    public static string FormatName(string? format) => (format ?? "").ToLowerInvariant() switch
+    {
+        "" => "unknown",
+        "docx" or "doc" => "Word",
+        "latex" or "tex" => "LaTeX",
+        "pdf" => "PDF",
+        "markdown" or "md" => "Markdown",
+        "epub" => "EPUB",
+        "overleaf" or "zip" => "Overleaf/zip",
+        "html" => "HTML",
+        "image" or "png" or "jpg" or "jpeg" => "Scanned image",
+        _ => format!,
+    };
+
+    /// <summary>A failed import's error class with its format: "Other Word import problem" for docx's "other".</summary>
+    public static string ImportErrorLabel(string? format, string errorClass) =>
+        errorClass == "other" ? $"Other {FormatName(format)} import problem" : errorClass;
 
     /// <summary>A failed import's error as a class, never its text (it can quote the file).</summary>
     public static string ErrorClass(string? message)

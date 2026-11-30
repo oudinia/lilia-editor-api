@@ -1,10 +1,13 @@
 @page "/journeys"
 @inject AdminJourneys Journeys
+@inject NavigationManager Nav
 
 @* 30 Nov 2026 (the owner: "new users sign up and then stop, and we can't see where"): the accounts of the last 7 or
    30 days by the furthest stage they reached, real and test accounts apart (Data/TestAccounts).
    1 Dec 2026 (launch-bot #305): both funnel figures labelled; using an app (the connector) a side column, not a stage;
-   accounts sorted by stage and filtered by it; plus-addresses shortened; Paris time said once; what fills from when. *@
+   accounts sorted by stage and filtered by it; plus-addresses shortened; Paris time said once; what fills from when.
+   1 Dec 2026, second pass: Last step falls back to the operations log ("Claude: read · 27 Nov 14:02"); the Furthest,
+   Joined and Last step headers sort; a card (a row) opens the story, as on Compiles. *@
 <PageTitle>Journeys · Lilia admin</PageTitle>
 <h1>Journeys</h1>
 <p class="lede">Where new accounts stopped: each account counts once, at the furthest stage it reached. Open an account for its story.
@@ -49,16 +52,22 @@ else
         }
     </div>
     <table class="cards" data-testid="admin-journeys-accounts">
-        <thead><tr><th>Account</th><th>Joined</th><th>Furthest</th><th>Used an app</th><th>Last step</th></tr></thead>
+        <thead><tr>
+            <th>Account</th>
+            <th><button type="button" class="sort @(sort == "joined" ? "on" : "")" @onclick='() => Sort("joined")' data-testid="admin-journeys-sort" data-sort="joined">Joined@(Arrow("joined"))</button></th>
+            <th><button type="button" class="sort @(sort == "stage" ? "on" : "")" @onclick='() => Sort("stage")' data-testid="admin-journeys-sort" data-sort="stage">Furthest@(Arrow("stage"))</button></th>
+            <th>Used an app</th>
+            <th><button type="button" class="sort @(sort == "last" ? "on" : "")" @onclick='() => Sort("last")' data-testid="admin-journeys-sort" data-sort="last">Last step@(Arrow("last"))</button></th>
+        </tr></thead>
         <tbody>
-            @foreach (var r in j.Rows.Where(r => stage is null || r.Furthest == stage).Take(200))
+            @foreach (var r in Sorted(j.Rows.Where(r => stage is null || r.Furthest == stage)).Take(200))
             {
-                <tr data-testid="admin-journeys-row" data-stage="@r.Furthest">
-                    <td data-label="Account"><a href="users/@Uri.EscapeDataString(r.UserId)/story" data-testid="admin-journeys-story" title="@r.Email">@Fmt.ShortEmail(r.Email)</a>@if (r.Test) { <span class="chip test">Test</span> }</td>
+                <tr class="clickable" data-testid="admin-journeys-row" data-stage="@r.Furthest" @onclick="() => Open(r.UserId)">
+                    <td data-label="Account"><a href="users/@Uri.EscapeDataString(r.UserId)/story" data-testid="admin-journeys-story" title="@r.Email" @onclick:stopPropagation="true">@(r.Test ? Fmt.ShortEmail(r.Email) : r.Email)</a>@if (r.Test) { <span class="chip test">Test</span> }</td>
                     <td data-label="Joined">@Fmt.When(r.CreatedAt)</td>
                     <td data-label="Furthest">@r.Furthest</td>
                     <td data-label="Used an app">@(r.UsedApp ? "yes" : "–")</td>
-                    <td data-label="Last step">@Fmt.When(r.LastStep)</td>
+                    <td data-label="Last step">@(r.LastStep is { } last ? (r.LastWhat is { } what ? $"{what} · {Fmt.When(last)}" : Fmt.When(last)) : "–")</td>
                 </tr>
             }
         </tbody>
@@ -70,6 +79,9 @@ else
     private int days = 7;
     private AccountFilter filter = AccountFilter.Real;
     private string? stage;
+    // Furthest stage first by default (1 Dec 2026); a header click sorts by it, a second click turns the order round.
+    private string sort = "stage";
+    private bool descending = true;
     private Journeys? j;
 
     protected override async Task OnInitializedAsync()
@@ -77,6 +89,27 @@ else
         days = Days is 30 ? 30 : 7;
         j = await Journeys.JourneysAsync(days, filter);
     }
+
+    private void Sort(string by)
+    {
+        if (sort == by) descending = !descending;
+        else { sort = by; descending = true; }
+    }
+
+    private string Arrow(string by) => sort == by ? (descending ? " ↓" : " ↑") : "";
+
+    private IEnumerable<JourneyRow> Sorted(IEnumerable<JourneyRow> rows)
+    {
+        IOrderedEnumerable<JourneyRow> ordered = sort switch
+        {
+            "joined" => descending ? rows.OrderByDescending(r => r.CreatedAt) : rows.OrderBy(r => r.CreatedAt),
+            "last" => descending ? rows.OrderByDescending(r => r.LastStep ?? DateTime.MinValue) : rows.OrderBy(r => r.LastStep ?? DateTime.MaxValue),
+            _ => descending ? rows.OrderByDescending(r => r.Stage) : rows.OrderBy(r => r.Stage),
+        };
+        return ordered.ThenByDescending(r => r.CreatedAt);
+    }
+
+    private void Open(string userId) => Nav.NavigateTo($"users/{Uri.EscapeDataString(userId)}/story");
 
     private async Task Show(int d, AccountFilter f)
     {

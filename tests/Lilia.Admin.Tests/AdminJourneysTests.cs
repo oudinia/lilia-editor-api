@@ -81,7 +81,7 @@ public class AdminJourneysTests(AdminFixture fx)
         lines.Should().Contain("Claude: get_outline — ok, 120 ms");
         story.Days.SelectMany(d => d.Sessions).SelectMany(s => s.Lines).Single(l => l.Text.StartsWith("Claude: get_outline")).Count
             .Should().Be(2, "the same call twice in a row is one line");
-        lines.Should().Contain(l => l.StartsWith("Error 500 on /api/documents/{id}/compile"));
+        lines.Should().Contain("Error 500 (server error) on /api/documents/{id}/compile, 900 ms");
         lines.Should().Contain("Whole-document check — failed: Unknown command \\foo (fixed later)");
         lines.Should().Contain("Whole-document check — failed: Missing package tikz-cd (still failing)");
         story.Days.SelectMany(d => d.Sessions).Should().Contain(s => s.GapBefore == "then nothing for 3 days");
@@ -217,7 +217,8 @@ public class AdminJourneysTests(AdminFixture fx)
             await db.SaveChangesAsync();
         }
         var html = await Client().GetStringAsync($"/users/{id}/story");
-        html.Should().Contain("data-testid=\"admin-story-cards-note\"").And.Contain("step-by-step history starts 30 Nov 2026");
+        html.Should().Contain("data-testid=\"admin-story-cards-note\"").And.Contain("No step-by-step history yet: it starts on 30 Nov 2026 at 19:34. The dates above come from the account");
+        html.Should().NotContain("Story, oldest first", "one explanation, under the cards");
     }
 
     [Theory]
@@ -226,4 +227,100 @@ public class AdminJourneysTests(AdminFixture fx)
     [InlineData("plain@example.org", "plain@example.org")]
     [InlineData("odd+@", "odd+@")]
     public void A_plus_address_is_cut_before_its_tag(string email, string shown) => Fmt.ShortEmail(email).Should().Be(shown);
+
+    // ── Second pass (1 Dec 2026, launch-bot #305) ─────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Last_step_falls_back_to_the_operations_log_with_the_app_s_name_when_known()
+    {
+        using var scope = fx.Factory.Services.CreateScope();
+        var named = $"user-live-ops1-{Guid.NewGuid():N}"[..30];
+        var unnamed = $"user-live-ops2-{Guid.NewGuid():N}"[..30];
+        var newerStep = $"user-live-ops3-{Guid.NewGuid():N}"[..30];
+        var now = DateTime.UtcNow;
+        await using (var db = fx.CreateDbContext())
+        {
+            foreach (var id in new[] { named, unnamed, newerStep })
+                db.Users.Add(new User { Id = id, Email = $"{id}@example.org", CreatedAt = now.AddDays(-3), UpdatedAt = now });
+            db.UserSteps.Add(new UserStep { UserId = named, At = now.AddDays(-3), Kind = "connector.connected", Source = "connector", Detail = "Claude (abc)", SessionId = "srv-x" });
+            db.UserSteps.Add(new UserStep { UserId = newerStep, At = now.AddHours(-1), Kind = "editor.edit", Source = "web", SessionId = "tab-x" });
+            db.Operations.AddRange(
+                new Operation { Id = Guid.NewGuid(), UserId = named, Kind = "read", Source = "connector", Points = 1, CreatedAt = now.AddDays(-2) },
+                new Operation { Id = Guid.NewGuid(), UserId = unnamed, Kind = "help", Source = "connector", Points = 0, CreatedAt = now.AddDays(-1) },
+                new Operation { Id = Guid.NewGuid(), UserId = newerStep, Kind = "export.pdf", Source = "screens", Points = 5, CreatedAt = now.AddDays(-2) });
+            await db.SaveChangesAsync();
+        }
+
+        var rows = (await Journeys(scope).JourneysAsync(7, AccountFilter.Real)).Rows;
+
+        rows.Single(r => r.UserId == named).Should().BeEquivalentTo(new { LastWhat = "Claude: read" });
+        rows.Single(r => r.UserId == named).LastStep.Should().BeCloseTo(now.AddDays(-2), TimeSpan.FromSeconds(1), "the operation is newer than the step");
+        rows.Single(r => r.UserId == unnamed).LastWhat.Should().Be("App: help", "no step names the app");
+        rows.Single(r => r.UserId == newerStep).LastWhat.Should().Be("Edited", "the step is newer than the operation");
+
+        var html = await Client().GetStringAsync("/journeys");
+        html.Should().Contain("Claude: read", "the middle dot is HTML-encoded in a computed string");
+        html.Should().Contain("data-sort=\"stage\"").And.Contain("data-sort=\"joined\"").And.Contain("data-sort=\"last\"");
+        html.Should().MatchRegex("<tr class=\"clickable\" data-testid=\"admin-journeys-row\"", "a card opens the story, as on Compiles");
+        html.Should().Contain($">{named}@example.org</a>", "a real account's address stays whole");
+    }
+
+    [Fact]
+    public async Task An_app_connected_without_a_tool_call_says_so_on_its_card()
+    {
+        var id = $"user-live-conn-{Guid.NewGuid():N}"[..30];
+        var now = DateTime.UtcNow;
+        await using (var db = fx.CreateDbContext())
+        {
+            db.Users.Add(new User { Id = id, Email = $"{id}@example.org", CreatedAt = now.AddHours(-5), UpdatedAt = now });
+            db.UserSteps.AddRange(
+                new UserStep { UserId = id, At = now.AddHours(-1), Kind = "session.start", Source = "connector", Detail = "Claude", SessionId = "srv-c" },
+                new UserStep { UserId = id, At = now.AddHours(-1), Kind = "connector.connected", Source = "connector", Detail = "Claude (abc)", SessionId = "srv-c" },
+                new UserStep { UserId = id, At = now.AddHours(-1), Kind = "error", Source = "connector", Status = 405, DurationMs = 0, Detail = "connector.call", SessionId = "srv-c" });
+            await db.SaveChangesAsync();
+        }
+        using var scope = fx.Factory.Services.CreateScope();
+        var story = (await Journeys(scope).StoryAsync(id))!;
+
+        story.Funnel.Single(b => b.Label == "First tool call through an app").Should().BeEquivalentTo(new { At = (DateTime?)null, Missing = "Connected Claude, no tool call yet" });
+        var lines = story.Days.SelectMany(d => d.Sessions).SelectMany(v => v.Lines).Select(l => l.Text).ToList();
+        lines.Should().Contain("Error 405 (method not allowed) on an app call");
+        lines.Should().NotContain(l => l.Contains("(no route)") || l.Contains("connector.call"));
+        (await Client().GetStringAsync($"/users/{id}/story")).Should().Contain("Connected Claude, no tool call yet");
+    }
+
+    [Theory]
+    [InlineData(3, "3 min")]
+    [InlineData(252, "4 h 12 min")]
+    [InlineData(240, "4 h")]
+    [InlineData(26 * 60, "1 day")]
+    [InlineData(3 * 24 * 60 - 5, "3 days")]
+    public void Spans_under_a_day_keep_hours_and_minutes(int minutes, string expected) =>
+        Fmt.Span(TimeSpan.FromMinutes(minutes)).Should().Be(expected);
+
+    [Theory]
+    [InlineData("undefined_control_sequence")] [InlineData("undefined_environment")] [InlineData("missing_package")]
+    [InlineData("math_mode_error")] [InlineData("environment_mismatch")] [InlineData("missing_file")] [InlineData("syntax_error")]
+    [InlineData("bibliography_error")] [InlineData("timeout")] [InlineData("unicode_character")] [InlineData("already_defined")]
+    [InlineData("fontspec")] [InlineData("needs_xelatex")] [InlineData("package_error")] [InlineData("unknown")]
+    public void Every_category_the_error_parser_writes_has_a_plain_label(string category) =>
+        StoryText.CategoryLabel(category).Should().NotBe(category).And.NotContain("_");
+
+    [Fact]
+    public void Import_errors_and_formats_read_in_plain_words()
+    {
+        StoryText.ImportErrorLabel("docx", "other").Should().Be("Other Word import problem");
+        StoryText.ImportErrorLabel("latex", "other").Should().Be("Other LaTeX import problem");
+        StoryText.ImportErrorLabel("pdf", "timeout").Should().Be("timeout");
+        StoryText.CategoryLabel("unicode_character").Should().Be("Character LaTeX can't print");
+        StoryText.CategoryLabel("already_defined").Should().Be("Defined twice");
+        StoryText.CategoryLabel("something_new").Should().Be("something_new", "an unknown value is shown raw");
+    }
+
+    [Fact]
+    public async Task The_compiles_page_names_the_window_it_shows()
+    {
+        var html = await Client().GetStringAsync("/compiles?days=30");
+        html.Should().Contain("of the last 30 days").And.Contain("Failed compiles, last 30 days").And.NotContain("last 7 days");
+    }
 }

@@ -25,20 +25,20 @@ else if (s is not null)
         {
             <li class="badge @(b.At is null ? "missing" : "")" data-testid="admin-story-badge" data-reached="@(b.At is null ? "no" : "yes")">
                 <strong>@b.Label</strong>
-                <span>@(b.At is { } at ? Fmt.When(at) : "not yet")</span>
+                <span>@(b.At is { } at ? Fmt.When(at) : b.Missing ?? "not yet")</span>
                 @if (b.After is not null) { <em>@b.After</em> }
             </li>
         }
     </ol>
-    @if (s.Days.Count == 0 && s.Funnel.Any(b => b.At is not null))
-    {
-        <p class="muted" data-testid="admin-story-cards-note">These dates come from the account's records; step-by-step history starts 30 Nov 2026.</p>
-    }
-
-    <h2>Story, oldest first</h2>
+    @* 1 Dec 2026 (launch-bot #305): with no steps, one explanation right under the cards, not a second message below
+       that read as a contradiction. *@
     @if (s.Days.Count == 0)
     {
-        <p class="muted" data-testid="admin-story-empty">No steps recorded yet: step-by-step history starts 30 November 2026, 19:34.</p>
+        <p class="muted" data-testid="admin-story-cards-note">No step-by-step history yet: it starts on 30 Nov 2026 at 19:34. The dates above come from the account's records.</p>
+    }
+    else
+    {
+        <h2>Story, oldest first</h2>
     }
     @foreach (var day in s.Days)
     {
