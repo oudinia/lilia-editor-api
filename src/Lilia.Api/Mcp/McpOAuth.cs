@@ -88,6 +88,29 @@ public static class McpOAuth
         app.MapGet(MetadataPath, () => Results.Json(Metadata(config))).AllowAnonymous();
         // Clients that read the resource's own path first (older drafts).
         app.MapGet("/.well-known/oauth-protected-resource", () => Results.Json(Metadata(config))).AllowAnonymous();
+        app.MapOpenAiAppsChallenge();
+        return app;
+    }
+
+    /// <summary>The address OpenAI fetches to check the domain is ours (ChatGPT app directory, 30 Nov 2026).</summary>
+    public const string OpenAiAppsChallengePath = "/.well-known/openai-apps-challenge";
+
+    /// <summary>The setting holding OpenAI's verification token (env <c>OpenAI__AppsChallengeToken</c>).</summary>
+    public const string OpenAiAppsChallengeKey = "OpenAI:AppsChallengeToken";
+
+    /// <summary>
+    /// OpenAI's domain check for the ChatGPT app directory: a GET answers the configured token as plain text, exactly
+    /// (trimmed, no newline added). No sign-in, since OpenAI's fetcher has none; outside the request limit, since
+    /// a refused fetch would fail the verification and the answer costs nothing; a plain 404 while no token is set.
+    /// The token is read on each request and never logged.
+    /// </summary>
+    public static IEndpointRouteBuilder MapOpenAiAppsChallenge(this IEndpointRouteBuilder app)
+    {
+        app.MapGet(OpenAiAppsChallengePath, (IConfiguration config) =>
+            config[OpenAiAppsChallengeKey]?.Trim() is { Length: > 0 } token
+                ? Results.Text(token, "text/plain")
+                : Results.NotFound())
+            .AllowAnonymous().DisableRateLimiting();
         return app;
     }
 
