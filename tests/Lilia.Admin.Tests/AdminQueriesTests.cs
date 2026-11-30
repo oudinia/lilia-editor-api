@@ -33,6 +33,26 @@ public class AdminQueriesTests(AdminFixture fx)
     }
 
     [Fact]
+    public async Task An_account_page_lists_its_credit_packs_gifts_included()
+    {
+        // 30 Nov 2026: the win-back gifts showed as "No credit movements".
+        using var scope = fx.Factory.Services.CreateScope();
+        var (id, _) = await SeedAuthorAsync("packs");
+        await using (var db = fx.CreateDbContext())
+        {
+            db.AskCreditPacks.Add(new AskCreditPack { Id = Guid.NewGuid(), UserId = id, Pack = AskCreditPack.Small, Credits = 100, Used = 0,
+                StripeSessionId = $"gift:winback-test:{id}", AmountPaid = 0, Currency = "eur", ExpiresAt = DateTime.UtcNow.AddMonths(12) });
+            db.AskCreditPacks.Add(new AskCreditPack { Id = Guid.NewGuid(), UserId = id, Pack = AskCreditPack.Small, Credits = 250, Used = 10,
+                StripeSessionId = $"cs_test_{Guid.NewGuid():N}", AmountPaid = 399, Currency = "eur", ExpiresAt = DateTime.UtcNow.AddMonths(12) });
+            await db.SaveChangesAsync();
+        }
+        var page = await Queries(scope).UserAsync(id);
+        page!.Packs.Should().HaveCount(2);
+        page.Packs!.Should().ContainSingle(p => p.Gift && p.Credits == 100);
+        page.Packs!.Should().ContainSingle(p => !p.Gift && p.Credits - p.Used == 240 && p.AmountPaid == 399);
+    }
+
+    [Fact]
     public async Task Last_active_counts_steps_and_app_actions_not_only_documents()
     {
         // 30 Nov 2026: someone who only signed in and called an app showed "–".
