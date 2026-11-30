@@ -52,6 +52,10 @@ public sealed class LiliaMcpAccountTools(
 
         return new
         {
+            // The answer in one line (30 Nov 2026, launch-bot #302); the notes below say only what the numbers don't.
+            summary = plan is null ? null : today is null
+                ? $"{plan.DisplayName} plan: no daily connector limit."
+                : $"{plan.DisplayName} plan: {today.Left} of {today.Cap} connector actions left today.",
             name = DisplayName(user?.Name) ?? DisplayName(user?.DisplayUsername),
             emailHint = MaskEmail(user?.Email),
             plan = plan is null ? null : new { name = plan.DisplayName, slug = plan.Slug },
@@ -73,10 +77,9 @@ public sealed class LiliaMcpAccountTools(
                     resetsAt = (DateTime?)today.ResetsAt,
                     operationPacksLeft = today.Packs,
                     note = today.SafetyLimit
-                        ? $"{today.Cap} connector actions a day is this plan's safety limit; it renews at midnight UTC."
-                        : $"This plan includes {today.Cap} connector actions a day; they renew at midnight UTC."
-                          + " Past them, operations bought in packs pay for checks, exports and imports, and reads and edits keep working while there is a balance."
-                          + " search_help, get_help and whoami don't count.",
+                        ? "The daily cap is a safety limit."
+                        : "search_help, get_help and whoami don't count."
+                          + (today.Packs > 0 ? " Past the daily actions, the packs pay for checks, exports and imports." : ""),
                 },
             month = usage is null ? null : new
             {
@@ -120,7 +123,7 @@ public sealed class LiliaMcpAccountTools(
         {
             tools,
             note = tools.Count == 0
-                ? "No connector tool needs a paid plan: every one works on Free, within its limits. Pro raises the limits."
+                ? "Every tool works on Free, within its limits."
                 : "These need a paid plan; every other tool works on Free, within its limits.",
         };
     }

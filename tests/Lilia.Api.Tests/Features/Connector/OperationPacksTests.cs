@@ -184,9 +184,12 @@ public class OperationPacksTests : IntegrationTestBase, IDisposable
         (await CallAsync(other, "check_document", new { documentId = Guid.NewGuid().ToString() })).IsError.Should().BeTrue();
     }
 
-    // The owner, 14 Nov 2026: packs "shown … in the connector limit message", once they're on sale.
+    // The owner, 14 Nov 2026: packs "shown … in the connector limit message", once they're on sale. Since 30 Nov 2026
+    // (launch-bot #302, the owner's rule for the ChatGPT listing) the message makes no offer and links no page where
+    // something is bought, on sale or not: OpenAI's app rules allow a link "to an informational page describing
+    // available plans", not one "to a checkout or other transactional page".
     [Fact]
-    public async Task The_limit_message_offers_packs_only_once_they_are_on_sale()
+    public async Task The_limit_message_makes_no_offer_even_once_packs_are_on_sale()
     {
         var id = NewId("offer");
         await SeedUserAsync(id);
@@ -210,7 +213,7 @@ public class OperationPacksTests : IntegrationTestBase, IDisposable
         await UseTheAllowanceAsync(id);
         var offered = await CallAsync(onSale, "list_documents");
         offered.IsError.Should().BeTrue();
-        // In euros, as the website sells the pack (launch-bot #215, 19 Nov 2026).
-        offered.Text.Should().Contain("€5 for 300").And.NotContain("$5").And.Contain("/settings/billing").And.EndWith("Plans and prices: https://liliaeditor.com/#pricing");
+        offered.Text.Should().Contain("25 connector actions a day").And.NotContain("€").And.NotContain("$5").And.NotContain("/settings/billing")
+            .And.NotContainEquivalentOf("buy").And.NotContain("Pro allows").And.EndWith("Plans and prices: https://liliaeditor.com/#pricing");
     }
 }

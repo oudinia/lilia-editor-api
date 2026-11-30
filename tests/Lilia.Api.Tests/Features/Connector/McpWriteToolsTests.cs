@@ -71,6 +71,22 @@ public class McpWriteToolsTests : IntegrationTestBase
         (await db.DocumentVersions.CountAsync(v => v.DocumentId == doc.Id)).Should().Be(1);
     }
 
+    // 30 Nov 2026 (launch-bot #302): a LaTeX paste isn't sent back as LaTeX (McpVersionsAndCommentsTests); a Markdown
+    // paste still gets Lilia's LaTeX, which the app hasn't seen.
+    [Fact]
+    public async Task A_markdown_paste_still_returns_the_latex_lilia_made_of_it()
+    {
+        await SeedUserAsync("mcpw_mdpaste");
+        var doc = await SeedDocumentAsync("mcpw_mdpaste", "Notes");
+        var app = App("mcpw_mdpaste", "openid documents:read documents:write");
+
+        var r = await CallAsync(app, "paste_content", new { documentId = doc.Id.ToString(), content = "## Findings\n\nThe **tide** rises twice a day.", format = "MARKDOWN" });
+        r.TryGetProperty("error", out _).Should().BeFalse(r.ToString());
+        r.GetProperty("result").GetProperty("format").GetString().Should().Be("MARKDOWN");
+        r.GetProperty("result").GetProperty("latex").GetString().Should().Contain("Findings").And.Contain(@"\textbf{tide}");
+        r.GetProperty("summary").GetString().Should().Be("Pasted 2 blocks.");
+    }
+
     // The connector test (17 Nov 2026): set_title replaced the whole title block, so a call with the title alone erased
     // the author and date, and every call dropped the keywords (which IEEE and ACM ask for, and which it couldn't set).
     [Fact]
@@ -145,7 +161,7 @@ public class McpWriteToolsTests : IntegrationTestBase
             """ });
         made.TryGetProperty("error", out _).Should().BeFalse(made.ToString());
 
-        var before = await CallAsync(app, "get_document", new { documentId = doc.Id.ToString() });
+        var before = await CallAsync(app, "get_document", new { documentId = doc.Id.ToString(), format = "lml" });
         var again = await CallAsync(app, "rewrite_document", new { documentId = doc.Id.ToString(), format = "lml", content = before.GetProperty("lml").GetString() });
         again.TryGetProperty("error", out _).Should().BeFalse(again.ToString());
         var after = await CallAsync(app, "get_document", new { documentId = doc.Id.ToString() });
@@ -171,7 +187,7 @@ public class McpWriteToolsTests : IntegrationTestBase
 
         // An earlier edit in the same burst, so the burst already has an undo point.
         (await CallAsync(app, "set_title", new { documentId = doc.Id.ToString(), title = "LTX-154" })).TryGetProperty("error", out _).Should().BeFalse();
-        var before = await CallAsync(app, "get_document", new { documentId = doc.Id.ToString() });
+        var before = await CallAsync(app, "get_document", new { documentId = doc.Id.ToString(), format = "lml" });
         var rewrite = await CallAsync(app, "rewrite_document", new { documentId = doc.Id.ToString(), format = "lml", content = before.GetProperty("lml").GetString() });
         rewrite.TryGetProperty("error", out _).Should().BeFalse(rewrite.ToString());
         var after = await CallAsync(app, "get_document", new { documentId = doc.Id.ToString() });
@@ -205,7 +221,7 @@ public class McpWriteToolsTests : IntegrationTestBase
         await SeedBlockAsync(doc.Id, "paragraph", """{"text":"Equation \\eqref{eq:second} is the second row."}""", 2);
         var app = App("mcpw_124b", "openid documents:read documents:write");
 
-        var before = await CallAsync(app, "get_document", new { documentId = doc.Id.ToString() });
+        var before = await CallAsync(app, "get_document", new { documentId = doc.Id.ToString(), format = "lml" });
         before.GetProperty("lml").GetString().Should().Contain("numbered=true");
         var rewrite = await CallAsync(app, "rewrite_document", new { documentId = doc.Id.ToString(), format = "lml", content = before.GetProperty("lml").GetString() });
         rewrite.TryGetProperty("error", out _).Should().BeFalse(rewrite.ToString());

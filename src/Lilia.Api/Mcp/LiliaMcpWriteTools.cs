@@ -335,7 +335,7 @@ public sealed class LiliaMcpWriteTools(
 
     // Paste → LaTeX, phase 3 (11 Nov 2026): move a paper over section by section, each one checked.
     [McpServerTool(Name = "paste_content", Title = "Paste text into a document", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("Paste any text into a document where asked: LaTeX (a fragment or a whole paper), Markdown or plain text, or Lilia text. Lilia reads it as its Import → Paste does, adds the blocks after afterId (or at the end), checks that the document still compiles, and returns the new block ids, the verdict (problems on the pasted blocks) and the LaTeX of what was pasted. The way to move a paper over section by section: paste a section, read the verdict, fix with edit_block, paste the next after the last block added. The rest of the document and its settings are left as they are.")]
+    [Description("Paste any text into a document where asked: LaTeX (a fragment or a whole paper), Markdown or plain text, or Lilia text. Lilia reads it as its Import → Paste does, adds the blocks after afterId (or at the end), checks that the document still compiles, and returns the new block ids, the verdict (problems on the pasted blocks) and, unless it was LaTeX, its LaTeX. The way to move a paper over section by section: paste a section, read the verdict, fix with edit_block, paste the next after the last block added. The rest of the document and its settings are left as they are.")]
     public Task<object> PasteContent(
         [Description("The document id.")] string documentId,
         [Description("The text to paste.")] string content,
@@ -971,7 +971,8 @@ public sealed class LiliaMcpWriteTools(
         {
             restored = new { versionId = target.Id, number = target.VersionNumber, name = target.Name, savedAt = target.CreatedAt },
             blockCount = restored.Blocks?.Count ?? 0,
-            undo = new { versionId = before, note = "The document as it was before this restore. To undo the restore, call restore_version with this versionId." },
+            summary = $"Restored version {target.VersionNumber}.",
+            undo = new { versionId = before, note = "To undo this restore, call restore_version with this versionId." },
             url = $"{McpOAuth.PublicOrigin(config)}/d/{doc.Id}",
         };
     }
@@ -1052,7 +1053,7 @@ public sealed class LiliaMcpWriteTools(
             {
                 logger.LogInformation("[Mcp] {Tool} on {DocId} met another change (attempt {Attempt})", tool, doc.Id, attempt + 1);
                 if (attempt >= 2)
-                    return (new { error = $"Lilia could not {tool.Replace('_', ' ')}: the document was being changed at the same time (another call, or the author). Nothing was changed by this call; send it again.", category = "busy" }, false);
+                    return (new { error = $"Lilia could not {PublicName(tool)}: the document was being changed at the same time (another call, or the author). Nothing was changed by this call; send it again.", category = "busy" }, false);
                 db?.ChangeTracker.Clear();
                 await Task.Delay(150 * (attempt + 1));
                 if (await documents.GetDocumentAsync(doc.Id, UserId) is not { } now)
@@ -1062,7 +1063,7 @@ public sealed class LiliaMcpWriteTools(
             catch (Exception ex)
             {
                 logger.LogWarning(ex, "[Mcp] {Tool} failed on {DocId}", tool, doc.Id);
-                return (new { error = $"Lilia could not {tool.Replace('_', ' ')}: {ex.Message}" }, false);
+                return (new { error = $"Lilia could not {PublicName(tool)}: {ex.Message}" }, false);
             }
         }
 
@@ -1084,15 +1085,57 @@ public sealed class LiliaMcpWriteTools(
         }
         return (new
         {
-            result,
+            // One line on what happened, for the assistant to tell the author (30 Nov 2026, launch-bot #302).
+            summary = Summary(tool, changed.Count, changed.Count > 0 || meta),
+            result = tool == "paste_content" ? WithoutLatexEcho(result) : result,
             changedBlocks = changed,
+            // The note is short: what restore_version undoes is said once, in the server instructions (it was 55 words
+            // on every write).
             undo = undo is null ? null : new { versionId = undo, note = bulk
-                ? "To undo this paste or rewrite, call restore_version with this versionId (the author can also restore it in History)."
-                : "To undo, call restore_version with this versionId: it undoes this change and the app's other small edits made since its last paste or rewrite (within 10 minutes of each other). The author can also restore it in History." },
+                ? "To undo, call restore_version with this versionId."
+                : "To undo this and the app's other recent small edits, call restore_version with this versionId." },
             url = $"{McpOAuth.PublicOrigin(config)}/d/{doc.Id}",
             image,
         }, changed.Count > 0 || meta);
     }
+
+    /// <summary>What a write did, in one line and without ids. Null when the tool itself answered with an error.</summary>
+    internal static string? Summary(string tool, int blocks, bool changed)
+    {
+        if (!changed) return null;
+        var n = blocks == 1 ? "1 block" : $"{blocks} blocks";
+        return tool switch
+        {
+            "add_block" => $"Added {n}.",
+            "edit_block" => $"Edited {n}.",
+            "remove_block" => $"Removed {n}.",
+            "reorder_blocks" => "Reordered the blocks.",
+            "paste_content" => $"Pasted {n}.",
+            "apply_lml" or "import_latex" => blocks > 0 ? $"Rewrote the document: {n}." : "Rewrote the document.",
+            "set_title" => "Updated the title block.",
+            "set_venue" => "Set the venue.",
+            "set_document_settings" => "Changed the page setup.",
+            _ => "Changed the document.",
+        };
+    }
+
+    /// <summary>
+    /// paste_content's reply without the pasted text sent back as LaTeX (30 Nov 2026, launch-bot #302): for a LaTeX
+    /// paste it is what the app just sent, again. A Markdown, plain-text or LML paste keeps it: there it is Lilia's
+    /// conversion, which the app hasn't seen. get_latex gives any block's LaTeX. Ask Lilia's own paste is untouched.
+    /// </summary>
+    internal static object? WithoutLatexEcho(object? result)
+    {
+        if (McpReply.Node(result) is not System.Text.Json.Nodes.JsonObject o) return result;
+        var readAsLatex = string.Equals(o["format"]?.ToString(), "LATEX", StringComparison.OrdinalIgnoreCase)
+            && o["readAsPlainText"]?.ToString() != "true";
+        if (readAsLatex) o.Remove("latex");
+        return o;
+    }
+
+    /// <summary>A tool as an error names it: the connector's own words, never Ask Lilia's internal tool names.</summary>
+    internal static string PublicName(string tool) =>
+        tool is "apply_lml" or "import_latex" ? "rewrite the document" : tool.Replace('_', ' ');
 
     internal static bool IsConcurrency(Exception? ex)
     {
