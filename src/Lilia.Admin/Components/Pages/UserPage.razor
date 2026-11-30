@@ -128,7 +128,7 @@ else if (u is not null)
     }
 
     <h2>Activity</h2>
-    @if (u.Audit.Count == 0) { <p class="muted">No recorded activity.</p> }
+    @if (u.Audit.Count == 0) { <p class="muted">No audit-log entries. Sign-ins, visits and app calls are in the Story.</p> }
     else
     {
         <table class="cards" data-testid="admin-user-audit"><thead><tr><th>When</th><th>Action</th><th>On</th></tr></thead>

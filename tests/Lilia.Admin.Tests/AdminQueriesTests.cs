@@ -33,6 +33,29 @@ public class AdminQueriesTests(AdminFixture fx)
     }
 
     [Fact]
+    public async Task Last_active_counts_steps_and_app_actions_not_only_documents()
+    {
+        // 30 Nov 2026: someone who only signed in and called an app showed "–".
+        using var scope = fx.Factory.Services.CreateScope();
+        var (id, _) = await SeedAuthorAsync("last");
+        var docTime = DateTime.UtcNow.AddDays(-3);
+        var stepTime = DateTime.UtcNow.AddHours(-2);
+        var opTime = DateTime.UtcNow.AddMinutes(-5);
+        await using (var db = fx.CreateDbContext())
+        {
+            await db.Documents.Where(d => d.OwnerId == id).ExecuteUpdateAsync(x => x.SetProperty(d => d.UpdatedAt, docTime));
+            db.UserSteps.Add(new UserStep { UserId = id, At = stepTime, Kind = "session.start", Source = "web" });
+            db.Operations.Add(new Operation { Id = Guid.NewGuid(), UserId = id, Kind = "read", Source = "connector", CreatedAt = opTime });
+            await db.SaveChangesAsync();
+        }
+        var row = (await Queries(scope).UsersAsync(id[4..16])).Single(r => r.Id == id);
+        row.LastActive.Should().BeCloseTo(opTime, TimeSpan.FromSeconds(1));
+
+        AdminQueries.Latest(null, null, null).Should().BeNull();
+        AdminQueries.Latest(docTime, null, stepTime).Should().Be(stepTime);
+    }
+
+    [Fact]
     public async Task The_overview_counts_new_accounts_documents_and_failed_compiles()
     {
         using var scope = fx.Factory.Services.CreateScope();
