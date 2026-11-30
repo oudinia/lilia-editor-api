@@ -260,3 +260,6 @@ button.danger-soft { color: var(--danger); border-color: var(--danger); }
   .badge { min-width: calc(50% - 4px); flex: 1 1 calc(50% - 4px); }
   .story-session { padding: 10px 12px; }
 }
+/* A table whose rows open something (1 Dec 2026: the Compiles page's rows open the person's story). */
+tr.clickable { cursor: pointer; }
+tr.clickable:hover, table.cards tbody tr.clickable:hover { background: var(--surface-2); }

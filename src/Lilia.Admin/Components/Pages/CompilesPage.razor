@@ -1,31 +1,44 @@
 @page "/compiles"
 @inject AdminJourneys Journeys
+@inject NavigationManager Nav
 
-@* 30 Nov 2026: the last 7 days' failed compiles, one per line, with who, the category and token, and whether a later
-   compile of the same document passed; then the failed imports (the jobs table) the same way. Never the raw error or
-   the document's text: an import's error is shown as a class, since its text can quote the file. *@
+@* 30 Nov 2026: the failed compiles, one per line, with who, the category and token, and whether a later compile of the
+   same document passed; then the failed imports (the jobs table) the same way. Never the raw error or the document's
+   text: an import's error is shown as a class, since its text can quote the file.
+   1 Dec 2026 (launch-bot #305): plain labels for kind and category, a dash for no token, the document's page, the total,
+   the whole row opening the story, and 7 or 30 days as on Journeys. *@
 <PageTitle>Compiles · Lilia admin</PageTitle>
 <h1>Compiles</h1>
-<p class="lede">Failed compiles and imports of the last 7 days. "Fixed later": a later compile of the same document passed (for an import: the same person imported successfully afterwards).</p>
+<p class="lede">Failed compiles and imports of the last @days days. "Fixed later": a later compile of the same document passed (for an import: the same person imported successfully afterwards). Click a row for the person's story.
+    <strong data-testid="admin-compiles-timezone">Times are Paris time.</strong></p>
 
-@if (compiles is null || imports is null) { <p class="muted">Loading…</p> }
+<div class="filters" data-testid="admin-compiles-days">
+    @foreach (var d in new[] { 7, 30 })
+    {
+        <button class="@(d == days ? "on" : "")" @onclick="() => Show(d)" data-testid="admin-compiles-days-option" data-days="@d">Last @d days</button>
+    }
+</div>
+
+@if (compiles is null || imports is null || totals is null) { <p class="muted">Loading…</p> }
 else
 {
     <h2>Failed compiles</h2>
-    @if (compiles.Count == 0) { <p class="muted" data-testid="admin-compiles-empty">No failed compile this week.</p> }
+    <p data-testid="admin-compiles-total"><strong>@totals.Failed failed</strong> of @totals.Total checks and compiles@(totals.Failed > compiles.Count ? $" (the newest {compiles.Count} below)" : "").</p>
+    @if (compiles.Count == 0) { <p class="muted" data-testid="admin-compiles-empty">No failed compile in the last @days days.</p> }
     else
     {
         <table class="cards" data-testid="admin-compiles-failed">
-            <thead><tr><th>Account</th><th>When</th><th>Kind</th><th>Category</th><th>Token</th><th>Then</th></tr></thead>
+            <thead><tr><th>Account</th><th>When</th><th>Kind</th><th>Category</th><th>Token</th><th>Document</th><th>Then</th></tr></thead>
             <tbody>
                 @foreach (var c in compiles)
                 {
-                    <tr data-testid="admin-compiles-row">
-                        <td data-label="Account"><a href="users/@Uri.EscapeDataString(c.UserId)/story" data-testid="admin-compiles-story">@c.Email</a><span class="chip @(c.Test ? "test" : "")">@(c.Test ? "Test" : "Real")</span></td>
+                    <tr class="clickable" data-testid="admin-compiles-row" @onclick="() => Open(c.UserId)">
+                        <td data-label="Account"><a href="users/@Uri.EscapeDataString(c.UserId)/story" data-testid="admin-compiles-story" title="@c.Email" @onclick:stopPropagation="true">@Fmt.ShortEmail(c.Email)</a><span class="chip @(c.Test ? "test" : "")">@(c.Test ? "Test" : "Real")</span></td>
                         <td data-label="When">@Fmt.When(c.At)</td>
-                        <td data-label="Kind">@c.EventType</td>
-                        <td data-label="Category">@(c.Category ?? "unknown")</td>
-                        <td data-label="Token"><code>@c.Token</code></td>
+                        <td data-label="Kind" title="@c.EventType">@StoryText.KindLabel(c.EventType)</td>
+                        <td data-label="Category" title="@c.Category">@StoryText.CategoryLabel(c.Category)</td>
+                        <td data-label="Token">@if (string.IsNullOrWhiteSpace(c.Token)) { <span class="muted">—</span> } else { <code>@c.Token</code> }</td>
+                        <td data-label="Document">@if (c.DocumentId is { } doc) { <a href="documents/@doc" data-testid="admin-compiles-document" @onclick:stopPropagation="true"><code>@doc.ToString()[..8]</code></a> } else { <span class="muted">—</span> }</td>
                         <td data-label="Then"><span class="chip @(c.FixedLater == true ? "" : "warn")">@(c.FixedLater switch { true => "fixed later", false => "still failing", null => "no document" })</span></td>
                     </tr>
                 }
@@ -34,7 +47,7 @@ else
     }
 
     <h2>Failed imports</h2>
-    @if (imports.Count == 0) { <p class="muted" data-testid="admin-imports-empty">No failed import this week.</p> }
+    @if (imports.Count == 0) { <p class="muted" data-testid="admin-imports-empty">No failed import in the last @days days.</p> }
     else
     {
         <table class="cards" data-testid="admin-imports-failed">
@@ -42,8 +55,8 @@ else
             <tbody>
                 @foreach (var i in imports)
                 {
-                    <tr data-testid="admin-imports-row">
-                        <td data-label="Account"><a href="users/@Uri.EscapeDataString(i.UserId)/story" data-testid="admin-imports-story">@i.Email</a><span class="chip @(i.Test ? "test" : "")">@(i.Test ? "Test" : "Real")</span></td>
+                    <tr class="clickable" data-testid="admin-imports-row" @onclick="() => Open(i.UserId)">
+                        <td data-label="Account"><a href="users/@Uri.EscapeDataString(i.UserId)/story" data-testid="admin-imports-story" title="@i.Email" @onclick:stopPropagation="true">@Fmt.ShortEmail(i.Email)</a><span class="chip @(i.Test ? "test" : "")">@(i.Test ? "Test" : "Real")</span></td>
                         <td data-label="When">@Fmt.When(i.At)</td>
                         <td data-label="Format">@(i.Format ?? "unknown")</td>
                         <td data-label="Error">@i.ErrorClass</td>
@@ -56,12 +69,30 @@ else
 }
 
 @code {
+    [SupplyParameterFromQuery] public int? Days { get; set; }
+    private int days = 7;
+    private CompileTotals? totals;
     private IReadOnlyList<CompileFailureRow>? compiles;
     private IReadOnlyList<ImportFailureRow>? imports;
 
     protected override async Task OnInitializedAsync()
     {
-        compiles = await Journeys.CompileFailuresAsync();
-        imports = await Journeys.ImportFailuresAsync();
+        days = Days is 30 ? 30 : 7;
+        await Load();
     }
+
+    private async Task Show(int d)
+    {
+        days = d;
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        totals = await Journeys.CompileTotalsAsync(days);
+        compiles = await Journeys.CompileFailuresAsync(days);
+        imports = await Journeys.ImportFailuresAsync(days);
+    }
+
+    private void Open(string userId) => Nav.NavigateTo($"users/{Uri.EscapeDataString(userId)}/story");
 }

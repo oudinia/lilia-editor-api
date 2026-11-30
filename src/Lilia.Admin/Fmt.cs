@@ -31,6 +31,21 @@ public static class Fmt
 
     private static DateTime Paris(DateTime utc) => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), ParisZone);
 
+    /// <summary>
+    /// A plus-address made short for a list (1 Dec 2026, launch-bot #305): the local part before the +tag cut to 8
+    /// characters, the +tag and the domain kept. <c>oussama.dinia+mcp11@gmail.com</c> → <c>oussama.…+mcp11@gmail.com</c>.
+    /// Any other address is left as it is.
+    /// </summary>
+    public static string ShortEmail(string? email)
+    {
+        if (string.IsNullOrEmpty(email)) return "";
+        var at = email.LastIndexOf('@');
+        var plus = email.IndexOf('+');
+        if (at < 0 || plus < 0 || plus > at) return email;
+        var head = email[..plus];
+        return (head.Length > 8 ? head[..8] + "…" : head) + email[plus..];
+    }
+
     public static string Number(long n) => n.ToString("N0", System.Globalization.CultureInfo.InvariantCulture).Replace(",", " ");
 
     private static TimeZoneInfo TryZone(string id)

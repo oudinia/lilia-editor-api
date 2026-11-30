@@ -4,11 +4,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Lilia.Admin.Data;
 
-/// <summary>One line of a person's story: "18:04 Connector: get_outline — ok, 120 ms".</summary>
-public sealed record StoryLine(DateTime At, string Text, bool Bad, int Count = 1, DateTime? Until = null);
+/// <summary>One line of a person's story: "18:04 Claude: get_outline — ok, 120 ms"; <paramref name="Title"/> is a tooltip.</summary>
+public sealed record StoryLine(DateTime At, string Text, bool Bad, int Count = 1, DateTime? Until = null, string? Title = null);
 
-/// <summary>A session's lines, with the silence before it when it was an hour or more.</summary>
-public sealed record StorySession(string? SessionId, string Source, DateTime Start, DateTime End, IReadOnlyList<StoryLine> Lines, string? GapBefore);
+/// <summary>A visit (a session): its lines, the app it came through, and the silence before it when it was an hour or more.</summary>
+public sealed record StorySession(string? SessionId, string Source, DateTime Start, DateTime End, IReadOnlyList<StoryLine> Lines, string? GapBefore,
+    string? App = null);
 
 public sealed record StoryDay(DateOnly Day, IReadOnlyList<StorySession> Sessions);
 
@@ -16,15 +17,19 @@ public sealed record StoryDay(DateOnly Day, IReadOnlyList<StorySession> Sessions
 public sealed record SummaryDay(DateOnly Day, IReadOnlyList<KindCount> Kinds);
 public sealed record KindCount(string Kind, int Count, int Errors);
 
-/// <summary>A badge of the first session's funnel: when it was reached, and how long after the badge before it.</summary>
+/// <summary>A getting-started card: when it was reached, and how long after sign-up (1 Dec 2026: every offset from sign-up).</summary>
 public sealed record FunnelBadge(string Label, DateTime? At, string? After);
 
 public sealed record UserStory(string UserId, string Email, bool Test, DateTime CreatedAt, IReadOnlyList<FunnelBadge> Funnel,
     IReadOnlyList<StoryDay> Days, IReadOnlyList<SummaryDay> Older);
 
 public sealed record StageCount(string Stage, int Reached, int StoppedHere);
-public sealed record JourneyRow(string UserId, string Email, DateTime CreatedAt, string Furthest, DateTime? LastStep, bool Test);
-public sealed record Journeys(int Days, AccountFilter Filter, int Accounts, IReadOnlyList<StageCount> Stages, IReadOnlyList<JourneyRow> Rows);
+/// <summary>An account in the cross-user view: its furthest stage (name and index), and whether it used an app (the connector).</summary>
+public sealed record JourneyRow(string UserId, string Email, DateTime CreatedAt, string Furthest, DateTime? LastStep, bool Test, int Stage = 0, bool UsedApp = false);
+public sealed record Journeys(int Days, AccountFilter Filter, int Accounts, IReadOnlyList<StageCount> Stages, IReadOnlyList<JourneyRow> Rows, int UsedApp = 0);
+
+/// <summary>The week's (or month's) compiles: how many failed, of how many.</summary>
+public sealed record CompileTotals(int Failed, int Total);
 
 public sealed record CompileFailureRow(DateTime At, string UserId, string Email, bool Test, string EventType, string? Category, string? Token,
     Guid? DocumentId, bool? FixedLater);
@@ -41,9 +46,25 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
     public const int MaxSteps = 3000;
     public static readonly TimeSpan GapWorthSaying = TimeSpan.FromHours(1);
 
-    /// <summary>The cross-user view's stages, in order: an account's furthest is the last one it reached.</summary>
+    /// <summary>
+    /// The cross-user view's stages, in order: an account's furthest is the last one it reached. Using an app (the
+    /// connector) is a side path, counted apart, not a stage after exporting (1 Dec 2026, launch-bot #305).
+    /// </summary>
     public static readonly string[] Stages =
-        ["Signed up", "Confirmed the address", "Created a document", "Edited", "Exported or compiled", "Used the connector"];
+        ["Signed up", "Confirmed the address", "Created a document", "Edited", "Exported or compiled"];
+
+    /// <summary>When the API began recording steps (30 Nov 2026, 19:34 Paris): what reads only steps fills from then.</summary>
+    public static readonly DateTime StepsSince = new(2026, 11, 30, 18, 34, 0, DateTimeKind.Utc);
+
+    /// <summary>Connector tools that change a document's content: Edited (1 Dec 2026). Comments and reads don't.</summary>
+    public static readonly HashSet<string> WriteTools =
+    [
+        "add_block", "add_section", "edit_block", "remove_block", "reorder_blocks", "set_title", "set_document_settings", "set_venue",
+        "add_figure_image", "restore_version", "add_reference", "paste_content", "rewrite_document", "apply_lml",
+    ];
+
+    /// <summary>Connector tools that export or compile: Exported or compiled.</summary>
+    public static readonly HashSet<string> ExportTools = ["export_document", "check_document"];
 
     private readonly TestAccountRule _rule = new(configuration);
 
@@ -83,7 +104,7 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
 
     internal sealed record CompileItem(DateTime At, string EventType, bool Success, string? Category, string? Token, int DurationMs, bool? FixedLater);
 
-    private sealed record Item(DateTime At, string? Session, string Source, string Text, bool Bad);
+    private sealed record Item(DateTime At, string? Session, string Source, string Text, bool Bad, string Kind = "", string? Title = null);
 
     /// <summary>
     /// Steps and compiles into days (Paris) and sessions: a compile joins the session it happened in, else a session of
@@ -91,11 +112,21 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
     /// </summary>
     internal static IReadOnlyList<StoryDay> Build(IReadOnlyList<UserStep> steps, IReadOnlyList<CompileItem> compiles)
     {
-        var items = steps.Select(s =>
-        {
-            var (text, bad) = StoryText.Describe(s.Kind, s.Source, s.Route, s.Status, s.DurationMs, s.Detail);
-            return new Item(s.At, s.SessionId, s.Source, text, bad);
-        }).ToList();
+        // The app each connector visit came through ("Claude"), from its first step that names it.
+        var apps = steps.Where(s => s.SessionId is not null && s.Source == "connector"
+                && s.Kind is "session.start" or "connector.connected" && !string.IsNullOrWhiteSpace(s.Detail))
+            .GroupBy(s => s.SessionId!).ToDictionary(g => g.Key, g => StoryText.AppName(g.First().Detail));
+        // A visit whose app connected for the first time says it once: "Connected Claude (first time)" stands for both
+        // the visit's start and the connection (1 Dec 2026, launch-bot #305: two near-identical lines).
+        var connected = steps.Where(s => s.Kind == "connector.connected" && s.SessionId is not null).Select(s => s.SessionId!).ToHashSet();
+        var items = steps
+            .Where(s => !(s.Kind == "session.start" && s.Source == "connector" && s.SessionId is not null && connected.Contains(s.SessionId)))
+            .Select(s =>
+            {
+                var app = s.SessionId is not null && apps.TryGetValue(s.SessionId, out var a) ? a : null;
+                var (text, bad) = StoryText.Describe(s.Kind, s.Source, s.Route, s.Status, s.DurationMs, s.Detail, app);
+                return new Item(s.At, s.SessionId, s.Source, text, bad, s.Kind, StoryText.Tooltip(s.Kind, s.Detail));
+            }).ToList();
 
         // Each session's span, to place the compiles (which carry no session) in the one they happened in.
         var spans = items.Where(i => i.Session is not null).GroupBy(i => i.Session!)
@@ -132,7 +163,8 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
             var end = s.Items[^1].At;
             string? gap = lastEnd is { } le && start - le >= GapWorthSaying ? $"then nothing for {Fmt.Span(start - le)}" : null;
             lastEnd = lastEnd is { } l && l > end ? l : end;
-            built.Add((Fmt.ParisDay(start), new StorySession(s.Id, s.Source, start, end, Merge(s.Items), gap)));
+            var app = s.Id is not null && apps.TryGetValue(s.Id, out var named) ? named : null;
+            built.Add((Fmt.ParisDay(start), new StorySession(s.Id, s.Source, start, end, Merge(s.Items), gap, app)));
         }
         return built.GroupBy(b => b.Day).Select(g => new StoryDay(g.Key, g.Select(b => b.Session).ToList())).ToList();
     }
@@ -148,12 +180,15 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
                 lines[^1] = last with { Count = last.Count + 1, Until = i.At };
                 continue;
             }
-            lines.Add(new StoryLine(i.At, i.Text, i.Bad));
+            lines.Add(new StoryLine(i.At, i.Text, i.Bad, Title: i.Title));
         }
         return lines;
     }
 
-    /// <summary>Signed up → confirmed → first document → first connector call, each with the time since the one before.</summary>
+    /// <summary>
+    /// Account created → email address confirmed → first document created → first tool call through an app, each with the
+    /// time after sign-up (1 Dec 2026: the time after the card before read as a riddle when the order differed).
+    /// </summary>
     private static async Task<IReadOnlyList<FunnelBadge>> FunnelAsync(LiliaDbContext db, string userId, DateTime createdAt,
         IReadOnlyList<UserStep> steps, CancellationToken ct)
     {
@@ -168,13 +203,14 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
         var firstConnector = Min(First("connector.call"), await db.Operations.AsNoTracking()
             .Where(o => o.UserId == userId && o.Source == "connector").MinAsync(o => (DateTime?)o.CreatedAt, ct));
 
-        var badges = new List<FunnelBadge>();
-        DateTime? previous = null;
-        foreach (var (label, at) in new[] { ("Signed up", signedUp), ("Confirmed", confirmed), ("First document", firstDoc), ("First connector call", firstConnector) })
-        {
-            badges.Add(new FunnelBadge(label, at, at is { } a && previous is { } p ? $"+{Fmt.Span(a > p ? a - p : TimeSpan.Zero)}" : null));
-            if (at is not null) previous = at;
-        }
+        var badges = new List<FunnelBadge> { new("Account created", signedUp, null) };
+        foreach (var (label, at) in new[]
+                 {
+                     ("Email address confirmed", confirmed), ("First document created", firstDoc), ("First tool call through an app", firstConnector),
+                 })
+            badges.Add(new FunnelBadge(label, at, at is { } a && signedUp is { } s0
+                ? a >= s0 ? $"{Fmt.Span(a - s0)} after sign-up" : $"{Fmt.Span(s0 - a)} before sign-up"
+                : null));
         return badges;
     }
 
@@ -201,36 +237,59 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
         var exported = (await db.UserOnboarding.AsNoTracking().Where(o => ids.Contains(o.UserId) && o.FirstExportAt != null).Select(o => o.UserId).ToListAsync(ct)).ToHashSet();
         var withDocs = (await db.Documents.IgnoreQueryFilters().AsNoTracking().Where(d => ids.Contains(d.OwnerId) && !d.IsPlayground)
             .Select(d => d.OwnerId).Distinct().ToListAsync(ct)).ToHashSet();
-        var connector = (await db.Operations.AsNoTracking().Where(o => ids.Contains(o.UserId) && o.Source == "connector")
-            .Select(o => o.UserId).Distinct().ToListAsync(ct)).ToHashSet();
+        // The operations log (since 11 Nov 2026) says what the connector and the downloads did before the steps began:
+        // a connector edit is "edit.small" or "document.write", a check "check", every export "export.*" (any source).
+        var operations = (await db.Operations.AsNoTracking().Where(o => ids.Contains(o.UserId))
+            .Select(o => new { o.UserId, o.Kind, o.Source }).Distinct().ToListAsync(ct)).ToLookup(o => o.UserId);
+        // The connector's tool calls (steps): which tools each person called with success.
+        var tools = (await db.UserSteps.AsNoTracking().Where(s => ids.Contains(s.UserId) && s.Kind == "connector.call" && s.Detail != null)
+            .Select(s => new { s.UserId, s.Detail }).Distinct().ToListAsync(ct))
+            .Where(t => t.Detail!.EndsWith(": ok", StringComparison.Ordinal))
+            .ToLookup(t => t.UserId, t => t.Detail![..t.Detail!.IndexOf(':')]);
 
         var rows = new List<JourneyRow>();
         var reached = new int[Stages.Length];
         var stopped = new int[Stages.Length];
+        var usedApp = 0;
         foreach (var u in users)
         {
             var kinds = has[u.Id].Select(k => k.Kind).ToHashSet();
+            var ops = operations[u.Id].ToList();
+            var called = tools[u.Id].ToHashSet();
             var at = new[]
             {
                 true,
                 confirmed.Contains(u.Id) || kinds.Contains("email.confirmed"),
                 withDocs.Contains(u.Id) || kinds.Contains("document.create"),
-                kinds.Contains("editor.edit"),
-                exported.Contains(u.Id) || kinds.Contains("export") || kinds.Contains("compile"),
-                connector.Contains(u.Id) || kinds.Contains("connector.call"),
+                kinds.Contains("editor.edit") || called.Overlaps(WriteTools) || ops.Any(o => o.Kind is "edit.small" or "document.write"),
+                exported.Contains(u.Id) || kinds.Contains("export") || kinds.Contains("compile") || called.Overlaps(ExportTools)
+                    || ops.Any(o => o.Kind == "check" || o.Kind.StartsWith("export.")),
             };
+            var app = kinds.Contains("connector.call") || kinds.Contains("connector.connected") || ops.Any(o => o.Source == "connector");
+            if (app) usedApp++;
             var furthest = 0;
             for (var i = 0; i < at.Length; i++)
                 if (at[i]) { reached[i]++; furthest = i; }
             stopped[furthest]++;
             rows.Add(new JourneyRow(u.Id, u.Email, u.CreatedAt, Stages[furthest], has[u.Id].Select(k => (DateTime?)k.Last).Max(),
-                _rule.IsTest(u.Email, u.Id, u.Mark)));
+                _rule.IsTest(u.Email, u.Id, u.Mark), furthest, app));
         }
+        // Furthest first, then newest (1 Dec 2026, launch-bot #305: sort by stage).
         return new Journeys(days, filter, users.Count,
-            Stages.Select((s, i) => new StageCount(s, reached[i], stopped[i])).ToList(), rows.Take(200).ToList());
+            Stages.Select((s, i) => new StageCount(s, reached[i], stopped[i])).ToList(),
+            rows.OrderByDescending(r => r.Stage).ThenByDescending(r => r.CreatedAt).ToList(), usedApp);
     }
 
     // ── Failed compiles and imports ─────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>How many compiles (checks) failed in the last days, of how many: every account, as the Overview counts.</summary>
+    public async Task<CompileTotals> CompileTotalsAsync(int days = 7, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var since = clock.GetUtcNow().UtcDateTime.AddDays(-days);
+        var window = db.LaTeXCompilationEvents.AsNoTracking().Where(e => e.OccurredAt >= since);
+        return new CompileTotals(await window.CountAsync(e => !e.Success, ct), await window.CountAsync(ct));
+    }
 
     /// <summary>The last days' failed compiles: who, the category and token, and whether a later compile of the same document passed.</summary>
     public async Task<IReadOnlyList<CompileFailureRow>> CompileFailuresAsync(int days = 7, CancellationToken ct = default)
@@ -294,14 +353,15 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
 /// <summary>A step in plain words (30 Nov 2026): what the story says for each kind.</summary>
 public static class StoryText
 {
-    public static (string Text, bool Bad) Describe(string kind, string source, string? route, int? status, int? ms, string? detail)
+    /// <param name="app">The app a connector visit came through ("Claude"), when known.</param>
+    public static (string Text, bool Bad) Describe(string kind, string source, string? route, int? status, int? ms, string? detail, string? app = null)
     {
         var time = ms is { } t ? $", {Fmt.Number(t)} ms" : "";
         var d = string.IsNullOrWhiteSpace(detail) ? "" : detail;
         return kind switch
         {
             "account.created" => ("Signed up", false),
-            "session.start" => (source == "connector" ? $"Connector session{Paren(d)}" : $"Opened Lilia{Paren(d)}", false),
+            "session.start" => (source == "connector" ? $"Started a visit through {Named(AppName(d))}" : $"Opened Lilia{Paren(d)}", false),
             "email.confirmed" => ($"Confirmed the email address{Paren(d)}", false),
             "entry" => ($"Came from {route ?? "an unknown page"}{Paren(d)}", false),
             "document.create" => ("Created a document", false),
@@ -311,34 +371,77 @@ public static class StoryText
             "export" => ($"Exported {(d.Length > 0 ? d : "a document")}{time}", false),
             "compile" => ($"Compiled{Paren(d)}{time}", false),
             "ask" => ($"Asked Lilia{Paren(d)}{time}", false),
-            "connector.connected" => ($"Connected an app{(d.Length > 0 ? $": {d}" : "")}", false),
-            "connector.call" => ConnectorCall(d, ms),
+            // The step is the first call seen from this app for this person: the app's registration id goes in the tooltip.
+            "connector.connected" => ($"Connected {Named(AppName(d))} (first time)", false),
+            "connector.call" => ConnectorCall(d, ms, app),
             "error" => ($"Error {status?.ToString() ?? "?"} on {route ?? "(no route)"}{(d.Length > 0 ? $" ({d})" : "")}{time}", true),
             _ => ($"{kind}{Paren(d)}", false),
         };
     }
 
-    private static (string, bool) ConnectorCall(string detail, int? ms)
+    private static (string, bool) ConnectorCall(string detail, int? ms, string? app)
     {
-        // "get_outline: ok" → "Connector: get_outline — ok, 120 ms"
+        // "get_outline: ok" → "Claude: get_outline — ok, 120 ms" (the app's name when the visit says it).
         var parts = detail.Split(": ", 2);
         var tool = parts[0].Length > 0 ? parts[0] : "a tool";
         var outcome = parts.Length > 1 ? parts[1] : "ok";
-        return ($"Connector: {tool} — {outcome}{(ms is { } t ? $", {Fmt.Number(t)} ms" : "")}", outcome != "ok");
+        var who = app is { Length: > 0 } and not "app" ? app : "Tool call through an app";
+        return ($"{who}: {tool} — {outcome}{(ms is { } t ? $", {Fmt.Number(t)} ms" : "")}", outcome != "ok");
     }
+
+    /// <summary>The app's name from a step's detail: "Claude" from "Claude (a808971e2c4c)".</summary>
+    public static string AppName(string? detail)
+    {
+        var d = (detail ?? "").Trim();
+        var paren = d.IndexOf(" (", StringComparison.Ordinal);
+        return paren > 0 ? d[..paren] : d;
+    }
+
+    private static string Named(string app) => app is { Length: > 0 } and not "app" ? app : "an app";
+
+    /// <summary>A line's tooltip: the app's registration id for a connection, nothing otherwise.</summary>
+    public static string? Tooltip(string kind, string? detail)
+    {
+        if (kind != "connector.connected" || detail is null) return null;
+        var open = detail.IndexOf(" (", StringComparison.Ordinal);
+        return open > 0 && detail.EndsWith(')') ? $"App registration …{detail[(open + 2)..^1]}" : null;
+    }
+
+    /// <summary>A compile's kind in plain words (1 Dec 2026), else the raw value.</summary>
+    public static string KindLabel(string? eventType) => eventType switch
+    {
+        "validate_document" => "Whole-document check",
+        "validate_block" => "Block check",
+        "validate" => "LaTeX check",
+        "compile" => "Compile",
+        "render_pdf" => "PDF compile",
+        "render_png" or "render_svg" or "render_block" => "Preview render",
+        null or "" => "—",
+        _ => eventType,
+    };
+
+    /// <summary>A compile error's category in plain words, else the raw value.</summary>
+    public static string CategoryLabel(string? category) => category switch
+    {
+        "undefined_control_sequence" => "Unknown command",
+        "undefined_environment" => "Unknown environment",
+        "missing_package" => "Missing package",
+        "math_mode_error" => "Maths outside a maths block",
+        "environment_mismatch" => "\\begin and \\end don't match",
+        "missing_file" => "Missing file",
+        "syntax_error" => "Syntax error",
+        "bibliography_error" => "Bibliography problem",
+        "timeout" => "Took too long",
+        null or "" or "unknown" => "Unknown error",
+        _ => category,
+    };
 
     /// <summary>A compile event in plain words: ok, or failed with its category and token, fixed later or still failing.</summary>
     public static (string Text, bool Bad) Compile(string eventType, bool success, string? category, string? token, int ms, bool? fixedLater)
     {
-        var what = eventType switch
-        {
-            "validate_document" => "Checked the document",
-            "validate_block" => "Checked a block",
-            "validate" => "Checked LaTeX",
-            _ => $"Compile ({eventType})",
-        };
+        var what = KindLabel(eventType);
         if (success) return ($"{what} — ok, {Fmt.Number(ms)} ms", false);
-        var why = string.Join(" ", new[] { category ?? "unknown", token }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        var why = string.Join(" ", new[] { CategoryLabel(category), token }.Where(s => !string.IsNullOrWhiteSpace(s)));
         var then = fixedLater switch { true => "fixed later", false => "still failing", null => "no document" };
         return ($"{what} — failed: {why} ({then})", fixedLater != true);
     }
