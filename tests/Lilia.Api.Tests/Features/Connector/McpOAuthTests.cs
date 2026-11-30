@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Lilia.Api.Tests.Integration.Infrastructure;
 using Xunit;
@@ -49,6 +50,26 @@ public class McpOAuthTests : IntegrationTestBase
         var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement;
         doc.GetProperty("resource").GetString().Should().EndWith("/api/mcp");
         doc.GetProperty("authorization_servers")[0].GetString().Should().StartWith("https://").And.Contain("stytch");
+    }
+
+    [Fact]
+    public async Task The_openai_challenge_is_a_plain_404_while_no_token_is_set()
+    {
+        var res = await CreateAnonymousClient().GetAsync("/.well-known/openai-apps-challenge");
+        res.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await res.Content.ReadAsStringAsync()).Should().NotContain("<");
+    }
+
+    [Fact]
+    public async Task The_openai_challenge_answers_the_configured_token_as_plain_text_without_a_sign_in()
+    {
+        // OpenAI's domain check for the ChatGPT app directory (30 Nov 2026): the token, exactly, as text/plain.
+        await using var factory = Fixture.Factory.WithWebHostBuilder(b =>
+            b.UseSetting("OpenAI:AppsChallengeToken", "  test-challenge-token_123 \n"));
+        var res = await factory.CreateClient().GetAsync("/.well-known/openai-apps-challenge");
+        res.StatusCode.Should().Be(HttpStatusCode.OK);
+        res.Content.Headers.ContentType!.MediaType.Should().Be("text/plain");
+        (await res.Content.ReadAsByteArrayAsync()).Should().Equal(Encoding.UTF8.GetBytes("test-challenge-token_123"));
     }
 
     [Fact]

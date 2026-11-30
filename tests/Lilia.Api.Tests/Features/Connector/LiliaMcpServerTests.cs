@@ -145,6 +145,31 @@ public class LiliaMcpServerTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task Every_tool_states_destructiveHint_and_the_read_ones_say_false()
+    {
+        // The ChatGPT app directory's tool check (30 Nov 2026): destructiveHint explicit on every tool. The 16 read
+        // tools sent readOnlyHint alone; they now say destructiveHint: false too.
+        await SeedUserAsync("mcp_destructive");
+        var (_, body) = await RpcAsync(CreateClientAs("mcp_destructive"), "tools/list");
+        var tools = body.GetProperty("result").GetProperty("tools").EnumerateArray().ToList();
+        tools.Should().HaveCount(36);
+        foreach (var t in tools)
+        {
+            var name = t.GetProperty("name").GetString();
+            var a = t.GetProperty("annotations");
+            a.TryGetProperty("destructiveHint", out var destroys).Should().BeTrue($"{name} states destructiveHint");
+            destroys.ValueKind.Should().BeOneOf(new[] { JsonValueKind.True, JsonValueKind.False }, name);
+            if (a.GetProperty("readOnlyHint").GetBoolean())
+                destroys.GetBoolean().Should().BeFalse($"{name} only reads, so it destroys nothing");
+        }
+        tools.Count(t => t.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean()).Should().Be(16);
+        // The write tools' answers are unchanged: these three destroy, the other 17 don't.
+        tools.Where(t => t.GetProperty("annotations").GetProperty("destructiveHint").GetBoolean())
+            .Select(t => t.GetProperty("name").GetString())
+            .Should().BeEquivalentTo(new[] { "remove_block", "rewrite_document", "restore_version" });
+    }
+
+    [Fact]
     public async Task An_author_reads_their_own_document()
     {
         await SeedUserAsync("mcp_owner");

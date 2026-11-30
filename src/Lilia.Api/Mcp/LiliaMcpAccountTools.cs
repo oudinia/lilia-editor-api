@@ -39,7 +39,7 @@ public sealed class LiliaMcpAccountTools(
         ?? http.HttpContext?.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
         ?? throw new UnauthorizedAccessException("Not signed in.");
 
-    [McpServerTool(Name = "whoami", Title = "Your account and plan", ReadOnly = true, Idempotent = true, OpenWorld = false)]
+    [McpServerTool(Name = "whoami", Title = "Your account and plan", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("The signed-in author's own account, for questions like \"am I on Free?\" or \"how many actions do I have left today?\": their name, a masked email hint, the plan (name and slug), today's connector allowance (actions used and left, the daily cap, when it resets, operation packs left), the month's limits and use (documents, imports, PDF pages, and Ask Lilia as a fraction of its allowance), which tools need a paid plan, and a link to Lilia's plans and prices. No input: it describes only the account this connection signed in with. It never returns the full email, internal ids or billing details. It doesn't use the day's allowance.")]
     public async Task<object> WhoAmI()
     {

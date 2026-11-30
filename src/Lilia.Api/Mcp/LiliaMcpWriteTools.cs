@@ -733,7 +733,7 @@ public sealed class LiliaMcpWriteTools(
         };
     }
 
-    [McpServerTool(Name = "import_status", Title = "Check an import", ReadOnly = true, Idempotent = true, OpenWorld = false)]
+    [McpServerTool(Name = "import_status", Title = "Check an import", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Where an import started with start_import, or a PDF or image sent to import_document, is: waiting (no file dropped yet), working (Lilia is reading a PDF or scan: ask again in 10 to 20 seconds), done (with the new document's id, and the warnings the import left for the author to check against the original, such as a symbol it couldn't read) or failed (with the reason).")]
     public object ImportStatus([Description("The importId from start_import or import_document.")] string importId)
     {

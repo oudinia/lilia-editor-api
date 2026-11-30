@@ -106,7 +106,7 @@ public sealed class LiliaMcpBulkImportTools(
         };
     }
 
-    [McpServerTool(Name = "bulk_import_status", Title = "Check a bulk import", ReadOnly = true, Idempotent = true, OpenWorld = false)]
+    [McpServerTool(Name = "bulk_import_status", Title = "Check a bulk import", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Where a bulk PDF import stands, on the web or through the connector: per file, its pages read out of its pages, pages that couldn't be read, the warnings to check against the scan, and the document once it is finished. With no batchId: the author's latest bulk imports, newest first.")]
     public async Task<object> BulkImportStatus(
         [Description("The bulk import's id (from start_bulk_import or this tool's list). Omit for the latest ones.")] string? batchId = null)
