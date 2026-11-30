@@ -642,6 +642,17 @@ builder.Services.AddHostedService<ImportTelemetryFlusher>();
 builder.Services.AddSingleton<ISyncTelemetrySink, DbSyncTelemetrySink>();
 builder.Services.AddHostedService<SyncTelemetryFlusher>();
 
+// A person's journey, step by step (30 Nov 2026, Features/Steps): the request capture and the explicit steps queue
+// them; one writer empties the queue every ~2 s; a daily job rolls them up and purges them (not under the test host,
+// whose tests run it themselves).
+builder.Services.AddSingleton<Lilia.Api.Features.Steps.Services.StepCoalescer>();
+builder.Services.AddSingleton<Lilia.Api.Features.Steps.Services.StepSession>();
+builder.Services.AddSingleton<Lilia.Api.Features.Steps.Services.UserStepQueue>();
+builder.Services.AddSingleton<Lilia.Api.Features.Steps.Contracts.IUserSteps>(sp => sp.GetRequiredService<Lilia.Api.Features.Steps.Services.UserStepQueue>());
+builder.Services.AddHostedService<Lilia.Api.Features.Steps.Services.UserStepWriter>();
+if (!builder.Environment.IsEnvironment("Testing"))
+    builder.Services.AddHostedService<Lilia.Api.Features.Steps.Services.UserStepPurgeService>();
+
 // DB-first LaTeX import pipeline (see plan valiant-waddling-otter + guideline
 // lilia-docs/docs/guidelines/import-export-db-first.md)
 builder.Services.AddScoped<BulkInsertHelper>();
@@ -900,6 +911,8 @@ builder.Services.AddMcpServer(o =>
     .WithPrompts<Lilia.Api.Mcp.LiliaMcpPrompts>()
     // Free's daily connector allowance (5 Nov 2026): a refused call is a tool error the assistant reads out.
     .WithRequestFilters(f => f
+        // Each call as a step of the person's journey (30 Nov 2026): first, so it sees refused calls too.
+        .AddCallToolFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.Filter)
         .AddCallToolFilter(Lilia.Api.Mcp.ConnectorAllowance.Filter)
         // The published schema of set_document_settings.settings says "type": "object" (api#700, directory tool check).
         .AddListToolsFilter(Lilia.Api.Mcp.McpToolSchemaFixes.Filter));
@@ -1263,6 +1276,8 @@ app.UseAuthorization();
 
 // Sync user data on authenticated requests
 app.UseUserSync();
+// Each signed-in request on the list becomes a step of the person's journey, and each error one too (30 Nov 2026).
+Lilia.Api.Features.Steps.Services.StepCaptureExtensions.UseUserSteps(app);
 
 // Whose cache this request reads and fills: the signed-in user (CacheOwner, 18 Oct).
 app.Use(async (context, next) =>

@@ -18,7 +18,9 @@
                 <NavLink href="" Match="NavLinkMatch.All" data-testid="admin-nav-overview">Overview</NavLink>
                 <NavLink href="stats" data-testid="admin-nav-stats">Stats</NavLink>
                 <NavLink href="users" data-testid="admin-nav-users">Users</NavLink>
+                <NavLink href="journeys" data-testid="admin-nav-journeys">Journeys</NavLink>
                 <NavLink href="errors" data-testid="admin-nav-errors">Errors</NavLink>
+                <NavLink href="compiles" data-testid="admin-nav-compiles">Compiles</NavLink>
                 <NavLink href="feedback" data-testid="admin-nav-feedback">Feedback</NavLink>
                 <NavLink href="operations" data-testid="admin-nav-operations">Operations</NavLink>
                 <NavLink href="actions" data-testid="admin-nav-actions">Actions</NavLink>
@@ -54,8 +56,10 @@
         {
             "" => "Overview",
             "stats" => "Stats",
-            "users" => "Users",
+            "users" => relativePath.Split('?', '#')[0].TrimEnd('/').EndsWith("/story", StringComparison.OrdinalIgnoreCase) ? "Story" : "Users",
             "errors" => "Errors",
+            "journeys" => "Journeys",
+            "compiles" => "Compiles",
             "feedback" => "Feedback",
             "operations" => "Operations",
             "actions" => "Actions",

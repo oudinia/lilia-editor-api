@@ -237,3 +237,26 @@ button.danger-soft { color: var(--danger); border-color: var(--danger); }
   table.cards td code { text-align: right; }
   table.cards td input, table.cards td select, table.cards td button { flex: none; }
 }
+
+/* A person's story (30 Nov 2026): the first session's badges, then days, sessions and plain-word lines. */
+.badges { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.badge { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; min-width: 150px; background: var(--surface);
+         border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
+.badge strong { font-weight: 600; }
+.badge span { color: var(--muted); font-size: 13px; }
+.badge em { color: var(--ok); font-style: normal; font-size: 13px; font-variant-numeric: tabular-nums; }
+.badge.missing { border-style: dashed; opacity: .75; }
+.story-day h3 { font-size: 15px; font-weight: 600; margin: 22px 0 8px; }
+.story-session { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow);
+                 padding: 10px 14px; margin: 0 0 10px; }
+.story-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.story-head .chip { margin-left: 0; }
+.story-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.story-lines li { overflow-wrap: anywhere; }
+.story-lines li.bad { color: var(--danger); }
+.story-lines time { font: 600 13px var(--mono); color: var(--muted); margin-right: 6px; }
+.story-gap { margin: 4px 0 10px; color: var(--muted); font-style: italic; font-size: 13.5px; }
+@media (max-width: 640px) {
+  .badge { min-width: calc(50% - 4px); flex: 1 1 calc(50% - 4px); }
+  .story-session { padding: 10px 12px; }
+}

@@ -25,7 +25,7 @@ public class AdminMobileTests(AdminFixture fx)
         users.Should().MatchRegex("<button[^>]*aria-expanded=\"false\"[^>]*aria-controls=\"admin-menu\"[^>]*data-testid=\"admin-nav-toggle\"");
         users.Should().MatchRegex("<div id=\"admin-menu\" class=\"menu ?\"", "closed until the button opens it");
         users.Should().MatchRegex("data-testid=\"admin-nav-current\"[^>]*>Users<");
-        foreach (var link in new[] { "overview", "stats", "users", "errors", "feedback", "operations", "actions" })
+        foreach (var link in new[] { "overview", "stats", "users", "journeys", "errors", "compiles", "feedback", "operations", "actions" })
             users.Should().Contain($"data-testid=\"admin-nav-{link}\"");
         users.Should().Contain("data-testid=\"admin-nav\"").And.Contain("data-testid=\"admin-who\"");
 
@@ -36,6 +36,8 @@ public class AdminMobileTests(AdminFixture fx)
     [InlineData("", "Overview")]
     [InlineData("users", "Users")]
     [InlineData("users/user-live-1?x=1", "Users")]
+    [InlineData("users/user-live-1/story", "Story")]
+    [InlineData("compiles", "Compiles")]
     [InlineData("stats?days=7", "Stats")]
     [InlineData("documents/0b0c", "Document")]
     [InlineData("Operations", "Operations")]
@@ -87,6 +89,7 @@ public class AdminMobileTests(AdminFixture fx)
             ["/feedback"] = ["admin-feedback"],
             ["/actions"] = ["admin-actions"],
             ["/errors"] = ["admin-errors-compiles"],
+            ["/compiles"] = ["admin-compiles-failed"],
             ["/operations?days=7"] = ["admin-operation-kinds", "admin-operations-per-day", "admin-operations-accounts"],
         };
         foreach (var (path, tables) in expected)

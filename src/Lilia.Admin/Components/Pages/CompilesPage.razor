@@ -1,0 +1,67 @@
+@page "/compiles"
+@inject AdminJourneys Journeys
+
+@* 30 Nov 2026: the last 7 days' failed compiles, one per line, with who, the category and token, and whether a later
+   compile of the same document passed; then the failed imports (the jobs table) the same way. Never the raw error or
+   the document's text: an import's error is shown as a class, since its text can quote the file. *@
+<PageTitle>Compiles · Lilia admin</PageTitle>
+<h1>Compiles</h1>
+<p class="lede">Failed compiles and imports of the last 7 days. "Fixed later": a later compile of the same document passed (for an import: the same person imported successfully afterwards).</p>
+
+@if (compiles is null || imports is null) { <p class="muted">Loading…</p> }
+else
+{
+    <h2>Failed compiles</h2>
+    @if (compiles.Count == 0) { <p class="muted" data-testid="admin-compiles-empty">No failed compile this week.</p> }
+    else
+    {
+        <table class="cards" data-testid="admin-compiles-failed">
+            <thead><tr><th>Account</th><th>When</th><th>Kind</th><th>Category</th><th>Token</th><th>Then</th></tr></thead>
+            <tbody>
+                @foreach (var c in compiles)
+                {
+                    <tr data-testid="admin-compiles-row">
+                        <td data-label="Account"><a href="users/@Uri.EscapeDataString(c.UserId)/story" data-testid="admin-compiles-story">@c.Email</a><span class="chip @(c.Test ? "test" : "")">@(c.Test ? "Test" : "Real")</span></td>
+                        <td data-label="When">@Fmt.When(c.At)</td>
+                        <td data-label="Kind">@c.EventType</td>
+                        <td data-label="Category">@(c.Category ?? "unknown")</td>
+                        <td data-label="Token"><code>@c.Token</code></td>
+                        <td data-label="Then"><span class="chip @(c.FixedLater == true ? "" : "warn")">@(c.FixedLater switch { true => "fixed later", false => "still failing", null => "no document" })</span></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
+    <h2>Failed imports</h2>
+    @if (imports.Count == 0) { <p class="muted" data-testid="admin-imports-empty">No failed import this week.</p> }
+    else
+    {
+        <table class="cards" data-testid="admin-imports-failed">
+            <thead><tr><th>Account</th><th>When</th><th>Format</th><th>Error</th><th>Then</th></tr></thead>
+            <tbody>
+                @foreach (var i in imports)
+                {
+                    <tr data-testid="admin-imports-row">
+                        <td data-label="Account"><a href="users/@Uri.EscapeDataString(i.UserId)/story" data-testid="admin-imports-story">@i.Email</a><span class="chip @(i.Test ? "test" : "")">@(i.Test ? "Test" : "Real")</span></td>
+                        <td data-label="When">@Fmt.When(i.At)</td>
+                        <td data-label="Format">@(i.Format ?? "unknown")</td>
+                        <td data-label="Error">@i.ErrorClass</td>
+                        <td data-label="Then"><span class="chip @(i.FixedLater ? "" : "warn")">@(i.FixedLater ? "fixed later" : "still failing")</span></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    private IReadOnlyList<CompileFailureRow>? compiles;
+    private IReadOnlyList<ImportFailureRow>? imports;
+
+    protected override async Task OnInitializedAsync()
+    {
+        compiles = await Journeys.CompileFailuresAsync();
+        imports = await Journeys.ImportFailuresAsync();
+    }
+}

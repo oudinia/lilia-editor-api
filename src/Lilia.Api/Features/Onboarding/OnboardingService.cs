@@ -80,7 +80,8 @@ public sealed class OnboardingService(
     ILogger<OnboardingService> logger,
     IStytchUserLookup? stytch = null,
     Microsoft.Extensions.Caching.Distributed.IDistributedCache? cache = null,
-    EmailSettings? emailSettings = null) : IOnboardingService
+    EmailSettings? emailSettings = null,
+    Lilia.Api.Features.Steps.Contracts.IUserSteps? steps = null) : IOnboardingService
 {
     /// <summary>
     /// The browser can't be relied on to ask for it: a returning browser runs its cached copy of the
@@ -193,6 +194,7 @@ public sealed class OnboardingService(
                 {
                     row.VerifiedAt = now;
                     logger.LogInformation("[Onboarding] {UserId} confirmed the address with an emailed link", userId);
+                    steps?.Record(new Lilia.Api.Features.Steps.Contracts.StepEntry(userId, Lilia.Api.Features.Steps.Contracts.StepKinds.EmailConfirmed, Detail: "emailed link"));
                 }
                 await db.SaveChangesAsync(ct);
                 await TrySendWelcomeAsync(userId, ct);
@@ -251,8 +253,12 @@ public sealed class OnboardingService(
                 var info = await stytch.FindAsync(userId, ct);
                 if (info is not { EmailVerified: true }) return false;
             }
-            await db.UserOnboarding.Where(o => o.UserId == userId && o.VerifiedAt == null)
+            var verified = await db.UserOnboarding.Where(o => o.UserId == userId && o.VerifiedAt == null)
                 .ExecuteUpdateAsync(s => s.SetProperty(o => o.VerifiedAt, DateTime.UtcNow), ct);
+            // Stytch says so (a Google sign-up), or no Stytch to ask: the address counts as confirmed now.
+            if (verified > 0)
+                steps?.Record(new Lilia.Api.Features.Steps.Contracts.StepEntry(userId, Lilia.Api.Features.Steps.Contracts.StepKinds.EmailConfirmed,
+                    Detail: stytch is { CanAsk: true } ? "sign-in provider" : "no check"));
         }
 
         // Claim the send first, so two requests at once can't both send it.

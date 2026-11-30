@@ -1,0 +1,96 @@
+@page "/users/{Id}/story"
+@inject AdminJourneys Journeys
+
+@* 30 Nov 2026 (the owner): a person's journey as a story, from the API's steps (user_steps) and the compile events: by
+   day, then by session, each line in plain words and Paris time, the silences said, the first session's funnel on top.
+   Route templates only, never a document's text, a title, a prompt, an address or a compile's raw error. *@
+<PageTitle>Story · Lilia admin</PageTitle>
+<p><a href="users/@Uri.EscapeDataString(Id)" data-testid="admin-story-back">← Account</a></p>
+
+@if (loaded && s is null)
+{
+    <h1>No such account</h1>
+}
+else if (s is not null)
+{
+    <h1 data-testid="admin-story-email">@s.Email @if (s.Test) { <span class="chip test" data-testid="admin-story-test-badge">Test</span> }</h1>
+    <p class="lede">Joined @Fmt.When(s.CreatedAt) (Paris time). Steps are kept 30 days (errors and milestones 90), then as daily counts.</p>
+
+    <h2>First session</h2>
+    <ol class="badges" data-testid="admin-story-funnel">
+        @foreach (var b in s.Funnel)
+        {
+            <li class="badge @(b.At is null ? "missing" : "")" data-testid="admin-story-badge" data-reached="@(b.At is null ? "no" : "yes")">
+                <strong>@b.Label</strong>
+                <span>@(b.At is { } at ? Fmt.When(at) : "not yet")</span>
+                @if (b.After is not null) { <em>@b.After</em> }
+            </li>
+        }
+    </ol>
+
+    <h2>Story, oldest first</h2>
+    @if (s.Days.Count == 0)
+    {
+        <p class="muted" data-testid="admin-story-empty">No steps recorded yet: steps are recorded since 30 November 2026.</p>
+    }
+    @foreach (var day in s.Days)
+    {
+        <section class="story-day" data-testid="admin-story-day">
+            <h3>@Fmt.DayLong(day.Day)</h3>
+            @foreach (var session in day.Sessions)
+            {
+                @if (session.GapBefore is not null) { <p class="story-gap" data-testid="admin-story-gap">… @session.GapBefore</p> }
+                <div class="story-session" data-testid="admin-story-session" data-source="@session.Source">
+                    <div class="story-head">
+                        <span class="chip">@SourceName(session.Source)</span>
+                        <span class="muted">@Fmt.Time(session.Start)–@Fmt.Time(session.End)</span>
+                    </div>
+                    <ul class="story-lines">
+                        @foreach (var line in session.Lines)
+                        {
+                            <li class="@(line.Bad ? "bad" : "")" data-testid="admin-story-line">
+                                <time>@Fmt.Time(line.At)</time> <span>@line.Text</span>@if (line.Count > 1) { <span class="muted"> ×@(line.Count), until @Fmt.Time(line.Until!.Value)</span> }
+                            </li>
+                        }
+                    </ul>
+                </div>
+            }
+        </section>
+    }
+
+    @if (s.Older.Count > 0)
+    {
+        <h2>Earlier, as daily counts</h2>
+        <table class="cards" data-testid="admin-story-older">
+            <thead><tr><th>Day</th><th>Steps</th></tr></thead>
+            <tbody>
+                @foreach (var d in s.Older)
+                {
+                    <tr><td data-label="Day">@Fmt.DayLong(d.Day)</td><td data-label="Steps">@Counts(d)</td></tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    [Parameter] public string Id { get; set; } = "";
+    private UserStory? s;
+    private bool loaded;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        s = await Journeys.StoryAsync(Id);
+        loaded = true;
+    }
+
+    private static string Counts(SummaryDay d) =>
+        string.Join(", ", d.Kinds.Select(k => $"{k.Kind} ×{k.Count}" + (k.Errors > 0 ? $" ({k.Errors} failed)" : "")));
+
+    private static string SourceName(string source) => source switch
+    {
+        "web" => "Web",
+        "connector" => "Connector",
+        _ => "Server",
+    };
+}
