@@ -105,7 +105,29 @@ public sealed class OnboardingService(
         return true;
     }
 
+    // One request at a time creates a person's onboarding row (30 Nov 2026). A new account's first page asks for it
+    // from two or three requests at once; the losers' insert failed on PK_user_onboarding, which was caught, but each
+    // sign-up left a database error in the log. The others now wait and find the row.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> EnsureGates = new();
+
     public async Task<UserOnboarding?> EnsureAsync(string userId, bool newAccount = false, CancellationToken ct = default)
+    {
+        var row = await db.UserOnboarding.FirstOrDefaultAsync(o => o.UserId == userId, ct);
+        if (row is not null) return row;
+        var gate = EnsureGates.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await CreateIfMissingAsync(userId, newAccount, ct);
+        }
+        finally
+        {
+            gate.Release();
+            if (gate.CurrentCount == 1) EnsureGates.TryRemove(new KeyValuePair<string, SemaphoreSlim>(userId, gate));
+        }
+    }
+
+    private async Task<UserOnboarding?> CreateIfMissingAsync(string userId, bool newAccount, CancellationToken ct)
     {
         var row = await db.UserOnboarding.FirstOrDefaultAsync(o => o.UserId == userId, ct);
         if (row is not null) return row;
