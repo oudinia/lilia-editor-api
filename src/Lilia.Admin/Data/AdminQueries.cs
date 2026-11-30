@@ -36,13 +36,15 @@ public sealed record UserRow(string Id, string Email, string? Name, DateTime Cre
 /// <summary>No title: titles can be sensitive and stay hidden unless the author grants it (17 Oct).</summary>
 public sealed record DocumentRow(Guid Id, DateTime CreatedAt, DateTime UpdatedAt, bool Deleted, int Blocks);
 public sealed record LedgerRow(DateTime At, int Delta, string Reason, string? Note);
+/// <summary>An Ask Lilia credit pack (bought, or a gift like the 30 Nov 2026 win-back): what it gave, what's used, until when.</summary>
+public sealed record PackRow(DateTime At, int Credits, int Used, DateTime ExpiresAt, bool Gift, long? AmountPaid, string? Currency);
 public sealed record AuditRow(DateTime At, string Action, string EntityType, string? EntityId);
 public sealed record CompileFailure(DateTime At, Guid? DocumentId, string? Category, string? Token);
 
 public sealed record UserDetail(
     UserRow User, int? TermsVersion, DateTime? TermsAcceptedAt, IReadOnlyList<DocumentRow> Documents,
     int AskRequests30d, long AskTokens30d, IReadOnlyList<LedgerRow> Ledger,
-    IReadOnlyList<AuditRow> Audit, IReadOnlyList<CompileFailure> RecentCompileFailures);
+    IReadOnlyList<AuditRow> Audit, IReadOnlyList<CompileFailure> RecentCompileFailures, IReadOnlyList<PackRow>? Packs = null);
 
 public sealed record ErrorGroup(string Kind, string Detail, int Count, DateTime LastSeen, string? Example);
 public sealed record FailedJob(DateTime At, string Type, string Status, string? Error, string UserId);
@@ -177,7 +179,12 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
             await db.AuditLogs.AsNoTracking().Where(a => a.UserId == id).OrderByDescending(a => a.CreatedAt).Take(30)
                 .Select(a => new AuditRow(a.CreatedAt, a.Action, a.EntityType, a.EntityId)).ToListAsync(ct),
             await db.LaTeXCompilationEvents.AsNoTracking().Where(e => e.UserId == id && !e.Success).OrderByDescending(e => e.OccurredAt).Take(10)
-                .Select(e => new CompileFailure(e.OccurredAt, e.DocumentId, e.ErrorCategory, e.ErrorToken)).ToListAsync(ct));
+                .Select(e => new CompileFailure(e.OccurredAt, e.DocumentId, e.ErrorCategory, e.ErrorToken)).ToListAsync(ct),
+            // Packs (30 Nov 2026): the Credits section read only the monthly allowance's ledger, so a bought or gifted
+            // pack looked like "No credit movements".
+            await db.AskCreditPacks.AsNoTracking().Where(p => p.UserId == id).OrderByDescending(p => p.CreatedAt).Take(20)
+                .Select(p => new PackRow(p.CreatedAt, p.Credits, p.Used, p.ExpiresAt, p.StripeSessionId.StartsWith("gift:"), p.AmountPaid, p.Currency))
+                .ToListAsync(ct));
     }
 
     /// <summary>The last week's failures, grouped: compiles by category and token, imports by kind, failed jobs.</summary>

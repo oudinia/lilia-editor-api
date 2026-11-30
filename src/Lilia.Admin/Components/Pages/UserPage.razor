@@ -120,7 +120,12 @@ else if (u is not null)
     }
 
     <h2>Credits</h2>
-    @if (u.Ledger.Count == 0) { <p class="muted">No credit movements.</p> }
+    @if (u.Packs is { Count: > 0 } packs)
+    {
+        <table class="cards" data-testid="admin-user-packs"><thead><tr><th>Added</th><th>Pack</th><th>Left</th><th>Use by</th><th>Paid</th></tr></thead>
+            <tbody>@foreach (var p in packs) { <tr><td data-label="Added">@Fmt.When(p.At)</td><td data-label="Pack">@p.Credits credits@(p.Gift ? " (gift)" : "")</td><td data-label="Left" class="num">@(p.Credits - p.Used)</td><td data-label="Use by">@p.ExpiresAt.ToString("d MMM yyyy")</td><td data-label="Paid">@(p.Gift ? "—" : p.AmountPaid is { } c ? $"{c / 100m:0.00} {p.Currency?.ToUpperInvariant()}" : "—")</td></tr> }</tbody></table>
+    }
+    @if (u.Ledger.Count == 0) { <p class="muted">No monthly-allowance movements.</p> }
     else
     {
         <table class="cards"><thead><tr><th>When</th><th>Change</th><th>Reason</th><th>Note</th></tr></thead>
