@@ -2,10 +2,14 @@
 @inject AdminJourneys Journeys
 
 @* 30 Nov 2026 (the owner: "new users sign up and then stop, and we can't see where"): the accounts of the last 7 or
-   30 days by the furthest stage they reached, real and test accounts apart (Data/TestAccounts). *@
+   30 days by the furthest stage they reached, real and test accounts apart (Data/TestAccounts).
+   1 Dec 2026 (launch-bot #305): both funnel figures labelled; using an app (the connector) a side column, not a stage;
+   accounts sorted by stage and filtered by it; plus-addresses shortened; Paris time said once; what fills from when. *@
 <PageTitle>Journeys · Lilia admin</PageTitle>
 <h1>Journeys</h1>
-<p class="lede">Where new accounts stopped: each account counts once, at the furthest stage it reached. Open an account for its story.</p>
+<p class="lede">Where new accounts stopped: each account counts once, at the furthest stage it reached. Open an account for its story.
+    <strong data-testid="admin-journeys-timezone">Times are Paris time.</strong></p>
+<p class="muted" data-testid="admin-journeys-steps-note">Steps are recorded since 30 Nov 2026, 19:34. Edited, Exported or compiled, and Last step read them, so they fill from then; an app's edits, checks and every download also come from the operations log, which goes back to 11 Nov.</p>
 
 <div class="filters" data-testid="admin-journeys-days">
     @foreach (var d in new[] { 7, 30 })
@@ -29,22 +33,31 @@ else
         {
             <div class="step" data-testid="admin-journeys-stage" data-stage="@st.Stage">
                 <span class="name">@st.Stage</span>
-                <span class="track"><span style="width:@(j.Accounts == 0 ? 0 : st.Reached * 100 / j.Accounts)%"></span></span>
-                <span class="num">@st.Reached <em>@st.StoppedHere stopped here</em></span>
+                <span class="track"><span style="width:@(st.Reached * 100 / j.Accounts)%"></span></span>
+                <span class="num">@st.Reached reached · @st.StoppedHere stopped here</span>
             </div>
         }
     </div>
+    <p data-testid="admin-journeys-used-app">Used an app (connector): <strong>@j.UsedApp</strong> of @j.Accounts accounts, whatever their stage.</p>
 
     <h2>Accounts</h2>
+    <div class="filters" data-testid="admin-journeys-stage-filter">
+        <button class="@(stage is null ? "on" : "")" @onclick="() => stage = null" data-testid="admin-journeys-stage-option" data-stage="all">All stages (@j.Rows.Count)</button>
+        @foreach (var st in j.Stages.Where(x => x.StoppedHere > 0))
+        {
+            <button class="@(stage == st.Stage ? "on" : "")" @onclick="() => stage = st.Stage" data-testid="admin-journeys-stage-option" data-stage="@st.Stage">Stopped at @st.Stage (@st.StoppedHere)</button>
+        }
+    </div>
     <table class="cards" data-testid="admin-journeys-accounts">
-        <thead><tr><th>Account</th><th>Joined (Paris time)</th><th>Furthest</th><th>Last step</th></tr></thead>
+        <thead><tr><th>Account</th><th>Joined</th><th>Furthest</th><th>Used an app</th><th>Last step</th></tr></thead>
         <tbody>
-            @foreach (var r in j.Rows)
+            @foreach (var r in j.Rows.Where(r => stage is null || r.Furthest == stage).Take(200))
             {
-                <tr data-testid="admin-journeys-row">
-                    <td data-label="Account"><a href="users/@Uri.EscapeDataString(r.UserId)/story" data-testid="admin-journeys-story">@r.Email</a>@if (r.Test) { <span class="chip test">Test</span> }</td>
-                    <td data-label="Joined (Paris time)">@Fmt.When(r.CreatedAt)</td>
+                <tr data-testid="admin-journeys-row" data-stage="@r.Furthest">
+                    <td data-label="Account"><a href="users/@Uri.EscapeDataString(r.UserId)/story" data-testid="admin-journeys-story" title="@r.Email">@Fmt.ShortEmail(r.Email)</a>@if (r.Test) { <span class="chip test">Test</span> }</td>
+                    <td data-label="Joined">@Fmt.When(r.CreatedAt)</td>
                     <td data-label="Furthest">@r.Furthest</td>
+                    <td data-label="Used an app">@(r.UsedApp ? "yes" : "–")</td>
                     <td data-label="Last step">@Fmt.When(r.LastStep)</td>
                 </tr>
             }
@@ -56,6 +69,7 @@ else
     [SupplyParameterFromQuery] public int? Days { get; set; }
     private int days = 7;
     private AccountFilter filter = AccountFilter.Real;
+    private string? stage;
     private Journeys? j;
 
     protected override async Task OnInitializedAsync()
@@ -66,7 +80,7 @@ else
 
     private async Task Show(int d, AccountFilter f)
     {
-        days = d; filter = f;
+        days = d; filter = f; stage = null;
         j = await Journeys.JourneysAsync(days, filter);
     }
 }
