@@ -240,12 +240,19 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
         {
             u.Id, u.Email, u.Name, u.CreatedAt, Deletion = u.DeletionRequestedAt != null, Suspended = u.Banned && u.BanReason == "suspended", u.TwoStepEnabled,
             Documents = db.Documents.Count(d => d.OwnerId == u.Id && d.DeletedAt == null),
-            LastActive = db.Documents.Where(d => d.OwnerId == u.Id).Max(d => (DateTime?)d.UpdatedAt),
+            // Last active (30 Nov 2026): the latest of a document change, a step (sign-ins, visits, app calls) and an
+            // operation (the connector's actions since 11 Nov). Documents alone left people who only signed in or used
+            // an app at "–".
+            LastDocument = db.Documents.Where(d => d.OwnerId == u.Id).Max(d => (DateTime?)d.UpdatedAt),
+            LastStep = db.UserSteps.Where(s => s.UserId == u.Id).Max(s => (DateTime?)s.At),
+            LastOperation = db.Operations.Where(o => o.UserId == u.Id).Max(o => (DateTime?)o.CreatedAt),
             Plan = db.UserPlans.Where(p => p.UserId == u.Id && p.Status == "active")
                 .Join(db.Plans, p => p.PlanId, pl => pl.Id, (p, pl) => pl.Slug).FirstOrDefault(),
             Mark = db.AccountMarks.Where(m => m.UserId == u.Id).Select(m => m.Kind).FirstOrDefault(),
         }).ToListAsync(ct);
-        return list.Select(u => new UserRow(u.Id, u.Email, u.Name, u.CreatedAt, u.Documents, u.LastActive, u.Plan, u.Deletion, u.Suspended, u.TwoStepEnabled,
+        return list.Select(u => new UserRow(u.Id, u.Email, u.Name, u.CreatedAt, u.Documents, Latest(u.LastDocument, u.LastStep, u.LastOperation), u.Plan, u.Deletion, u.Suspended, u.TwoStepEnabled,
             Test: _rule.IsTest(u.Email, u.Id, u.Mark), Mark: u.Mark)).ToList();
     }
+
+    internal static DateTime? Latest(params DateTime?[] times) => times.Where(t => t.HasValue).Max();
 }
