@@ -57,14 +57,13 @@ public sealed class LiliaMcpTools(
         Prefer small edits. An edit's reply has a summary to tell the author and undo.versionId: restore_version with
         it undoes that edit and the app's other small edits since its last paste or rewrite (a paste or a rewrite:
         only itself). list_versions shows every saved version.
-        add_figure_image puts an image file you have (PNG, JPEG or PDF, as base64) in a figure; Lilia never fetches links.
+        add_figure_image takes an image file you have, as base64; Lilia never fetches links.
         list_comments reads the reviewers' comments; add_comment, reply_to_comment and resolve_comment answer them in
         the author's name.
         Exports never pass through the conversation: export_document returns a download link; give it to the author
-        as a named link and say it lasts 15 minutes. To import, import_document takes a file you have (.tex or .md
-        text; .docx, .pdf, .jpg or .png base64: a PDF or an image answers with an importId for import_status);
-        start_import returns a link to Lilia's drop page for a file the author has (then import_status gives the new
-        document). For many PDFs at once, start_bulk_import, then bulk_import_status.
+        as a named link and say it lasts 15 minutes. To import, import_document takes a file you have; start_import
+        returns a link to Lilia's drop page for a file the author has; import_status follows either to the new
+        document. For many PDFs at once, start_bulk_import, then bulk_import_status.
         To refer to a labelled block from text, write Kind~(label), e.g. Theorem~(thm:main) or Equation~(eq:loss); cite with
         @cite{key}. Lilia turns them into \ref, \eqref and \cite and numbers them.
         get_latex returns the LaTeX Lilia itself emits, which is what compiles; prefer it over LaTeX written from memory.
