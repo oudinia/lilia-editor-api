@@ -1,0 +1,72 @@
+@page "/journeys"
+@inject AdminJourneys Journeys
+
+@* 30 Nov 2026 (the owner: "new users sign up and then stop, and we can't see where"): the accounts of the last 7 or
+   30 days by the furthest stage they reached, real and test accounts apart (Data/TestAccounts). *@
+<PageTitle>Journeys · Lilia admin</PageTitle>
+<h1>Journeys</h1>
+<p class="lede">Where new accounts stopped: each account counts once, at the furthest stage it reached. Open an account for its story.</p>
+
+<div class="filters" data-testid="admin-journeys-days">
+    @foreach (var d in new[] { 7, 30 })
+    {
+        <button class="@(d == days ? "on" : "")" @onclick="() => Show(d, filter)" data-testid="admin-journeys-days-option" data-days="@d">Last @d days</button>
+    }
+</div>
+<div class="filters" data-testid="admin-journeys-filter">
+    @foreach (var f in new[] { AccountFilter.Real, AccountFilter.Test })
+    {
+        <button class="@(f == filter ? "on" : "")" @onclick="() => Show(days, f)" data-testid="admin-journeys-filter-option" data-filter="@f.ToString().ToLowerInvariant()">@f accounts</button>
+    }
+</div>
+
+@if (j is null) { <p class="muted">Loading…</p> }
+else if (j.Accounts == 0) { <p class="muted" data-testid="admin-journeys-empty">No @filter.ToString().ToLowerInvariant() account was created in the last @days days.</p> }
+else
+{
+    <div class="funnel" data-testid="admin-journeys-funnel">
+        @foreach (var st in j.Stages)
+        {
+            <div class="step" data-testid="admin-journeys-stage" data-stage="@st.Stage">
+                <span class="name">@st.Stage</span>
+                <span class="track"><span style="width:@(j.Accounts == 0 ? 0 : st.Reached * 100 / j.Accounts)%"></span></span>
+                <span class="num">@st.Reached <em>@st.StoppedHere stopped here</em></span>
+            </div>
+        }
+    </div>
+
+    <h2>Accounts</h2>
+    <table class="cards" data-testid="admin-journeys-accounts">
+        <thead><tr><th>Account</th><th>Joined (Paris time)</th><th>Furthest</th><th>Last step</th></tr></thead>
+        <tbody>
+            @foreach (var r in j.Rows)
+            {
+                <tr data-testid="admin-journeys-row">
+                    <td data-label="Account"><a href="users/@Uri.EscapeDataString(r.UserId)/story" data-testid="admin-journeys-story">@r.Email</a>@if (r.Test) { <span class="chip test">Test</span> }</td>
+                    <td data-label="Joined (Paris time)">@Fmt.When(r.CreatedAt)</td>
+                    <td data-label="Furthest">@r.Furthest</td>
+                    <td data-label="Last step">@Fmt.When(r.LastStep)</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    [SupplyParameterFromQuery] public int? Days { get; set; }
+    private int days = 7;
+    private AccountFilter filter = AccountFilter.Real;
+    private Journeys? j;
+
+    protected override async Task OnInitializedAsync()
+    {
+        days = Days is 30 ? 30 : 7;
+        j = await Journeys.JourneysAsync(days, filter);
+    }
+
+    private async Task Show(int d, AccountFilter f)
+    {
+        days = d; filter = f;
+        j = await Journeys.JourneysAsync(days, filter);
+    }
+}

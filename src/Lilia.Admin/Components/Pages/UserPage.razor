@@ -18,6 +18,7 @@ else if (u is not null)
     <p class="lede">@(u.User.Name ?? "No name") · joined @Fmt.Day(u.User.CreatedAt) · plan @(u.User.Plan ?? "free")
         @if (u.User.DeletionRequested) { <span class="chip warn">asked to close the account</span> }
         @if (u.User.Suspended) { <span class="chip warn" data-testid="admin-user-suspended">suspended</span> }</p>
+    <p><a href="users/@Uri.EscapeDataString(Id)/story" data-testid="admin-user-story-link">Read this person's story →</a> (sign-up, sessions, connector, documents and errors, step by step)</p>
     <p class="muted" data-testid="admin-user-terms">Terms: @(u.TermsVersion is { } v ? $"version {v} accepted {Fmt.When(u.TermsAcceptedAt)}" : "not accepted yet (the notice asks on the next visit)")</p>
 
     <section class="tiles">

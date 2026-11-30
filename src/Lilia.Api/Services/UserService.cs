@@ -14,10 +14,13 @@ public class UserService : IUserService
     // Sharing's part at sign-up: invitations sent to this address become shares (2 Nov 2026, step 3).
     private readonly Lilia.Api.Directories.ISharingAccounts? _sharingAccounts;
     private readonly Wolverine.IMessageBus? _bus;
+    // The account's first step of its journey (30 Nov 2026, Features/Steps).
+    private readonly Lilia.Api.Features.Steps.Contracts.IUserSteps? _steps;
 
     public UserService(LiliaDbContext context, IDocumentService documentService, ILogger<UserService> logger, Lilia.Api.Directories.ISharingAccounts? sharingAccounts = null,
-        Wolverine.IMessageBus? bus = null)
+        Wolverine.IMessageBus? bus = null, Lilia.Api.Features.Steps.Contracts.IUserSteps? steps = null)
     {
+        _steps = steps;
         _sharingAccounts = sharingAccounts;
         _bus = bus;
         _context = context;
@@ -104,6 +107,7 @@ public class UserService : IUserService
 
         if (isNewUser)
         {
+            _steps?.Record(new Lilia.Api.Features.Steps.Contracts.StepEntry(user!.Id, Lilia.Api.Features.Steps.Contracts.StepKinds.AccountCreated));
             // A new account, once: its default team, onboarding record and welcome email follow
             // (CreateDefaultTeamHandler, WelcomeOnSignUpHandler). Durable, so a restart doesn't lose it.
             if (_bus is not null)

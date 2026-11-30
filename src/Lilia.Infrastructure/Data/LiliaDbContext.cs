@@ -118,6 +118,10 @@ public class LiliaDbContext : DbContext, IDataProtectionKeyContext
     // retry exhaustion, offline spans.
     public DbSet<SyncTelemetryEvent> SyncTelemetryEvents => Set<SyncTelemetryEvent>();
 
+    // A person's journey, step by step, and its daily roll-up (30 Nov 2026; Features/Steps).
+    public DbSet<UserStep> UserSteps => Set<UserStep>();
+    public DbSet<UserStepDay> UserStepDays => Set<UserStepDay>();
+
     public DbSet<LatexInsertionEvent> LatexInsertionEvents => Set<LatexInsertionEvent>();
     public DbSet<BlockValidation> BlockValidations => Set<BlockValidation>();
     public DbSet<BlockShape> BlockShapes => Set<BlockShape>();

@@ -144,6 +144,9 @@ public class AccountDeletionService
         _db.Documents.RemoveRange(docs);
         await _sharingAccounts.ForgetAsync(userId, Microsoft.EntityFrameworkCore.Storage.DbContextTransactionExtensions.GetDbTransaction(tx), ct);
         _db.UserPreferences.RemoveRange(_db.UserPreferences.Where(p => p.UserId == userId));
+        // The journey's steps and their daily summaries go with the account (30 Nov 2026, Features/Steps).
+        await _db.UserSteps.Where(s => s.UserId == userId).ExecuteDeleteAsync(ct);
+        await _db.UserStepDays.Where(d => d.UserId == userId).ExecuteDeleteAsync(ct);
         var user = await _db.Users.FirstAsync(u => u.Id == userId, ct);
         var email = user.Email;
         var locale = user.Locale;
