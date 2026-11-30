@@ -136,6 +136,20 @@ public class McpWhoAmITests : IntegrationTestBase, IDisposable
         me.GetProperty("paidPlanTools").GetProperty("note").GetString().Should().NotBeNullOrWhiteSpace();
         me.GetProperty("pricing").GetString().Should().Be(Pricing);
         ShouldNotLeak(me, id, email);
+
+        // 30 Nov 2026 (launch-bot #302): compact. One line that answers the question, short notes that don't repeat the
+        // numbers, every field still there, and nothing that promotes a plan.
+        me.GetProperty("summary").GetString().Should().EndWith($" plan: {cap - 2} of {cap} connector actions left today.");
+        foreach (var field in new[] { "name", "emailHint", "plan", "connector", "month", "paidPlanTools", "pricing" })
+            me.TryGetProperty(field, out _).Should().BeTrue($"whoami still returns {field}");
+        foreach (var field in new[] { "dailyCap", "usedToday", "leftToday", "resetsAt", "operationPacksLeft", "note" })
+            c.TryGetProperty(field, out _).Should().BeTrue($"whoami's connector still has {field}");
+        foreach (var field in new[] { "documents", "imports", "pdfPages", "askLilia" })
+            month.TryGetProperty(field, out _).Should().BeTrue($"whoami's month still has {field}");
+        me.GetProperty("paidPlanTools").TryGetProperty("tools", out _).Should().BeTrue();
+        c.GetProperty("note").GetString()!.Length.Should().BeLessThan(80);
+        Plain(me).Should().NotContain("Pro raises").And.NotContainEquivalentOf("upgrade").And.NotContainEquivalentOf("bought");
+        Plain(me).Length.Should().BeLessThan(900, "it was about 1,000 characters");
     }
 
     [Fact]
@@ -158,6 +172,7 @@ public class McpWhoAmITests : IntegrationTestBase, IDisposable
         // Packs are Free's: none on Pro (the connector leaves null fields out).
         (c.TryGetProperty("operationPacksLeft", out var packs) && packs.ValueKind != JsonValueKind.Null).Should().BeFalse();
         c.GetProperty("note").GetString().Should().Contain("safety limit");
+        me.GetProperty("summary").GetString().Should().EndWith(" plan: 499 of 500 connector actions left today.");
         me.GetProperty("paidPlanTools").GetProperty("tools").GetArrayLength().Should().Be(0);
         me.GetProperty("pricing").GetString().Should().Be(Pricing);
         ShouldNotLeak(me, id, email);

@@ -27,8 +27,7 @@ public sealed class ConnectorAllowance(
     IDistributedCache cache,
     IOptions<EntitlementOptions> options,
     IConfiguration config,
-    OperationPacks packs,
-    IOptions<StripeOptions> stripe)
+    OperationPacks packs)
 {
     public const string CapKey = "mcpActionsPerDay";
     /// <summary>
@@ -39,10 +38,25 @@ public sealed class ConnectorAllowance(
     // whoami too (22 Nov 2026, launch-bot #269): it is where an author at the limit learns when it renews.
     private static readonly HashSet<string> Free = ["search_help", "get_help", "whoami"];
 
-    /// <summary>Whether a call may run: a refusal to tell the author, and the pack operation it spent, if any.</summary>
-    public sealed record Decision(string? Refusal, Guid? Spend)
+    /// <summary>With this many of the day's actions left, or fewer, a reply says how many (the owner, 30 Nov 2026).</summary>
+    public const int UsageNoteFrom = 5;
+
+    /// <summary>
+    /// Whether a call may run: a refusal to tell the author, and the pack operation it spent, if any. A call that was
+    /// counted carries the day's key, to give the action back if it fails; one counted within the plan's own allowance
+    /// also says what is left of it after this call.
+    /// </summary>
+    public sealed record Decision(string? Refusal, Guid? Spend, string? CountedKey = null, int? Left = null, int? Cap = null)
     {
         public static readonly Decision Run = new(null, null);
+
+        /// <summary>
+        /// The usage line for the reply, only when it matters (30 Nov 2026, launch-bot #302): 5 or fewer of the day's
+        /// actions left. Null on every other call and on a plan without a daily limit. Information, never an offer.
+        /// </summary>
+        public string? UsageNote => Left is { } left && Cap is { } cap && left <= UsageNoteFrom
+            ? left > 0 ? $"{left} of {cap} actions left today" : $"0 of {cap} actions left today; new ones at midnight UTC"
+            : null;
     }
 
     /// <summary>Counts one action; null when it may run, else what to tell the author.</summary>
@@ -72,7 +86,7 @@ public sealed class ConnectorAllowance(
         if (used < cap)
         {
             await CountAsync(key, used, now);
-            return Decision.Run;
+            return new Decision(null, null, key, cap - used - 1, cap);
         }
         if (plan.Slug != "free") return new Decision(Message(plan.Slug, cap, now), null);
 
@@ -82,12 +96,12 @@ public sealed class ConnectorAllowance(
             var spend = await packs.TrySpendAsync(userId, tool, ct);
             if (spend is null) return new Decision(Message(plan.Slug, cap, now), null);
             await CountAsync(key, used, now);
-            return new Decision(null, spend);
+            return new Decision(null, spend, key);
         }
         if (used < PackSafetyCap && await packs.BalanceAsync(userId, ct) > 0)
         {
             await CountAsync(key, used, now);
-            return Decision.Run;
+            return new Decision(null, null, key);
         }
         return new Decision(used >= PackSafetyCap ? Message("packs", PackSafetyCap, now) : Message(plan.Slug, cap, now), null);
     }
@@ -95,6 +109,16 @@ public sealed class ConnectorAllowance(
     private Task CountAsync(string key, int used, DateTime now, int by = 1) =>
         cache.SetStringAsync(key, (used + by).ToString(CultureInfo.InvariantCulture),
             new DistributedCacheEntryOptions { AbsoluteExpiration = now.Date.AddDays(1).AddHours(1) }, CancellationToken.None);
+
+    /// <summary>
+    /// Gives back the action a call was counted for, when the call failed (30 Nov 2026, launch-bot #302: a mistyped
+    /// document id cost one of Free's 25). Never below zero. The per-minute rate limit still applies to failing calls.
+    /// </summary>
+    public async Task GiveBackAsync(string countedKey)
+    {
+        var used = int.TryParse(await cache.GetStringAsync(countedKey, CancellationToken.None), out var n) ? n : 0;
+        if (used > 0) await CountAsync(countedKey, used, DateTime.UtcNow, -1);
+    }
 
     private static string DayKey(string userId, DateTime now) => $"mcp-actions:{userId}:{now:yyyy-MM-dd}";
 
@@ -191,11 +215,14 @@ public sealed class ConnectorAllowance(
     }
 
     /// <summary>
-    /// What a refused call tells the author. Since 22 Nov 2026 (launch-bot #269) each names the limit and the day it
-    /// renews; Free's ends with Lilia's plans and prices (<see cref="LiliaMcpAccountTools.PricingUrl"/>): Claude relays it
-    /// in chat, the only place an MCP user can see the way to upgrade. Pro's safety limits don't upsell.
+    /// What a refused call tells the author: the limit, when it renews and, on Free, a plain link to Lilia's plans page
+    /// (<see cref="LiliaMcpAccountTools.PricingUrl"/>) for information. No offer and no link to a page where something is
+    /// bought (30 Nov 2026, launch-bot #302): OpenAI's app rules say an app "must not display subscription plans,
+    /// initiate new subscriptions, or promote upgrades", may "link to an informational page describing available plans"
+    /// and may not "link directly to a checkout or other transactional page". So "Pro allows far more" and the packs
+    /// offer with its /settings/billing link are gone. Pro's safety limits never linked the plans.
     /// </summary>
-    private string Message(string planSlug, int cap, DateTime now)
+    private static string Message(string planSlug, int cap, DateTime now)
     {
         var hours = Math.Max(1, (int)Math.Ceiling((now.Date.AddDays(1) - now).TotalHours));
         var renews = now.Date.AddDays(1).ToString("d MMMM", CultureInfo.InvariantCulture);
@@ -203,18 +230,12 @@ public sealed class ConnectorAllowance(
         if (planSlug == "packs")
             return $"Lilia allows {cap} connector actions a day, a safety limit, and today's are used. {back} " +
                    "Tell the author this; their operations stay on their account, and everything in the Lilia editor itself still works.";
-        // Pro's cap is a safety limit (the owner, 10 Nov 2026: 500 a day), not an allowance to upsell: no pricing link here.
+        // Pro's cap is a safety limit (the owner, 10 Nov 2026: 500 a day), not an allowance: no plans link here.
         if (planSlug != "free")
             return $"Lilia allows {cap} connector actions a day on this plan, a safety limit, and today's are used. {back} " +
                    "If the author needs more, they can write to Lilia's support. Tell the author this; everything in the Lilia editor itself still works.";
-        var origin = McpOAuth.PublicOrigin(config);
-        // Packs, once they're on sale (the owner, 14 Nov 2026: "shown … in the connector limit message").
-        // In euros, as Stripe charges them and the website sells them (launch-bot #215, 19 Nov 2026: it said "$5").
-        var packOffer = stripe.Value.IsConfigured && !string.IsNullOrEmpty(stripe.Value.OperationsPackPriceId)
-            ? $" Or the author can buy operations for checks, exports and imports: €{(stripe.Value.OperationsPackUnitCents / 100m).ToString("0.##", CultureInfo.InvariantCulture)} for {OperationPacks.PerPack}, never expiring, in {origin}/settings/billing."
-            : "";
-        return $"Lilia's free plan includes {cap} connector actions a day, and today's are used. {back}{packOffer} " +
-               $"Tell the author this; everything in the Lilia editor itself still works. Pro allows far more. {LiliaMcpAccountTools.PricingSentence}";
+        return $"Lilia's free plan includes {cap} connector actions a day, and today's are used. {back} " +
+               $"Tell the author this; everything in the Lilia editor itself still works. {LiliaMcpAccountTools.PricingSentence}";
     }
 
     /// <summary>The call-tool filter that applies it to every connector call.</summary>
@@ -237,10 +258,15 @@ public sealed class ConnectorAllowance(
         catch
         {
             if (decision.Spend is { } thrown) await RefundAsync(request.Services, thrown);
+            if (decision.CountedKey is { } key) await allowance!.GiveBackAsync(key);
             throw;
         }
-        // A pack operation spent on a call that failed is given back.
-        if (decision.Spend is { } spent && Failed(result)) await RefundAsync(request.Services, spent);
+        var failed = Failed(result);
+        // A call that failed doesn't use the day's allowance (30 Nov 2026), and the pack operation it spent is given back.
+        if (failed && decision.Spend is { } spent) await RefundAsync(request.Services, spent);
+        if (failed && decision.CountedKey is { } counted) await allowance!.GiveBackAsync(counted);
+        // The usage line, on the day's last actions only: never on a failed call (it wasn't counted).
+        if (!failed && decision.UsageNote is { } usage) AddUsage(result, usage);
         // Every connector action is an operation, weighted by its kind (11 Nov 2026); a refused or failed one isn't.
         if (userId is not null && !Failed(result) && request.Params is { } call
             && OperationLog.ConnectorCode(call.Name, WithBody(call)) is { } code
@@ -252,12 +278,32 @@ public sealed class ConnectorAllowance(
         return result;
     };
 
+    /// <summary>
+    /// Adds <c>"usage": "3 of 25 actions left today"</c> to a reply: as the last field of its JSON object (spliced in, so
+    /// the rest is exactly as the tool wrote it), or as a line of its own after a reply that isn't one.
+    /// </summary>
+    internal static void AddUsage(CallToolResult result, string usage)
+    {
+        var quoted = JsonSerializer.Serialize(usage);
+        if (result.Content is { Count: > 0 } && result.Content[0] is TextContentBlock { Text: { } text } block
+            && text.TrimEnd() is { Length: >= 2 } json && json[0] == '{' && json[^1] == '}')
+        {
+            var body = json[..^1].TrimEnd();
+            block.Text = $"{body}{(body.EndsWith('{') ? "" : ",")}\"usage\":{quoted}}}";
+            return;
+        }
+        result.Content = [.. result.Content ?? [], new TextContentBlock { Text = $"Usage: {usage}" }];
+    }
+
     private static async Task RefundAsync(IServiceProvider? services, Guid spend)
     {
         if (services?.GetService<OperationPacks>() is { } packs) await packs.RefundAsync(spend);
     }
 
-    /// <summary>A tool error, or a reply whose JSON says "error" (a document the author can't open): not counted.</summary>
+    /// <summary>
+    /// A tool error, or a reply whose JSON says "error" (a document the author can't open), at the top or as an edit
+    /// tool's own result (a block id that isn't in the document): not counted.
+    /// </summary>
     internal static bool Failed(CallToolResult result)
     {
         if (result.IsError == true) return true;
@@ -265,7 +311,10 @@ public sealed class ConnectorAllowance(
         try
         {
             using var json = JsonDocument.Parse(text);
-            return json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("error", out _);
+            if (json.RootElement.ValueKind != JsonValueKind.Object) return false;
+            return json.RootElement.TryGetProperty("error", out _)
+                || json.RootElement.TryGetProperty("result", out var inner) && inner.ValueKind == JsonValueKind.Object
+                   && inner.TryGetProperty("error", out _);
         }
         catch (JsonException) { return false; }
     }

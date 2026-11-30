@@ -87,6 +87,15 @@ public class McpVersionsAndCommentsTests : IntegrationTestBase
         var afterPastes = await BlockCountAsync(doc.Id);
         afterPastes.Should().BeGreaterThan(4);
 
+        // 30 Nov 2026 (launch-bot #302): a LaTeX paste is not sent back as LaTeX; the rest of the reply is as it was.
+        first.GetProperty("summary").GetString().Should().StartWith("Pasted ");
+        first.GetProperty("result").TryGetProperty("latex", out _).Should().BeFalse("the app just sent this text");
+        foreach (var field in new[] { "format", "readAsPlainText", "added", "check" })
+            first.GetProperty("result").TryGetProperty(field, out _).Should().BeTrue($"paste_content's result still has {field}");
+        foreach (var field in new[] { "result", "changedBlocks", "undo", "url" })
+            first.TryGetProperty(field, out _).Should().BeTrue($"paste_content still returns {field}");
+        first.GetProperty("result").GetProperty("added")[0].TryGetProperty("id", out _).Should().BeTrue();
+
         // The second paste's undo removes only the second paste.
         var secondUndo = second.GetProperty("undo").GetProperty("versionId").GetGuid();
         secondUndo.Should().NotBe(first.GetProperty("undo").GetProperty("versionId").GetGuid());
@@ -97,6 +106,7 @@ public class McpVersionsAndCommentsTests : IntegrationTestBase
                 .First(b => b.Content.RootElement.GetProperty("text").GetString()!.Contains("Gamma")).Id;
         var edit = await CallAsync(app, "edit_block", new { documentId = doc.Id.ToString(), blockId = editedId.ToString(), content = """{"text":"Gamma, edited."}""" });
         NoError(edit);
+        edit.GetProperty("summary").GetString().Should().Be("Edited 1 block.");
         var editUndo = edit.GetProperty("undo").GetProperty("versionId").GetGuid();
         editUndo.Should().NotBe(secondUndo, "the edit's undo point is the document as the pastes left it");
 
@@ -119,6 +129,15 @@ public class McpVersionsAndCommentsTests : IntegrationTestBase
         NoError(edit);
         var undo = edit.GetProperty("undo").GetProperty("versionId").GetGuid();
         edit.GetProperty("undo").GetProperty("note").GetString().Should().Contain("restore_version");
+        // 30 Nov 2026 (launch-bot #302): one line on what happened, a short undo note (it was 55 words on every write),
+        // and every field an app could rely on still there.
+        edit.GetProperty("summary").GetString().Should().Be("Added 1 block.");
+        edit.GetProperty("undo").GetProperty("note").GetString()!.Length.Should().BeLessThan(110);
+        foreach (var field in new[] { "result", "changedBlocks", "undo", "url" })
+            edit.TryGetProperty(field, out _).Should().BeTrue($"an edit still returns {field}");
+        edit.GetProperty("result").GetProperty("ok").GetBoolean().Should().BeTrue();
+        edit.GetProperty("result").TryGetProperty("id", out _).Should().BeTrue();
+        edit.GetRawText().Should().NotContain("within 10 minutes");
         (await BlockCountAsync(doc.Id)).Should().Be(2);
 
         var list = await CallAsync(app, "list_versions", new { documentId = doc.Id.ToString() });
@@ -136,6 +155,9 @@ public class McpVersionsAndCommentsTests : IntegrationTestBase
         var undoRestore = restored.GetProperty("undo").GetProperty("versionId").GetGuid();
         undoRestore.Should().NotBe(undo, "restoring the burst's own undo point must leave something to go back to");
         restored.GetProperty("undo").GetProperty("note").GetString().Should().Contain("restore_version");
+        restored.GetProperty("summary").GetString().Should().StartWith("Restored version ");
+        foreach (var field in new[] { "restored", "blockCount", "undo", "url" })
+            restored.TryGetProperty(field, out _).Should().BeTrue($"restore_version still returns {field}");
 
         // The restore itself is undone the same way.
         var again = await CallAsync(app, "restore_version", new { documentId = doc.Id.ToString(), versionId = undoRestore.ToString() });
