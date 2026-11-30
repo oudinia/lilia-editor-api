@@ -263,3 +263,7 @@ button.danger-soft { color: var(--danger); border-color: var(--danger); }
 /* A table whose rows open something (1 Dec 2026: the Compiles page's rows open the person's story). */
 tr.clickable { cursor: pointer; }
 tr.clickable:hover, table.cards tbody tr.clickable:hover { background: var(--surface-2); }
+/* Sortable column headers (1 Dec 2026, Journeys): a header that looks like a header, and says when it sorts. */
+th button.sort { all: unset; cursor: pointer; font: inherit; color: inherit; white-space: nowrap; }
+th button.sort:hover, th button.sort.on { color: var(--accent); }
+th button.sort:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }

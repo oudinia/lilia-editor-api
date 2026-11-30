@@ -23,10 +23,13 @@ public static class Fmt
     public static string DayLong(DateOnly day) => day.ToString("dddd d MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>A span in plain words: <c>45 s</c>, <c>12 min</c>, <c>3 h</c>, <c>4 days</c>.</summary>
+    /// <remarks>1 Dec 2026 (launch-bot #305): under a day, hours and minutes ("4 h 12 min"), so two times hours after
+    /// sign-up keep their order; from a day, whole days.</remarks>
     public static string Span(TimeSpan t) =>
         t.TotalSeconds < 60 ? $"{Math.Max(0, (int)t.TotalSeconds)} s"
         : t.TotalMinutes < 60 ? $"{(int)t.TotalMinutes} min"
-        : t.TotalHours < 48 ? $"{(int)t.TotalHours} h"
+        : t.TotalHours < 24 ? (t.Minutes == 0 ? $"{(int)t.TotalHours} h" : $"{(int)t.TotalHours} h {t.Minutes} min")
+        : Math.Round(t.TotalDays) <= 1 ? "1 day"
         : $"{(int)Math.Round(t.TotalDays)} days";
 
     private static DateTime Paris(DateTime utc) => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), ParisZone);
