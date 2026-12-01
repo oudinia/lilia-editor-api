@@ -60,7 +60,7 @@ public class AdminMobileTests(AdminFixture fx)
         var row = Regex.Match(users, $"<tr[^>]*data-user-id=\"user-live-{tag}\".*?</tr>", RegexOptions.Singleline).Value;
         row.Should().NotBeEmpty();
         Regex.Matches(row, "<td[^>]*data-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value)
-            .Should().Equal("Email", "Name", "Plan", "Documents", "Last active", "Joined (Paris time)");
+            .Should().Equal("Email", "Name", "Plan", "Documents", "Connector today / 30 days", "Last active", "Joined (Paris time)");
         row.Should().MatchRegex("<td[^>]*data-label=\"Email\"[^>]*><a[^>]*data-testid=\"admin-user-open\"", "the card's title is the link to the account");
         row.Should().MatchRegex("<td[^>]*data-label=\"Name\"[^>]*>Mobile Reader</td>");
     }
