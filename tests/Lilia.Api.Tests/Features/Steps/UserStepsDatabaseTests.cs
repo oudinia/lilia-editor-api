@@ -57,6 +57,32 @@ public class UserStepsDatabaseTests : IntegrationTestBase
             || (s.Detail ?? "").Contains("thesis", StringComparison.OrdinalIgnoreCase), "never the title or the query");
     }
 
+    // 2 Dec 2026: the web sends the entry per account now, not once per browser. The server keeps an account's first one
+    // only, whatever server or day the second arrives on, and none for an account older than a day.
+    [Fact]
+    public async Task An_account_keeps_its_first_entry_only_and_an_old_account_gets_none()
+    {
+        var user = NewUser("entry1");
+        await SeedUserAsync(user);
+        await using (var db = CreateDbContext())
+        {
+            // Its first entry, already written (by another server, or before a restart: no memory of it here).
+            db.UserSteps.Add(new UserStep { UserId = user, At = DateTime.UtcNow.AddMinutes(-5), Kind = StepKinds.Entry, Source = "web", Route = "/oauth/authorize" });
+            await db.SaveChangesAsync();
+        }
+        (await CreateClientAs(user).PostAsJsonAsync("/api/me/steps/entry", new { path = "/connect" })).StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        var old = NewUser("entryold");
+        await SeedUserAsync(old);
+        await using (var db = CreateDbContext())
+            await db.Users.Where(u => u.Id == old).ExecuteUpdateAsync(x => x.SetProperty(u => u.CreatedAt, DateTime.UtcNow.AddDays(-3)));
+        (await CreateClientAs(old).PostAsJsonAsync("/api/me/steps/entry", new { path = "/connect" })).StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        await Task.Delay(2500);   // the writer flushes every 2 s: anything recorded is written by now
+        (await StepsOf(user, _ => true)).Where(s => s.Kind == StepKinds.Entry).Should().ContainSingle().Which.Route.Should().Be("/oauth/authorize");
+        (await StepsOf(old, _ => true)).Should().NotContain(s => s.Kind == StepKinds.Entry);
+    }
+
     [Fact]
     public async Task The_entry_point_is_validated_and_recorded_once()
     {

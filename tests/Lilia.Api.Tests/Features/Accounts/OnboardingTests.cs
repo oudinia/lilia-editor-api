@@ -32,15 +32,16 @@ public class OnboardingTests : IntegrationTestBase
     public OnboardingTests(TestDatabaseFixture fixture) : base(fixture)
     {
         _fixture = fixture;
-        _factory = Build(welcomeWaitMs: 0);
+        _factory = Build(welcomeDelaySeconds: 0);
     }
 
     /// <summary>
-    /// The app with the real user service, these fakes, and how long a new confirmed account's welcome waits for its
-    /// entry page (<see cref="WelcomeOnSignUpHandler.WaitSetting"/>; 0 here unless a test is about that wait).
+    /// The app with the real user service, these fakes, and how long after confirmation the welcome waits
+    /// (<see cref="OnboardingService.WelcomeDelaySetting"/>; 0 here, so it goes at confirmation, unless a test is about the wait).
+    /// The sweep's timer is off under tests: the tests run the sweep themselves.
     /// </summary>
-    private WebApplicationFactory<Program> Build(int welcomeWaitMs) =>
-        _fixture.Factory.WithWebHostBuilder(b => b.UseSetting(WelcomeOnSignUpHandler.WaitSetting, welcomeWaitMs.ToString()).ConfigureTestServices(s =>
+    private WebApplicationFactory<Program> Build(int welcomeDelaySeconds) =>
+        _fixture.Factory.WithWebHostBuilder(b => b.UseSetting(OnboardingService.WelcomeDelaySetting, welcomeDelaySeconds.ToString()).ConfigureTestServices(s =>
         {
             s.RemoveAll<IEmailService>();
             s.AddSingleton<IEmailService>(_mail);
@@ -180,61 +181,130 @@ public class OnboardingTests : IntegrationTestBase
     }
 
     // 1 Dec 2026 (the owner): 6 of 8 people who signed up through the connector connected Claude and never asked it
-    // anything. An account that began on the consent page gets a welcome with three requests to try in the app.
-    [Fact]
-    public async Task A_Google_sign_up_from_an_apps_connect_page_gets_the_connector_welcome()
-    {
-        // The account is created by the browser's first signed-in request; the entry page arrives with it and is
-        // written about 2 s later. The welcome waits for it (3 s here, 5 s in production).
-        await using var waiting = Build(welcomeWaitMs: 3000);
-        _stytch.Users["user-test-ines"] = new StytchUserInfo("ines@lilia.test", "Inès Haddad", EmailVerified: true);
+    // anything; their welcome gives three requests to try in the app. 2 Dec: it is decided 90 s after the confirmation,
+    // since an email sign-up through Claude confirmed at 17:16:25, connected at 17:16:50, and got the usual one at 17:16:25.
 
-        await SignUpAsync("user-test-ines", "ines@lilia.test", "Inès Haddad", "en", waiting);
-        (await As("user-test-ines", email: "ines@lilia.test", factory: waiting)
+    [Fact]
+    public async Task An_email_sign_up_that_connects_an_app_25_s_after_confirming_gets_the_connector_welcome()
+    {
+        await using var app = Build(welcomeDelaySeconds: 90);
+        _stytch.Users["user-test-lena"] = new StytchUserInfo("lena@lilia.test", "Lena", EmailVerified: false);
+        await SignUpAsync("user-test-lena", "lena@lilia.test", "Lena", "fr", app);
+        (await MailTo("lena@lilia.test", 1)).Should().ContainSingle(m => m.Kind == "verify");
+        _mail.Clear();
+
+        _stytch.Users["user-test-lena"] = new StytchUserInfo("lena@lilia.test", "Lena", EmailVerified: true);
+        var confirmed = await (await As("user-test-lena", email: "lena@lilia.test", factory: app).PostAsync("/api/me/onboarding/verified", null))
+            .Content.ReadFromJsonAsync<OnboardingDto>();
+        confirmed!.Verified.Should().BeTrue();
+        confirmed.WelcomeSent.Should().BeFalse("the welcome waits 90 s after the confirmation");
+        (await SweepAsync(app)).Should().Be(0, "not due yet");
+
+        // 25 s later, Claude connects (the connector's own step, from the connector).
+        var verifiedAt = (await OnboardingRowAsync("user-test-lena")).VerifiedAt!.Value;
+        await AddStepAsync("user-test-lena", Lilia.Api.Features.Steps.Contracts.StepKinds.ConnectorConnected, detail: "Claude (abc); ref=direct",
+            source: "connector", at: verifiedAt.AddSeconds(25));
+        await ConfirmedAgoAsync("user-test-lena", TimeSpan.FromSeconds(95));
+
+        (await SweepAsync(app)).Should().Be(1);
+        (await MailTo("lena@lilia.test", 1)).Should().ContainSingle(m => m.Kind == "welcome-connector").Which.Detail.Should().Be("fr");
+    }
+
+    [Fact]
+    public async Task A_web_only_sign_up_gets_the_usual_welcome_90_s_after_confirming_and_only_once()
+    {
+        await using var app = Build(welcomeDelaySeconds: 90);
+        _stytch.Users["user-test-yuki"] = new StytchUserInfo("yuki@lilia.test", "Yuki", EmailVerified: false);
+        await SignUpAsync("user-test-yuki", "yuki@lilia.test", "Yuki", "en", app);
+        (await MailTo("yuki@lilia.test", 1)).Should().ContainSingle(m => m.Kind == "verify");
+        _mail.Clear();
+        // Came in through the connect page and the editor: neither is the app's consent page nor a connector step.
+        await AddStepAsync("user-test-yuki", Lilia.Api.Features.Steps.Contracts.StepKinds.Entry, route: "/connect");
+        await AddStepAsync("user-test-yuki", Lilia.Api.Features.Steps.Contracts.StepKinds.DocumentCreate, route: "/api/documents");
+
+        _stytch.Users["user-test-yuki"] = new StytchUserInfo("yuki@lilia.test", "Yuki", EmailVerified: true);
+        await As("user-test-yuki", email: "yuki@lilia.test", factory: app).PostAsync("/api/me/onboarding/verified", null);
+        (await MailTo("yuki@lilia.test", 0)).Should().BeEmpty("nothing at the confirmation");
+        await ConfirmedAgoAsync("user-test-yuki", TimeSpan.FromSeconds(95));
+
+        // The sweep, a second sweep, and the web asking: one welcome.
+        (await SweepAsync(app)).Should().Be(1);
+        (await SweepAsync(app)).Should().Be(0);
+        (await As("user-test-yuki", email: "yuki@lilia.test", factory: app).GetFromJsonAsync<OnboardingDto>("/api/me/onboarding"))!.WelcomeSent.Should().BeTrue();
+        var mail = await MailTo("yuki@lilia.test", 1);
+        mail.Should().ContainSingle(m => m.Kind == "welcome").Which.Detail.Should().Be("en");
+        mail.Should().NotContain(m => m.Kind == "welcome-connector");
+    }
+
+    [Fact]
+    public async Task A_Google_sign_up_from_an_apps_consent_page_is_confirmed_at_once_and_gets_the_connector_welcome_later()
+    {
+        await using var app = Build(welcomeDelaySeconds: 90);
+        _stytch.Users["user-test-ines"] = new StytchUserInfo("ines@lilia.test", "Inès Haddad", EmailVerified: true);
+        await SignUpAsync("user-test-ines", "ines@lilia.test", "Inès Haddad", "en", app);
+        (await As("user-test-ines", email: "ines@lilia.test", factory: app)
                 .PostAsJsonAsync("/api/me/steps/entry", new { path = "/oauth/authorize?client_id=https%3A%2F%2Fclaude.ai%2Foauth&state=x" }))
             .StatusCode.Should().Be(HttpStatusCode.NoContent);
 
+        // The handler marks the address confirmed (Stytch says so) and sends nothing yet.
+        for (var i = 0; i < 50 && (await OnboardingRowAsync("user-test-ines")).VerifiedAt is null; i++) await Task.Delay(100);
+        (await OnboardingRowAsync("user-test-ines")).VerifiedAt.Should().NotBeNull();
+        (await MailTo("ines@lilia.test", 0)).Should().BeEmpty();
+
+        await ConfirmedAgoAsync("user-test-ines", TimeSpan.FromSeconds(95));
+        // The entry step reaches the database within the writer's 2 s.
+        for (var i = 0; i < 40 && !await HasStepAsync("user-test-ines", Lilia.Api.Features.Steps.Contracts.StepKinds.Entry); i++) await Task.Delay(100);
+        (await SweepAsync(app)).Should().Be(1);
         var mail = await MailTo("ines@lilia.test", 1);
         mail.Should().ContainSingle(m => m.Kind == "welcome-connector").Which.Detail.Should().Be("en");
         mail.Should().NotContain(m => m.Kind == "welcome");
     }
 
     [Fact]
-    public async Task An_email_sign_up_whose_app_connected_before_confirming_gets_the_connector_welcome()
+    public async Task The_sweep_leaves_alone_old_confirmations_and_accounts_already_welcomed()
     {
-        _stytch.Users["user-test-lena"] = new StytchUserInfo("lena@lilia.test", "Lena", EmailVerified: false);
-        await SignUpAsync("user-test-lena", "lena@lilia.test", "Lena", "fr");
-        (await MailTo("lena@lilia.test", 1)).Should().ContainSingle(m => m.Kind == "verify");
+        await using var app = Build(welcomeDelaySeconds: 90);
+        _stytch.Users["user-test-olga"] = new StytchUserInfo("olga@lilia.test", "Olga", EmailVerified: false);
+        await SignUpAsync("user-test-olga", "olga@lilia.test", "Olga", "en", app);
+        _stytch.Users["user-test-olga"] = new StytchUserInfo("olga@lilia.test", "Olga", EmailVerified: true);
+        await As("user-test-olga", email: "olga@lilia.test", factory: app).PostAsync("/api/me/onboarding/verified", null);
         _mail.Clear();
-        await AddStepAsync("user-test-lena", Lilia.Api.Features.Steps.Contracts.StepKinds.ConnectorConnected, detail: "Claude (abc)");
-
-        _stytch.Users["user-test-lena"] = new StytchUserInfo("lena@lilia.test", "Lena", EmailVerified: true);
-        (await As("user-test-lena", email: "lena@lilia.test").PostAsync("/api/me/onboarding/verified", null)).StatusCode.Should().Be(HttpStatusCode.OK);
-        (await MailTo("lena@lilia.test", 1)).Should().ContainSingle(m => m.Kind == "welcome-connector").Which.Detail.Should().Be("fr");
+        // Confirmed three days ago and never welcomed (a send that failed then): past the sweep's window.
+        await ConfirmedAgoAsync("user-test-olga", TimeSpan.FromDays(3));
+        await SweepAsync(app);
+        _mail.To("olga@lilia.test").Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task An_account_that_came_in_another_way_gets_the_usual_welcome()
+    private async Task<int> SweepAsync(WebApplicationFactory<Program> app)
     {
-        _stytch.Users["user-test-yuki"] = new StytchUserInfo("yuki@lilia.test", "Yuki", EmailVerified: false);
-        await SignUpAsync("user-test-yuki", "yuki@lilia.test", "Yuki", "en");
-        (await MailTo("yuki@lilia.test", 1)).Should().ContainSingle(m => m.Kind == "verify");
-        _mail.Clear();
-        // The connect page itself is not the app's consent page, and a tool call is not a connection step.
-        await AddStepAsync("user-test-yuki", Lilia.Api.Features.Steps.Contracts.StepKinds.Entry, route: "/connect");
-        await AddStepAsync("user-test-yuki", Lilia.Api.Features.Steps.Contracts.StepKinds.ConnectorCall, route: "/api/mcp", detail: "whoami: ok");
-
-        _stytch.Users["user-test-yuki"] = new StytchUserInfo("yuki@lilia.test", "Yuki", EmailVerified: true);
-        await As("user-test-yuki", email: "yuki@lilia.test").PostAsync("/api/me/onboarding/verified", null);
-        var mail = await MailTo("yuki@lilia.test", 1);
-        mail.Should().ContainSingle(m => m.Kind == "welcome");
-        mail.Should().NotContain(m => m.Kind == "welcome-connector");
+        using var scope = app.Services.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<IOnboardingService>().SendDueWelcomesAsync();
     }
 
-    private async Task AddStepAsync(string userId, string kind, string? route = null, string? detail = null)
+    private async Task<Lilia.Core.Entities.UserOnboarding> OnboardingRowAsync(string userId)
     {
         await using var db = CreateDbContext();
-        db.UserSteps.Add(new Lilia.Core.Entities.UserStep { UserId = userId, At = DateTime.UtcNow, Kind = kind, Source = "web", Route = route, Detail = detail });
+        return await db.UserOnboarding.AsNoTracking().FirstAsync(o => o.UserId == userId);
+    }
+
+    /// <summary>Moves the confirmation back in time, as if the person had confirmed <paramref name="ago"/> ago.</summary>
+    private async Task ConfirmedAgoAsync(string userId, TimeSpan ago)
+    {
+        await using var db = CreateDbContext();
+        var at = DateTime.UtcNow - ago;
+        await db.UserOnboarding.Where(o => o.UserId == userId).ExecuteUpdateAsync(s => s.SetProperty(o => o.VerifiedAt, at));
+    }
+
+    private async Task<bool> HasStepAsync(string userId, string kind)
+    {
+        await using var db = CreateDbContext();
+        return await db.UserSteps.AnyAsync(s => s.UserId == userId && s.Kind == kind);
+    }
+
+    private async Task AddStepAsync(string userId, string kind, string? route = null, string? detail = null, string source = "web", DateTime? at = null)
+    {
+        await using var db = CreateDbContext();
+        db.UserSteps.Add(new Lilia.Core.Entities.UserStep { UserId = userId, At = at ?? DateTime.UtcNow, Kind = kind, Source = source, Route = route, Detail = detail });
         await db.SaveChangesAsync();
     }
 

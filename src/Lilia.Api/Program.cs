@@ -510,6 +510,9 @@ Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorE
 builder.Services.AddScoped<Lilia.Api.Features.Onboarding.OnboardingFollowUp>();
 if (builder.Configuration.GetValue("Onboarding:FollowUp:Enabled", true))
     builder.Services.AddHostedService<Lilia.Api.Features.Onboarding.OnboardingFollowUpBackgroundService>();
+// The welcome, 90 s after the address is confirmed (2 Dec 2026): a sweep over the database, so a restart loses none.
+if (builder.Configuration.GetValue("Onboarding:WelcomeSweep:Enabled", !builder.Environment.IsEnvironment("Testing")))
+    builder.Services.AddHostedService<Lilia.Api.Features.Onboarding.WelcomeBackgroundService>();
 builder.Services.AddScoped<IE2EService, E2EService>();
 builder.Services.AddScoped<IDocumentService, DocumentService>();
 builder.Services.AddSingleton<IBlockTypeService, BlockTypeService>();

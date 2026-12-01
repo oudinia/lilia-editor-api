@@ -35,8 +35,13 @@ public interface IOnboardingService
     Task<OnboardingDto?> GetAsync(string userId, CancellationToken ct = default);
     /// <summary>Records one of <see cref="OnboardingSteps.All"/>; null when the step or the user is unknown.</summary>
     Task<OnboardingDto?> RecordAsync(string userId, string step, OnboardingStepRequest? request, CancellationToken ct = default);
-    /// <summary>Sends the welcome email once the address is known to be real; at most once per account.</summary>
+    /// <summary>
+    /// Marks the address confirmed when it is known to be real, and sends the welcome email once it has been confirmed
+    /// for <see cref="OnboardingService.WelcomeDelaySetting"/> (90 s); at most once per account. False when not sent (yet).
+    /// </summary>
     Task<bool> TrySendWelcomeAsync(string userId, CancellationToken ct = default);
+    /// <summary>Sends every welcome now due (confirmed long enough ago, never sent); returns how many went out.</summary>
+    Task<int> SendDueWelcomesAsync(CancellationToken ct = default);
     /// <summary>
     /// For a new account whose address Stytch hasn't confirmed: Lilia's "Confirm your email", in the
     /// account's language, under the per-address limit (so a sign-up page that also asks sends one).
@@ -81,8 +86,23 @@ public sealed class OnboardingService(
     IStytchUserLookup? stytch = null,
     Microsoft.Extensions.Caching.Distributed.IDistributedCache? cache = null,
     EmailSettings? emailSettings = null,
-    Lilia.Api.Features.Steps.Contracts.IUserSteps? steps = null) : IOnboardingService
+    Lilia.Api.Features.Steps.Contracts.IUserSteps? steps = null,
+    IConfiguration? config = null) : IOnboardingService
 {
+    /// <summary>
+    /// How long after the address is confirmed the welcome waits, in seconds (2 Dec 2026). The welcome chooses its
+    /// variant from what the person did by then: an email sign-up through Claude confirmed at 17:16:25 and connected at
+    /// 17:16:50, but got the usual welcome at 17:16:25 (launch check of API #730). 0 sends at confirmation.
+    /// </summary>
+    public const string WelcomeDelaySetting = "Onboarding:WelcomeDelaySeconds";
+    public const int DefaultWelcomeDelaySeconds = 90;
+    /// <summary>The sweep never reaches past this: an old account whose welcome failed long ago gets none now.</summary>
+    public static readonly TimeSpan WelcomeSweepWindow = TimeSpan.FromDays(2);
+    public const int MaxWelcomesPerSweep = 100;
+
+    private TimeSpan WelcomeDelay =>
+        TimeSpan.FromSeconds(Math.Max(0, config?.GetValue(WelcomeDelaySetting, DefaultWelcomeDelaySeconds) ?? DefaultWelcomeDelaySeconds));
+
     /// <summary>
     /// The browser can't be relied on to ask for it: a returning browser runs its cached copy of the
     /// app for a few seconds after a deploy (21 Oct, the owner's own sign-up). So the server does.
@@ -261,6 +281,13 @@ public sealed class OnboardingService(
                     Detail: stytch is { CanAsk: true } ? "sign-in provider" : "no check"));
         }
 
+        // Decided later (2 Dec 2026): the welcome goes WelcomeDelay after the confirmation, from the sweep
+        // (WelcomeBackgroundService) or from whichever call comes after that, so it can see an app connecting meanwhile.
+        var dueBy = DateTime.UtcNow - WelcomeDelay;
+        var due = await db.UserOnboarding.AsNoTracking()
+            .AnyAsync(o => o.UserId == userId && o.VerifiedAt != null && o.VerifiedAt <= dueBy, ct);
+        if (!due) return false;
+
         // Claim the send first, so two requests at once can't both send it.
         var claimed = await db.UserOnboarding.Where(o => o.UserId == userId && o.WelcomeSentAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(o => o.WelcomeSentAt, DateTime.UtcNow), ct);
@@ -282,10 +309,28 @@ public sealed class OnboardingService(
         }
     }
 
+    public async Task<int> SendDueWelcomesAsync(CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var dueBy = now - WelcomeDelay;
+        var oldest = now - WelcomeSweepWindow;
+        var due = await db.UserOnboarding.AsNoTracking()
+            .Where(o => o.WelcomeSentAt == null && o.VerifiedAt != null && o.VerifiedAt <= dueBy && o.VerifiedAt >= oldest
+                && o.CreatedAt >= OnboardingSteps.LaunchedAt)
+            .OrderBy(o => o.VerifiedAt).Select(o => o.UserId).Take(MaxWelcomesPerSweep).ToListAsync(ct);
+        var sent = 0;
+        foreach (var id in due)
+        {
+            if (await TrySendWelcomeAsync(id, ct)) sent++;
+        }
+        return sent;
+    }
+
     /// <summary>
-    /// The account began in an AI app's connect flow (1 Dec 2026, the owner: people who signed up through the connector
-    /// connected Claude and never asked it anything): its entry page was <c>/oauth/authorize</c>, or an app has connected.
-    /// Their welcome gives three requests to try in that app instead of "Open Lilia".
+    /// The account began in, or went on to, an AI app's connector (1 Dec 2026, the owner: people who signed up through the
+    /// connector connected Claude and never asked it anything): its entry page was <c>/oauth/authorize</c>, or it has a
+    /// connector step (connected, tools listed, a call) or any step from the connector. Their welcome gives three requests
+    /// to try in that app instead of "Open Lilia".
     /// </summary>
     private async Task<bool> CameThroughConnectorAsync(string userId, CancellationToken ct)
     {
@@ -293,7 +338,8 @@ public sealed class OnboardingService(
         {
             return await db.UserSteps.AsNoTracking().AnyAsync(s => s.UserId == userId
                 && ((s.Kind == Lilia.Api.Features.Steps.Contracts.StepKinds.Entry && s.Route != null && s.Route.StartsWith(ConnectorEntryRoute))
-                    || s.Kind == Lilia.Api.Features.Steps.Contracts.StepKinds.ConnectorConnected), ct);
+                    || s.Kind.StartsWith(ConnectorKindPrefix)
+                    || s.Source == Lilia.Api.Features.Steps.Contracts.StepSources.Connector), ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -305,6 +351,8 @@ public sealed class OnboardingService(
 
     /// <summary>The consent page an AI app sends a person to (the entry path is kept without its query).</summary>
     internal const string ConnectorEntryRoute = "/oauth/authorize";
+    /// <summary>connector.connected, connector.call, connector.tools_listed, connector.prompts_listed…</summary>
+    internal const string ConnectorKindPrefix = "connector.";
 
     public async Task SetLocaleAsync(string userId, string? locale, CancellationToken ct = default)
     {
@@ -320,4 +368,33 @@ public sealed class OnboardingService(
         o.CreatedAt, o.VerifiedAt is not null, o.WelcomeSentAt is not null, o.FirstDocumentAt, o.FirstDocumentRoute,
         o.TourStepReached, o.TourSeenAt is not null, o.FirstValidatePassAt, o.FirstExportAt, o.TipsOptOut,
         Legacy: o.CreatedAt < OnboardingSteps.LaunchedAt);
+}
+
+/// <summary>
+/// Sends the welcomes that are due (2 Dec 2026): every 30 seconds, each account confirmed more than
+/// <see cref="OnboardingService.WelcomeDelaySetting"/> ago whose welcome hasn't gone. It reads the database, so a restart
+/// loses no pending welcome. Off under tests unless <c>Onboarding:WelcomeSweep:Enabled</c> says so.
+/// </summary>
+public sealed class WelcomeBackgroundService(IServiceScopeFactory scopes, ILogger<WelcomeBackgroundService> logger) : BackgroundService
+{
+    public static readonly TimeSpan Every = TimeSpan.FromSeconds(30);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(20), stoppingToken);
+        using var timer = new PeriodicTimer(Every);
+        do
+        {
+            try
+            {
+                using var scope = scopes.CreateScope();
+                var sent = await scope.ServiceProvider.GetRequiredService<IOnboardingService>().SendDueWelcomesAsync(stoppingToken);
+                if (sent > 0) logger.LogInformation("[Onboarding] {Count} welcome email(s) sent by the sweep", sent);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "[Onboarding] welcome sweep failed");
+            }
+        } while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
 }
