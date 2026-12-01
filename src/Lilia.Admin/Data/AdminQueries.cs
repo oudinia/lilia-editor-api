@@ -247,6 +247,10 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
         return true;
     }
 
+    /// <summary>The Users list's rows for these accounts (the watchlist's documents and last activity, 1 Dec 2026).</summary>
+    internal Task<IReadOnlyList<UserRow>> RowsForAsync(LiliaDbContext db, string[] ids, CancellationToken ct = default) =>
+        Rows(db, db.Users.AsNoTracking().Where(u => ids.Contains(u.Id)), ct);
+
     private async Task<IReadOnlyList<UserRow>> Rows(LiliaDbContext db, IQueryable<Lilia.Core.Entities.User> users, CancellationToken ct)
     {
         // Connector actions (1 Dec 2026): today since midnight UTC, when the allowance renews, and the last 30 days; help

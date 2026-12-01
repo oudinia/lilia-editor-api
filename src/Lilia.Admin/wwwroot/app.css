@@ -269,3 +269,11 @@ th button.sort:hover, th button.sort.on { color: var(--accent); }
 th button.sort:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
 /* The app path in one line, under a story's cards (1 Dec 2026). */
 .story-path { margin: 10px 0 0; padding: 10px 14px; background: var(--accent-soft); border-radius: 8px; overflow-wrap: anywhere; }
+/* The watchlist (1 Dec 2026): reasons as chips that wrap, the test-accounts switch, the account page's card. */
+.chip.reason { white-space: normal; margin: 0 4px 4px 0; }
+label.check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.ok { color: var(--ok); }
+.problem { color: var(--danger); }
+.watch-card { margin: 0 0 16px; padding: 12px 14px; border: 1px solid var(--warn); background: var(--warn-soft); border-radius: 8px; }
+.watch-card h2 { margin: 0 0 6px; font-size: 15px; }
+.watch-card p { margin: 6px 0 0; }

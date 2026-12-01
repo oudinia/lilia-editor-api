@@ -1,0 +1,122 @@
+@page "/watchlist"
+@inject AdminWatchlist Watchlist
+@inject AuthenticationStateProvider Auth
+
+@* 1 Dec 2026 (the owner: "a separate tab for hacking email and similar weird offensive naming"): accounts whose address,
+   name or behaviour looks odd, each with its reasons (Data/AdminWatchlist, Data/WatchlistRules). A review queue: "Looks
+   fine" hides an account until its score goes up; suspending stays on the account page. Real accounts by default. *@
+<PageTitle>Watchlist · Lilia admin</PageTitle>
+<h1>Watchlist</h1>
+<p class="lede">Accounts whose address, name or behaviour looks odd: hacking or offensive words, posing as Lilia or support, throwaway email
+    providers, bursts of errors, compiles asking for the server's files. Nothing happens to them automatically: read the reasons, open
+    the account, and mark it as looking fine or act from its page. <strong>Times are Paris time.</strong></p>
+
+<div class="filters" data-testid="admin-watchlist-view">
+    @foreach (var v in new[] { WatchView.ToReview, WatchView.Reviewed, WatchView.All })
+    {
+        <button class="@(v == view ? "on" : "")" @onclick="() => Show(v)" data-testid="admin-watchlist-view-option" data-view="@ViewKey(v)">@ViewName(v)</button>
+    }
+</div>
+<div class="filters">
+    <label class="check" data-testid="admin-watchlist-test-toggle">
+        <input type="checkbox" checked="@includeTest" @onchange="ToggleTest" data-testid="admin-watchlist-include-test" />
+        Include test accounts
+    </label>
+</div>
+
+@if (result is not null) { <p class="@(result.Ok ? "ok" : "problem")" data-testid="admin-watchlist-result">@result.Message</p> }
+
+@if (rows is null)
+{
+    <p class="muted">Loading…</p>
+}
+else if (rows.Count == 0)
+{
+    <p class="muted" data-testid="admin-watchlist-empty">@(view == WatchView.Reviewed ? "No account has been reviewed yet." : "Nothing to review: no account is flagged.")</p>
+}
+else
+{
+    <table class="cards" data-testid="admin-watchlist">
+        <thead><tr>
+            <th>Email</th>
+            <th><button type="button" class="sort @(sort == "joined" ? "on" : "")" @onclick='() => Sort("joined")' data-testid="admin-watchlist-sort" data-sort="joined">Joined@(Arrow("joined"))</button></th>
+            <th>Reasons</th>
+            <th class="num"><button type="button" class="sort @(sort == "score" ? "on" : "")" @onclick='() => Sort("score")' data-testid="admin-watchlist-sort" data-sort="score">Score@(Arrow("score"))</button></th>
+            <th class="num">Documents</th>
+            <th>Last active</th>
+            <th>Review</th>
+        </tr></thead>
+        <tbody>
+            @foreach (var r in Sorted)
+            {
+                <tr data-testid="admin-watchlist-row" data-user-id="@r.UserId">
+                    <td data-label="Email"><a href="users/@Uri.EscapeDataString(r.UserId)" data-testid="admin-watchlist-open">@r.Email</a>@if (r.Test) { <span class="chip test">Test</span> }@if (r.Name is { Length: > 0 } n) { <div class="muted">@n</div> }</td>
+                    <td data-label="Joined">@Fmt.When(r.CreatedAt)</td>
+                    <td data-label="Reasons" data-testid="admin-watchlist-reasons">@foreach (var why in r.Reasons) { <span class="chip warn reason" title="@why.Title" data-testid="admin-watchlist-reason" data-code="@why.Code">@why.Text</span> }</td>
+                    <td data-label="Score" class="num" data-testid="admin-watchlist-score">@r.Score</td>
+                    <td data-label="Documents" class="num">@r.Documents</td>
+                    <td data-label="Last active">@Fmt.When(r.LastActive)</td>
+                    <td data-label="Review">
+                        @if (r.Reviewed)
+                        {
+                            <span class="muted" data-testid="admin-watchlist-reviewed">Looks fine: @r.Review!.AdminEmail, @Fmt.When(r.Review.At)</span>
+                        }
+                        else
+                        {
+                            @if (r.NewSinceReview) { <span class="chip" data-testid="admin-watchlist-new-since">score up since review</span> }
+                            <ActionButton Key="@($"ok:{r.UserId}")" Label="Looks fine" Confirm="Hide it until its score goes up?" Pending="@pending" OnArm="Arm" OnRun="() => LooksFine(r.UserId)" />
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private WatchView view = WatchView.ToReview;
+    private bool includeTest;
+    private IReadOnlyList<WatchRow>? rows;
+    private string? pending;
+    private ActionResult? result;
+    // Newest first by default; a header click sorts by it, a second click turns the order round.
+    private string sort = "joined";
+    private bool descending = true;
+
+    protected override async Task OnInitializedAsync() => await Load();
+
+    private async Task Load() => rows = await Watchlist.ListAsync(view, includeTest);
+
+    private async Task Show(WatchView v) { view = v; result = null; await Load(); }
+
+    private async Task ToggleTest(ChangeEventArgs e) { includeTest = e.Value is true; await Load(); }
+
+    private IEnumerable<WatchRow> Sorted => (sort, descending) switch
+    {
+        ("score", true) => rows!.OrderByDescending(r => r.Score).ThenByDescending(r => r.CreatedAt),
+        ("score", false) => rows!.OrderBy(r => r.Score).ThenByDescending(r => r.CreatedAt),
+        (_, false) => rows!.OrderBy(r => r.CreatedAt),
+        _ => rows!.OrderByDescending(r => r.CreatedAt),
+    };
+
+    private void Sort(string by)
+    {
+        if (sort == by) descending = !descending;
+        else { sort = by; descending = true; }
+    }
+
+    private string Arrow(string by) => sort == by ? (descending ? " ↓" : " ↑") : "";
+
+    private static string ViewKey(WatchView v) => v switch { WatchView.ToReview => "to-review", WatchView.Reviewed => "reviewed", _ => "all" };
+    private static string ViewName(WatchView v) => v switch { WatchView.ToReview => "To review", WatchView.Reviewed => "Reviewed", _ => "All flagged" };
+
+    private void Arm(string key) { pending = key; result = null; }
+
+    private async Task LooksFine(string userId)
+    {
+        var admin = (await Auth.GetAuthenticationStateAsync()).User.FindFirst("email")?.Value ?? "unknown";
+        result = await Watchlist.LooksFineAsync(admin, userId);
+        pending = null;
+        await Load();
+    }
+}
