@@ -77,7 +77,13 @@ public class DevelopmentAuthMiddleware
             _logger.LogDebug("Using development auth for request {Path}", context.Request.Path);
 
             // Allow callers to override the dev user via header (useful for test tools)
+            // On /hubs also from the query (1 Dec 2026): a SignalR event stream can't send headers, so the hub
+            // connected as the default user and refused a test person's documents (useLiveDocumentChanges).
+            var hubs = context.Request.Path.StartsWithSegments("/hubs");
+            var queryUser = hubs ? context.Request.Query["dev_user"].FirstOrDefault() : null;
+            if (queryUser is not null && !System.Text.RegularExpressions.Regex.IsMatch(queryUser, "^[a-z0-9-]{1,40}$")) queryUser = null;
             var userId = context.Request.Headers["X-Development-User-Id"].FirstOrDefault()
+                      ?? queryUser
                       ?? DevUserId;
             // Any address for a test person (the test copy's "Sign in as… Other", 11 Oct), so an
             // invitation sent to friend@gmail.com matches the person signing in as it.
@@ -86,7 +92,8 @@ public class DevelopmentAuthMiddleware
                           : IsPlainEmail(emailHeader) ? emailHeader!
                           : $"{userId}@dev.liliaeditor.com";
             // A display name for test people (the test copy's "Sign in as…", 11 Oct).
-            var nameHeader = context.Request.Headers["X-Development-User-Name"].FirstOrDefault()?.Trim();
+            var nameHeader = (context.Request.Headers["X-Development-User-Name"].FirstOrDefault()
+                              ?? (queryUser is not null ? context.Request.Query["dev_name"].FirstOrDefault() : null))?.Trim();
             var userName  = userId == DevUserId ? DevUserName
                           : !string.IsNullOrEmpty(nameHeader) && nameHeader.Length <= 80 ? nameHeader
                           : $"Dev User ({userId})";
