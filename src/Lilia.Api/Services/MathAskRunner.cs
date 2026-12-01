@@ -30,13 +30,15 @@ public sealed class MathAskRunner
     }
 
     /// <param name="messages">System prompt and the author's message (with the image), in order. The retry is appended to it.</param>
-    public async Task<MathAskRun> RunAsync(List<ChatMessage> messages, ChatOptions options, CancellationToken ct)
+    /// <param name="tally">Gets each call's usage as it comes back, so a failed turn still records what was billed (1 Dec 2026).</param>
+    public async Task<MathAskRun> RunAsync(List<ChatMessage> messages, ChatOptions options, CancellationToken ct, AiCallTally? tally = null)
     {
         int input = 0, output = 0, calls = 0;
 
         async Task<MathAskReply> AskModelAsync()
         {
             var response = await _chat.GetResponseAsync(messages, options, ct);
+            tally?.Add(response.Usage);
             calls++;
             input += (int?)response.Usage?.InputTokenCount ?? 0;
             output += (int?)response.Usage?.OutputTokenCount ?? 0;

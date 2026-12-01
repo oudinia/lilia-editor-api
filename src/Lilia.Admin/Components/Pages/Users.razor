@@ -27,7 +27,7 @@ else if (rows.Count == 0)
 else
 {
     <table class="cards" data-testid="admin-users">
-        <thead><tr><th>Email</th><th>Name</th><th>Plan</th><th>Documents</th><th>Last active (Paris time)</th><th>Joined (Paris time)</th></tr></thead>
+        <thead><tr><th>Email</th><th>Name</th><th>Plan</th><th>Documents</th><th title="Connector actions today (UTC day) and in the last 30 days">Connector today / 30 days</th><th>Last active (Paris time)</th><th>Joined (Paris time)</th></tr></thead>
         <tbody>
             @foreach (var u in rows)
             {
@@ -36,6 +36,7 @@ else
                     <td data-label="Name">@u.Name</td>
                     <td data-label="Plan">@(u.Plan ?? "free")</td>
                     <td data-label="Documents" class="num">@u.Documents</td>
+                    <td data-label="Connector today / 30 days" class="num" data-testid="admin-user-connector">@u.ConnectorToday / @u.Connector30d</td>
                     <td data-label="Last active">@Fmt.When(u.LastActive)</td>
                     <td data-label="Joined (Paris time)">@Fmt.Day(u.CreatedAt)</td>
                 </tr>

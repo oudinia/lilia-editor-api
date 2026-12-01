@@ -51,7 +51,11 @@ public class AiRequest
     // What an Ask Lilia turn cost, to measure it (4 Nov 2026): before, only the credits per message were kept,
     // so prompt size and the cache's effect could not be seen. PromptTokens counts every input token, cached or not.
 
-    /// <summary>The Ask Lilia skill that answered (e.g. lilia-polish); null for other AI calls.</summary>
+    /// <summary>
+    /// The Ask Lilia skill that answered (e.g. lilia-polish), or since 1 Dec 2026 the editor's quick action
+    /// (<c>editor:improve-text</c>, <c>editor:document-summary</c>); null for the AI Architect and the structure hints.
+    /// The admin's "Anthropic spend" tile sorts rows into paths by it.
+    /// </summary>
     public string? Skill { get; set; }
 
     /// <summary>Input tokens read from the prompt cache (billed at a tenth).</summary>
@@ -60,7 +64,7 @@ public class AiRequest
     /// <summary>Input tokens written to the prompt cache (billed at 1.25×).</summary>
     public int CacheWriteTokens { get; set; }
 
-    /// <summary>Model calls in the turn: one, plus one per round of tool use. 0 where not counted (maths, figures).</summary>
+    /// <summary>Model calls in the turn: one, plus one per round of tool use (maths and figures since 1 Dec 2026). 0 where not counted (editor quick actions).</summary>
     public int Rounds { get; set; }
 
     /// <summary>The largest single call's input: above 100,000 tokens Haiku 5.5 bills five times its base rate. 0 where not counted.</summary>

@@ -2,6 +2,8 @@
 @using Lilia.Core.Entities
 @inject AdminQueries Queries
 @inject AdminActions Actions
+@inject AdminSpend Spend
+@inject AdminConnector Connector
 @inject AuthenticationStateProvider Auth
 
 <PageTitle>@(u?.User.Email ?? "Account") · Lilia admin</PageTitle>
@@ -25,7 +27,37 @@ else if (u is not null)
         <Tile Label="Documents" Value="@u.User.Documents" Id="user-documents" />
         <Tile Label="Ask Lilia, 30 days" Value="@u.AskRequests30d" Note="@($"{Fmt.Number(u.AskTokens30d)} tokens")" Id="user-ask" />
         <Tile Label="Recent compile failures" Value="@u.RecentCompileFailures.Count" Id="user-compiles" Warn="@(u.RecentCompileFailures.Count > 0)" />
+        @if (keySpend is not null)
+        {
+            <Tile Label="Anthropic spend, 30 days (our key)" Text="@AdminSpend.Usd(keySpend.TotalUsd)" Id="user-key-spend"
+                  Note="@(keySpend.ByPath.Count == 0 ? "no model calls" : string.Join(" · ", keySpend.ByPath.Select(p => $"{p.Path} {AdminSpend.Usd(p.Usd)}")))" />
+        }
     </section>
+
+    @* 1 Dec 2026 (the owner): the connector's own allowance, apart from Ask Lilia's credits (Data/AdminConnector). *@
+    @if (connector is { } cu)
+    {
+        <h2>Connector use</h2>
+        <p class="muted" data-testid="admin-connector-note">Actions through the Lilia connector (Claude, ChatGPT). They are Lilia's own daily allowance and don't use Ask Lilia credits: the AI runs in the person's assistant, not on our key. Counted from the operations log; help calls are free and not counted.</p>
+        <section class="tiles" data-testid="admin-connector">
+            <Tile Label="Connector actions today" Value="@cu.Today" Id="user-connector-today" Warn="@(cu.DailyCap is { } cap && cu.Today >= cap)"
+                  Note="@(cu.DailyCap is { } d ? $"of {d} a day on {cu.Plan} · renews at midnight UTC ({Fmt.Time(DateTime.UtcNow.Date.AddDays(1))} Paris time)" : cu.Staff ? "unlimited (staff)" : $"unlimited on {cu.Plan}")" />
+            <Tile Label="Connector actions, 30 days" Value="@cu.Actions30d" Note="@($"{Fmt.Number(cu.Points30d)} operation points")" Id="user-connector-30d" />
+            <Tile Label="First and last use" Text="@(cu.Last is { } last ? Fmt.When(last) : "never")" Note="@(cu.First is { } first ? $"first {Fmt.When(first)} (Paris time)" : "no connector action yet")" Id="user-connector-dates" />
+            <Tile Label="Operation packs left" Value="@cu.PackBalance" Note="@(cu.Packs.Count == 0 ? "none bought" : $"{cu.Packs.Count(p => p.Reason == "purchase")} bought")" Id="user-connector-packs" />
+        </section>
+        <table class="cards" data-testid="admin-connector-kinds">
+            <thead><tr><th>Kind, last 30 days</th><th class="num">Actions</th><th class="num">Points</th></tr></thead>
+            <tbody>@foreach (var k in cu.ByKind) { <tr class="@(k.Actions == 0 ? "dim" : "")"><td data-label="Kind">@k.Kind</td><td data-label="Actions" class="num">@k.Actions</td><td data-label="Points" class="num">@k.Points</td></tr> }</tbody>
+        </table>
+        @if (cu.Packs.Count > 0)
+        {
+            <table class="cards" data-testid="admin-connector-pack-rows">
+                <thead><tr><th>When</th><th>What</th><th class="num">Operations</th><th>Note</th></tr></thead>
+                <tbody>@foreach (var p in cu.Packs) { <tr><td data-label="When">@Fmt.When(p.At)</td><td data-label="What">@p.Reason</td><td data-label="Operations" class="num">@p.Operations</td><td data-label="Note">@p.Note</td></tr> }</tbody>
+            </table>
+        }
+    }
 
     <h2>Support actions</h2>
     <section class="actions" data-testid="admin-support-actions">
@@ -150,12 +182,19 @@ else if (u is not null)
     private ActionResult? result;
     private IReadOnlyList<PlanOption> plans = [];
     private IReadOnlyList<ActionRow> history = [];
+    private KeySpend? keySpend;
+    private ConnectorUse? connector;
 
     protected override async Task OnParametersSetAsync()
     {
         u = await Queries.UserAsync(Id);
         plans = await Actions.PlansAsync();
         history = await Actions.HistoryAsync(Id);
+        if (u is not null)
+        {
+            keySpend = await Spend.LastDaysAsync(30, Id);
+            connector = await Connector.UseAsync(Id);
+        }
         loaded = true;
     }
 

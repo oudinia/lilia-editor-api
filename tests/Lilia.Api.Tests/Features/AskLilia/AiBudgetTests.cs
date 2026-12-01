@@ -192,7 +192,8 @@ public class AiBudgetTests : IntegrationTestBase, IDisposable
         await using var db = CreateDbContext();
         var row = await db.AiCreditLedger.AsNoTracking().SingleAsync(l => l.UserId == author);
         row.Delta.Should().BeNegative();
-        row.AiRequestId.Should().BeNull();
+        // Since 1 Dec 2026 the action writes its ai_requests row and the debit points to it (AnthropicKeySpendTests).
+        row.AiRequestId.Should().NotBeNull();
         row.Note.Should().Contain("2000+500");
     }
 
