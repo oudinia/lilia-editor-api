@@ -458,10 +458,13 @@ connectionString = Lilia.Api.Services.DatabasePool.Tune(connectionString, Lilia.
 // Every query's time goes to its request's timing line; slow ones are logged (18 Oct).
 builder.Services.AddSingleton<Lilia.Api.Services.QueryTimingInterceptor>();
 builder.Services.AddSingleton<Lilia.Api.Services.ConnectionTimingInterceptor>();
+// A save that changes a document tells the editors that have it open (1 Dec 2026; DocumentChangeNotifier).
+builder.Services.AddSingleton<Lilia.Api.Services.DocumentChangeNotifier>();
 builder.Services.AddDbContext<LiliaDbContext>((sp, options) =>
     options
         .UseNpgsql(connectionString)
-        .AddInterceptors(sp.GetRequiredService<Lilia.Api.Services.QueryTimingInterceptor>(), sp.GetRequiredService<Lilia.Api.Services.ConnectionTimingInterceptor>())
+        .AddInterceptors(sp.GetRequiredService<Lilia.Api.Services.QueryTimingInterceptor>(), sp.GetRequiredService<Lilia.Api.Services.ConnectionTimingInterceptor>(),
+            sp.GetRequiredService<Lilia.Api.Services.DocumentChangeNotifier>())
         // Column-name-only remappings (e.g. HasColumnName added after the
         // column already existed in the database) make EF think the model
         // has pending changes, which MigrateAsync then treats as fatal.
