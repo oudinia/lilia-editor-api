@@ -176,7 +176,11 @@ public class AiArchitectService : IAiArchitectService
             var outputTokens = (int?)response.Usage?.OutputTokenCount ?? 0;
             var costUsd = AiArchitectPricing.ComputeCostUsd(model, inputTokens, outputTokens);
 
-            await MarkAsync(aiRequestId, "success", null, inputTokens, outputTokens, (int)sw.ElapsedMilliseconds, ct);
+            // The row's cost and cache tokens (1 Dec 2026): the cost was computed for the reply but never stored, so this
+            // path's spend on our Anthropic key was missing from ai_requests.cost_usd.
+            var use = AiUsage.From(response.Usage);
+            await MarkAsync(aiRequestId, "success", null, inputTokens, outputTokens, (int)sw.ElapsedMilliseconds, ct,
+                use, AiArchitectPricing.ComputeCostUsd(model, use));
 
             // Debit the credit ledger (model-weighted). Best-effort: a metering
             // failure must not lose the user's result, but it is logged.
@@ -391,8 +395,10 @@ public class AiArchitectService : IAiArchitectService
 
     private async Task MarkAsync(
         Guid id, string status, string? errorMessage,
-        int promptTokens, int completionTokens, int latencyMs, CancellationToken ct)
+        int promptTokens, int completionTokens, int latencyMs, CancellationToken ct,
+        AiTokenUse? use = null, decimal? costUsd = null)
     {
+        var (cacheRead, cacheWrite, rounds) = (use?.CacheRead ?? 0, use?.CacheWrite ?? 0, use is null ? 0 : 1);
         await _context.AiRequests
             .Where(r => r.Id == id)
             .ExecuteUpdateAsync(s => s
@@ -400,6 +406,11 @@ public class AiArchitectService : IAiArchitectService
                 .SetProperty(r => r.ErrorMessage, errorMessage)
                 .SetProperty(r => r.PromptTokens, promptTokens)
                 .SetProperty(r => r.CompletionTokens, completionTokens)
+                .SetProperty(r => r.CacheReadTokens, cacheRead)
+                .SetProperty(r => r.CacheWriteTokens, cacheWrite)
+                .SetProperty(r => r.Rounds, rounds)
+                .SetProperty(r => r.LargestPromptTokens, promptTokens)
+                .SetProperty(r => r.CostUsd, costUsd)
                 .SetProperty(r => r.LatencyMs, latencyMs)
                 .SetProperty(r => r.CompletedAt, DateTime.UtcNow),
                 ct);

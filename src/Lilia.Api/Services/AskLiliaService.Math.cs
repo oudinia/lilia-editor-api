@@ -52,17 +52,19 @@ public sealed partial class AskLiliaService
         var model = _mathModel is { Length: > 0 } m ? m : await ResolveModelAsync(userId, request.Model, ct);
         var aiRequestId = await PersistPendingAsync(userId, PurposeFor(MathAsk.SkillId), model, messages, entity?.Id, ct, MathAsk.SkillId);
         var sw = Stopwatch.StartNew();
+        // Each call's usage as it comes back (1 Dec 2026): the row records what Anthropic billed, cache included, even on failure.
+        var tally = new AiCallTally();
         try
         {
             _logger.LogInformation("[AskLilia] maths images={Images} pasted={Pasted} user={UserId} model={Model}",
                 images.Count, input.Text?.Length ?? 0, userId, model);
             var runner = new MathAskRunner(_chatClient, (formulas, c) => CheckFormulasAsync(entity, formulas, c));
             var options = new ChatOptions { ModelId = model, MaxOutputTokens = 2048 };
-            var run = await runner.RunAsync(messages, options, ct);
+            var run = await runner.RunAsync(messages, options, ct, tally);
 
             var costUsd = AiArchitectPricing.ComputeCostUsd(model, run.InputTokens, run.OutputTokens);
             await MarkAsync(aiRequestId, "success", null, run.InputTokens, run.OutputTokens, (int)sw.ElapsedMilliseconds, ct,
-                new TurnCost(new AiTokenUse(run.InputTokens, run.OutputTokens), 0, 0, costUsd));
+                CostOf(model, tally));
             var (credits, balance, creditsUsed) = await MeterAsync(userId, model, new AiTokenUse(run.InputTokens, run.OutputTokens), aiRequestId, [], ct);
             _logger.LogInformation("[AskLilia] maths read formulas={Count} failed={Failed} attempts={Attempts} in={In} out={Out} ms={Ms}",
                 run.Proposal.Formulas.Count, run.Proposal.Formulas.Count(f => !f.Ok), run.Proposal.Attempts,
@@ -76,7 +78,8 @@ public sealed partial class AskLiliaService
         catch (Exception ex)
         {
             _logger.LogError(ex, "[AskLilia] maths turn failed for user {UserId}", userId);
-            await MarkAsync(aiRequestId, "error", Truncate(ex.Message, 500), 0, 0, (int)sw.ElapsedMilliseconds, ct);
+            await MarkAsync(aiRequestId, "error", Truncate(ex.Message, 500), tally.Use.Input, tally.Use.Output, (int)sw.ElapsedMilliseconds,
+                CancellationToken.None, CostOf(model, tally));
             throw;
         }
     }

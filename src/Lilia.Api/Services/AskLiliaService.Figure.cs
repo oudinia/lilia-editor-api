@@ -62,6 +62,8 @@ public sealed partial class AskLiliaService
         var model = await ResolveModelAsync(userId, request.Model, ct);
         var aiRequestId = await PersistPendingAsync(userId, PurposeFor(TikzAsk.SkillId), model, messages, docId, ct, TikzAsk.SkillId);
         var sw = Stopwatch.StartNew();
+        // Each call's usage as it comes back (1 Dec 2026): the row records what Anthropic billed, cache included, even on failure.
+        var tally = new AiCallTally();
         try
         {
             _logger.LogInformation("[AskLilia] figure intent={Intent} block={Block} user={UserId} model={Model}",
@@ -70,11 +72,11 @@ public sealed partial class AskLiliaService
                 (source, additions, c) => _tikz.ProposalAsync(entity, source, userId, theme, additions, c));
             var options = new ChatOptions { ModelId = model, MaxOutputTokens = MaxOutputTokens };
             var run = await runner.RunAsync(messages, options, ctx, intent, request.Message, mayWrite, entity.CustomPreamble, ct,
-                Lilia.Core.Blocks.TikzFigure.DeclaredPackages(entity.LatexPackages, entity.CustomPreamble));
+                Lilia.Core.Blocks.TikzFigure.DeclaredPackages(entity.LatexPackages, entity.CustomPreamble), tally);
 
             var costUsd = AiArchitectPricing.ComputeCostUsd(model, run.InputTokens, run.OutputTokens);
             await MarkAsync(aiRequestId, "success", null, run.InputTokens, run.OutputTokens, (int)sw.ElapsedMilliseconds, ct,
-                new TurnCost(new AiTokenUse(run.InputTokens, run.OutputTokens), 0, 0, costUsd));
+                CostOf(model, tally));
             var (credits, balance, creditsUsed) = await MeterAsync(userId, model, new AiTokenUse(run.InputTokens, run.OutputTokens), aiRequestId, [], ct);
             _logger.LogInformation("[AskLilia] figure answered kind={Kind} attempts={Attempts} calls={Calls}",
                 run.Proposal.Kind, run.Proposal.Attempts, run.ModelCalls);
@@ -87,7 +89,8 @@ public sealed partial class AskLiliaService
         catch (Exception ex)
         {
             _logger.LogError(ex, "[AskLilia] figure turn failed for user {UserId}", userId);
-            await MarkAsync(aiRequestId, "error", Truncate(ex.Message, 500), 0, 0, (int)sw.ElapsedMilliseconds, ct);
+            await MarkAsync(aiRequestId, "error", Truncate(ex.Message, 500), tally.Use.Input, tally.Use.Output, (int)sw.ElapsedMilliseconds,
+                CancellationToken.None, CostOf(model, tally));
             throw;
         }
     }

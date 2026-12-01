@@ -32,6 +32,8 @@ builder.Services.AddScoped<AdminDocuments>();
 builder.Services.AddScoped<AdminActions>();
 builder.Services.AddScoped<AdminOperations>();
 builder.Services.AddScoped<AdminJourneys>();
+builder.Services.AddScoped<AdminSpend>();
+builder.Services.AddScoped<AdminConnector>();
 
 builder.AddAdminAccess();
 

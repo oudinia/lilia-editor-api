@@ -2346,6 +2346,9 @@ public sealed partial class AskLiliaService : IAskLiliaService
     /// <summary>What a turn used and cost, for its audit row (4 Nov 2026).</summary>
     private sealed record TurnCost(AiTokenUse Use, int Rounds, int LargestPrompt, decimal CostUsd);
 
+    /// <summary>A maths or figure turn's audit cost from its calls (1 Dec 2026): cache tokens and calls included.</summary>
+    private static TurnCost CostOf(string model, AiCallTally tally) => new(tally.Use, tally.Calls, tally.LargestPrompt, tally.CostUsd(model));
+
     private async Task MarkAsync(Guid id, string status, string? errorMessage, int promptTokens, int completionTokens, int latencyMs, CancellationToken ct, TurnCost? cost = null)
     {
         var use = cost?.Use ?? AiTokenUse.None;

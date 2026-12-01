@@ -119,9 +119,13 @@ public class AiOrchestrator : IAiOrchestrator
             var promptTokens = (int?)response.Usage?.InputTokenCount ?? 0;
             var completionTokens = (int?)response.Usage?.OutputTokenCount ?? 0;
 
+            // Cost and cache tokens on the row (1 Dec 2026): this path (the structure hints) kept tokens only, so its
+            // spend on our Anthropic key had no cost_usd. The credits charged below are unchanged.
+            var use = AiUsage.From(response.Usage);
             await MarkAsync(requestId, "success", errorMessage: null,
                 promptTokens: promptTokens, completionTokens: completionTokens,
-                latencyMs: (int)sw.ElapsedMilliseconds, ct);
+                latencyMs: (int)sw.ElapsedMilliseconds, ct,
+                use: use, costUsd: AiArchitectPricing.ComputeCostUsd(request.Model, use));
 
             // Debit the AI credit ledger for this spend. Best-effort — if
             // the entitlement service isn't wired (e.g. older DI) the call
@@ -183,8 +187,11 @@ public class AiOrchestrator : IAiOrchestrator
         int promptTokens = 0,
         int completionTokens = 0,
         int? latencyMs = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        AiTokenUse? use = null,
+        decimal? costUsd = null)
     {
+        var (cacheRead, cacheWrite, rounds) = (use?.CacheRead ?? 0, use?.CacheWrite ?? 0, use is null ? 0 : 1);
         await _context.AiRequests
             .Where(r => r.Id == id)
             .ExecuteUpdateAsync(s => s
@@ -192,6 +199,11 @@ public class AiOrchestrator : IAiOrchestrator
                 .SetProperty(r => r.ErrorMessage, errorMessage)
                 .SetProperty(r => r.PromptTokens, promptTokens)
                 .SetProperty(r => r.CompletionTokens, completionTokens)
+                .SetProperty(r => r.CacheReadTokens, cacheRead)
+                .SetProperty(r => r.CacheWriteTokens, cacheWrite)
+                .SetProperty(r => r.Rounds, rounds)
+                .SetProperty(r => r.LargestPromptTokens, promptTokens)
+                .SetProperty(r => r.CostUsd, costUsd)
                 .SetProperty(r => r.LatencyMs, latencyMs)
                 .SetProperty(r => r.CompletedAt, DateTime.UtcNow),
                 ct);

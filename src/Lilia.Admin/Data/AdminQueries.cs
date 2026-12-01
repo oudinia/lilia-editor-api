@@ -21,7 +21,7 @@ public sealed record Overview(
     int TestUsers = 0, int NewUsersToday = 0,
     int LiveDocuments = 0, int TrashedDocuments = 0, long LiveBlocks = 0,
     int ImportJobsFailed7d = 0, int ImportJobsStuck = 0,
-    AiSpend? AiSpend = null, int CompilesFailedReal7d = 0);
+    AiSpend? AiSpend = null, int CompilesFailedReal7d = 0, KeySpend? KeySpend = null);
 
 /// <summary>
 /// This month's AI spend from Lilia's own ledger, in dollars, against the caps the API applies
@@ -31,7 +31,7 @@ public sealed record Overview(
 public sealed record AiSpend(decimal MonthUsd, decimal FreeUsd, decimal CapUsd, decimal FreeCapUsd);
 
 public sealed record UserRow(string Id, string Email, string? Name, DateTime CreatedAt, int Documents, DateTime? LastActive, string? Plan, bool DeletionRequested, bool Suspended = false, bool TwoStep = false,
-    bool Test = false, string? Mark = null);
+    bool Test = false, string? Mark = null, int ConnectorToday = 0, int Connector30d = 0);
 
 /// <summary>No title: titles can be sensitive and stay hidden unless the author grants it (17 Oct).</summary>
 public sealed record DocumentRow(Guid Id, DateTime CreatedAt, DateTime UpdatedAt, bool Deleted, int Blocks);
@@ -119,7 +119,9 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
             LiveBlocks: await db.Blocks.LongCountAsync(b => live.Any(d => d.Id == b.DocumentId), ct),
             ImportJobsFailed7d: await importJobs.CountAsync(j => j.CreatedAt >= d7 && j.Status.ToLower() == "failed", ct),
             ImportJobsStuck: await importJobs.CountAsync(j => j.Status.ToLower() == "processing" && j.UpdatedAt < stuckBefore, ct),
-            AiSpend: await AiSpendAsync(db, now, ct));
+            AiSpend: await AiSpendAsync(db, now, ct),
+            // Our Anthropic key, every path, 30 days (1 Dec 2026).
+            KeySpend: await new AdminSpend(factory, clock, configuration).LastDaysAsync(30, ct: ct));
     }
 
     /// <summary>
@@ -247,6 +249,11 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
 
     private async Task<IReadOnlyList<UserRow>> Rows(LiliaDbContext db, IQueryable<Lilia.Core.Entities.User> users, CancellationToken ct)
     {
+        // Connector actions (1 Dec 2026): today since midnight UTC, when the allowance renews, and the last 30 days; help
+        // calls left out, as the allowance leaves them out (AdminConnector).
+        var now = clock.GetUtcNow().UtcDateTime;
+        var (midnight, d30) = (now.Date, now.AddDays(-30));
+        var connector = db.Operations.Where(o => o.Source == "connector" && o.Kind != "help");
         var list = await users.Select(u => new
         {
             u.Id, u.Email, u.Name, u.CreatedAt, Deletion = u.DeletionRequestedAt != null, Suspended = u.Banned && u.BanReason == "suspended", u.TwoStepEnabled,
@@ -260,9 +267,11 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
             Plan = db.UserPlans.Where(p => p.UserId == u.Id && p.Status == "active")
                 .Join(db.Plans, p => p.PlanId, pl => pl.Id, (p, pl) => pl.Slug).FirstOrDefault(),
             Mark = db.AccountMarks.Where(m => m.UserId == u.Id).Select(m => m.Kind).FirstOrDefault(),
+            ConnectorToday = connector.Count(o => o.UserId == u.Id && o.CreatedAt >= midnight),
+            Connector30d = connector.Count(o => o.UserId == u.Id && o.CreatedAt >= d30),
         }).ToListAsync(ct);
         return list.Select(u => new UserRow(u.Id, u.Email, u.Name, u.CreatedAt, u.Documents, Latest(u.LastDocument, u.LastStep, u.LastOperation), u.Plan, u.Deletion, u.Suspended, u.TwoStepEnabled,
-            Test: _rule.IsTest(u.Email, u.Id, u.Mark), Mark: u.Mark)).ToList();
+            Test: _rule.IsTest(u.Email, u.Id, u.Mark), Mark: u.Mark, ConnectorToday: u.ConnectorToday, Connector30d: u.Connector30d)).ToList();
     }
 
     internal static DateTime? Latest(params DateTime?[] times) => times.Where(t => t.HasValue).Max();

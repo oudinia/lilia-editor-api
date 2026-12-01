@@ -32,8 +32,35 @@ else
                   Note="@($"{(ai.CapUsd > 0 ? $"of {Usd(ai.CapUsd)} cap" : "no cap")} · free accounts {Usd(ai.FreeUsd)}{(ai.FreeCapUsd > 0 ? $" of {Usd(ai.FreeCapUsd)}" : "")}")"
                   Warn="@(ai.CapUsd > 0 && ai.MonthUsd >= 0.8m * ai.CapUsd)" />
         }
+        @if (o.KeySpend is { } key)
+        {
+            <Tile Label="Anthropic spend, 30 days (our key)" Text="@AdminSpend.Usd(key.TotalUsd)" Id="key-spend" Href="#key-spend"
+                  Note="@($"real {AdminSpend.Usd(key.RealUsd)} · test {AdminSpend.Usd(key.TestUsd)} · staff {AdminSpend.Usd(key.StaffUsd)} · {Fmt.Number(key.Requests)} requests")" />
+        }
         <Tile Label="New feedback" Value="@o.FeedbackNew" Note="waiting for triage" Id="feedback" Warn="@(o.FeedbackNew > 0)" Href="feedback" />
     </section>
+
+    @* 1 Dec 2026 (the owner): everything charged to our Anthropic key, from every path (Data/AdminSpend). *@
+    @if (o.KeySpend is { } spend)
+    {
+        <h2 id="key-spend">Anthropic spend, last 30 days (our key)</h2>
+        <p class="muted" data-testid="admin-key-spend-note">Every model call Lilia's API makes on its own Anthropic key, at list prices, since @Fmt.When(spend.Since) (Paris time).
+            @if (spend.EstimatedUsd > 0) { <span>@AdminSpend.Usd(spend.EstimatedUsd) of it is priced from tokens or credits (requests made before each path stored its cost). </span> }
+            The test copy uses the same key with its own local database, so its spend is not in these numbers; the Anthropic Console's total includes it.</p>
+        @if (spend.ByPath.Count == 0) { <p class="muted" data-testid="admin-key-spend-empty">No model calls in the last 30 days.</p> }
+        else
+        {
+            <table class="cards" data-testid="admin-key-spend-paths">
+                <thead><tr><th>Path</th><th class="num">Spend</th><th class="num">Requests</th></tr></thead>
+                <tbody>@foreach (var p in spend.ByPath) { <tr><td data-label="Path">@p.Path</td><td data-label="Spend" class="num">@AdminSpend.Usd(p.Usd)</td><td data-label="Requests" class="num">@Fmt.Number(p.Requests)</td></tr> }</tbody>
+            </table>
+            <h3>Top accounts by spend</h3>
+            <table class="cards" data-testid="admin-key-spend-top">
+                <thead><tr><th>Account</th><th>Kind</th><th class="num">Spend</th><th class="num">Requests</th></tr></thead>
+                <tbody>@foreach (var a in spend.Top) { <tr><td data-label="Account"><a href="users/@Uri.EscapeDataString(a.UserId)" data-testid="admin-key-spend-account">@(a.Email ?? a.UserId)</a></td><td data-label="Kind">@a.Kind</td><td data-label="Spend" class="num">@AdminSpend.Usd(a.Usd)</td><td data-label="Requests" class="num">@Fmt.Number(a.Requests)</td></tr> }</tbody>
+            </table>
+        }
+    }
 
     <h2>Sign-ups by day (UTC), last 14 days, real accounts</h2>
     <div class="bars" data-testid="admin-signups">

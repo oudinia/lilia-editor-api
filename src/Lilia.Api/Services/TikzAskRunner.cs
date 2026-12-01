@@ -38,9 +38,11 @@ public sealed class TikzAskRunner
 
     /// <param name="messages">System prompt, history, and the author's message, in order. The retry is appended to it.</param>
     /// <param name="mayWrite">False for a reader: answers and explanations only.</param>
+    /// <param name="tally">Gets each call's usage as it comes back, so a failed turn still records what was billed (1 Dec 2026).</param>
     public async Task<TikzAskRun> RunAsync(
         List<ChatMessage> messages, ChatOptions options, TikzAskContext ctx, string? intent, string message,
-        bool mayWrite, string? preamble, CancellationToken ct, IReadOnlySet<string>? declaredPackages = null)
+        bool mayWrite, string? preamble, CancellationToken ct, IReadOnlySet<string>? declaredPackages = null,
+        AiCallTally? tally = null)
     {
         var lineCount = TikzAsk.SplitLines(ctx.Source).Length;
         int input = 0, output = 0, calls = 0;
@@ -48,6 +50,7 @@ public sealed class TikzAskRunner
         async Task<TikzAskReply> AskModelAsync()
         {
             var response = await _chat.GetResponseAsync(messages, options, ct);
+            tally?.Add(response.Usage);
             calls++;
             input += (int?)response.Usage?.InputTokenCount ?? 0;
             output += (int?)response.Usage?.OutputTokenCount ?? 0;
