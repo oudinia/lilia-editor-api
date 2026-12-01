@@ -89,6 +89,7 @@ public class AdminQueriesTests(AdminFixture fx)
         (after.LiveDocuments - before.LiveDocuments).Should().Be(1);
         (after.DocumentsCreated7d - before.DocumentsCreated7d).Should().Be(1);
         (after.CompilesFailed7d - before.CompilesFailed7d).Should().Be(2);
+        (after.CompilesFailedReal7d - before.CompilesFailedReal7d).Should().Be(2, "a real address's failures count apart (1 Dec 2026)");
         after.SignupsByDay.Should().HaveCount(14);
         after.SignupsByDay[^1].Count.Should().BeGreaterThanOrEqualTo(1, "today's sign-up is in the last bar");
     }

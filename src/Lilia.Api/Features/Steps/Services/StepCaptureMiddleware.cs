@@ -71,6 +71,9 @@ public sealed class StepCaptureMiddleware(RequestDelegate next, ILogger<StepCapt
         if (status >= 400)
         {
             if (status == 401) return;
+            // 1 Dec 2026: apps open the connector with a GET (an event stream the stateless server doesn't offer), get
+            // 405 and carry on with POSTs. Not a failure anyone saw; recorded, it filled stories with "errors".
+            if (mcp && status == 405) return;
             if (status == 403 && template is not null && template.EndsWith("/summary", StringComparison.Ordinal)) return;
             var route = template ?? "(no route)";
             if (!coalescer.Allow($"error|{info.UserId}|{info.SessionId}|{route}|{status}", ErrorWindow)) return;
