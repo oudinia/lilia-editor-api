@@ -38,17 +38,41 @@ public class McpPromptsTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task An_app_lists_the_six_templates_with_their_fields()
+    public async Task An_app_lists_the_seven_templates_with_their_fields()
     {
         await SeedUserAsync("mcpp_list");
         var list = await RpcAsync(App("mcpp_list"), "prompts/list", new { });
 
         var prompts = list.GetProperty("prompts").EnumerateArray().ToDictionary(p => p.GetProperty("name").GetString()!);
-        prompts.Keys.Should().BeEquivalentTo(["write_paper", "format_for_venue", "fix_compile", "add_references", "export_files", "import_and_tidy"]);
+        prompts.Keys.Should().BeEquivalentTo(["get_started", "write_paper", "format_for_venue", "fix_compile", "add_references", "export_files", "import_and_tidy"]);
+        if (prompts["get_started"].TryGetProperty("arguments", out var args) && args.ValueKind == JsonValueKind.Array)
+            args.GetArrayLength().Should().Be(0, "it asks for nothing");
         var write = prompts["write_paper"].GetProperty("arguments").EnumerateArray()
             .ToDictionary(a => a.GetProperty("name").GetString()!, a => a.TryGetProperty("required", out var r) && r.GetBoolean());
         write.Should().Contain(new KeyValuePair<string, bool>("title", true)).And.Contain(new KeyValuePair<string, bool>("topic", true));
         write["venue"].Should().BeFalse();
+    }
+
+    // 1 Dec 2026: people connected Claude and never asked it anything. A first step in the app's prompt menu.
+    [Fact]
+    public async Task Get_started_says_what_Lilia_does_and_offers_three_requests_without_calling_a_tool()
+    {
+        await SeedUserAsync("mcpp_start");
+        var app = App("mcpp_start");
+        var listed = (await RpcAsync(app, "prompts/list", new { })).GetProperty("prompts").EnumerateArray()
+            .Single(p => p.GetProperty("name").GetString() == "get_started");
+        listed.GetProperty("title").GetString().Should().Be("Get started");
+        listed.GetProperty("description").GetString().Should().Contain("three requests");
+
+        var got = await RpcAsync(app, "prompts/get", new { name = "get_started" });
+        var message = got.GetProperty("messages")[0];
+        message.GetProperty("role").GetString().Should().Be("user");
+        var text = message.GetProperty("content").GetProperty("text").GetString()!;
+        text.Should().Contain("Lilia is an editor for academic and technical writing")
+            .And.Contain("1. Create a Lilia document called My paper, with an abstract and an introduction.")
+            .And.Contain("2. Import this LaTeX into Lilia and check it compiles.")
+            .And.Contain("3. Turn my notes into a Lilia report with sections and a table.")
+            .And.Contain("Don't call any Lilia tool until I choose.");
     }
 
     [Fact]

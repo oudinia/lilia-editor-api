@@ -27,9 +27,20 @@ public class OnboardingTests : IntegrationTestBase
     private readonly FakeStytch _stytch = new();
     private readonly WebApplicationFactory<Program> _factory;
 
+    private readonly TestDatabaseFixture _fixture;
+
     public OnboardingTests(TestDatabaseFixture fixture) : base(fixture)
     {
-        _factory = fixture.Factory.WithWebHostBuilder(b => b.ConfigureTestServices(s =>
+        _fixture = fixture;
+        _factory = Build(welcomeWaitMs: 0);
+    }
+
+    /// <summary>
+    /// The app with the real user service, these fakes, and how long a new confirmed account's welcome waits for its
+    /// entry page (<see cref="WelcomeOnSignUpHandler.WaitSetting"/>; 0 here unless a test is about that wait).
+    /// </summary>
+    private WebApplicationFactory<Program> Build(int welcomeWaitMs) =>
+        _fixture.Factory.WithWebHostBuilder(b => b.UseSetting(WelcomeOnSignUpHandler.WaitSetting, welcomeWaitMs.ToString()).ConfigureTestServices(s =>
         {
             s.RemoveAll<IEmailService>();
             s.AddSingleton<IEmailService>(_mail);
@@ -40,7 +51,6 @@ public class OnboardingTests : IntegrationTestBase
             s.RemoveAll<IUserService>();
             s.AddScoped<IUserService, UserService>();
         }));
-    }
 
     // A factory per test (xUnit makes one instance per test) holds its own connection pool until it
     // is disposed; undisposed, they ran the test database out of clients (53300, 25 Oct).
@@ -68,17 +78,17 @@ public class OnboardingTests : IntegrationTestBase
         }
     }
 
-    private async Task SignUpAsync(string id, string email, string? name, string? locale)
+    private async Task SignUpAsync(string id, string email, string? name, string? locale, WebApplicationFactory<Program>? factory = null)
     {
-        using var scope = _factory.Services.CreateScope();
+        using var scope = (factory ?? _factory).Services.CreateScope();
         await scope.ServiceProvider.GetRequiredService<IUserService>()
             .CreateOrUpdateUserAsync(new CreateOrUpdateUserDto(id, email, name, null, locale));
     }
 
     /// <summary>Signed in as <paramref name="id"/>, with the account's own address (the sign-in sync keeps the token's).</summary>
-    private HttpClient As(string id, string? locale = null, string? name = null, string? email = null)
+    private HttpClient As(string id, string? locale = null, string? name = null, string? email = null, WebApplicationFactory<Program>? factory = null)
     {
-        var c = _factory.CreateClient();
+        var c = (factory ?? _factory).CreateClient();
         c.DefaultRequestHeaders.Add("X-Test-UserId", id);
         c.DefaultRequestHeaders.Add("X-Test-Email", email ?? $"{id}@lilia.test");
         if (name is not null) c.DefaultRequestHeaders.Add("X-Test-Name", name);
@@ -167,6 +177,65 @@ public class OnboardingTests : IntegrationTestBase
         dto!.Verified.Should().BeTrue();
         dto.WelcomeSent.Should().BeTrue();
         (await MailTo("paz@lilia.test", 1)).Should().ContainSingle(m => m.Kind == "welcome").Which.Detail.Should().Be("es");
+    }
+
+    // 1 Dec 2026 (the owner): 6 of 8 people who signed up through the connector connected Claude and never asked it
+    // anything. An account that began on the consent page gets a welcome with three requests to try in the app.
+    [Fact]
+    public async Task A_Google_sign_up_from_an_apps_connect_page_gets_the_connector_welcome()
+    {
+        // The account is created by the browser's first signed-in request; the entry page arrives with it and is
+        // written about 2 s later. The welcome waits for it (3 s here, 5 s in production).
+        await using var waiting = Build(welcomeWaitMs: 3000);
+        _stytch.Users["user-test-ines"] = new StytchUserInfo("ines@lilia.test", "Inès Haddad", EmailVerified: true);
+
+        await SignUpAsync("user-test-ines", "ines@lilia.test", "Inès Haddad", "en", waiting);
+        (await As("user-test-ines", email: "ines@lilia.test", factory: waiting)
+                .PostAsJsonAsync("/api/me/steps/entry", new { path = "/oauth/authorize?client_id=https%3A%2F%2Fclaude.ai%2Foauth&state=x" }))
+            .StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        var mail = await MailTo("ines@lilia.test", 1);
+        mail.Should().ContainSingle(m => m.Kind == "welcome-connector").Which.Detail.Should().Be("en");
+        mail.Should().NotContain(m => m.Kind == "welcome");
+    }
+
+    [Fact]
+    public async Task An_email_sign_up_whose_app_connected_before_confirming_gets_the_connector_welcome()
+    {
+        _stytch.Users["user-test-lena"] = new StytchUserInfo("lena@lilia.test", "Lena", EmailVerified: false);
+        await SignUpAsync("user-test-lena", "lena@lilia.test", "Lena", "fr");
+        (await MailTo("lena@lilia.test", 1)).Should().ContainSingle(m => m.Kind == "verify");
+        _mail.Clear();
+        await AddStepAsync("user-test-lena", Lilia.Api.Features.Steps.Contracts.StepKinds.ConnectorConnected, detail: "Claude (abc)");
+
+        _stytch.Users["user-test-lena"] = new StytchUserInfo("lena@lilia.test", "Lena", EmailVerified: true);
+        (await As("user-test-lena", email: "lena@lilia.test").PostAsync("/api/me/onboarding/verified", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await MailTo("lena@lilia.test", 1)).Should().ContainSingle(m => m.Kind == "welcome-connector").Which.Detail.Should().Be("fr");
+    }
+
+    [Fact]
+    public async Task An_account_that_came_in_another_way_gets_the_usual_welcome()
+    {
+        _stytch.Users["user-test-yuki"] = new StytchUserInfo("yuki@lilia.test", "Yuki", EmailVerified: false);
+        await SignUpAsync("user-test-yuki", "yuki@lilia.test", "Yuki", "en");
+        (await MailTo("yuki@lilia.test", 1)).Should().ContainSingle(m => m.Kind == "verify");
+        _mail.Clear();
+        // The connect page itself is not the app's consent page, and a tool call is not a connection step.
+        await AddStepAsync("user-test-yuki", Lilia.Api.Features.Steps.Contracts.StepKinds.Entry, route: "/connect");
+        await AddStepAsync("user-test-yuki", Lilia.Api.Features.Steps.Contracts.StepKinds.ConnectorCall, route: "/api/mcp", detail: "whoami: ok");
+
+        _stytch.Users["user-test-yuki"] = new StytchUserInfo("yuki@lilia.test", "Yuki", EmailVerified: true);
+        await As("user-test-yuki", email: "yuki@lilia.test").PostAsync("/api/me/onboarding/verified", null);
+        var mail = await MailTo("yuki@lilia.test", 1);
+        mail.Should().ContainSingle(m => m.Kind == "welcome");
+        mail.Should().NotContain(m => m.Kind == "welcome-connector");
+    }
+
+    private async Task AddStepAsync(string userId, string kind, string? route = null, string? detail = null)
+    {
+        await using var db = CreateDbContext();
+        db.UserSteps.Add(new Lilia.Core.Entities.UserStep { UserId = userId, At = DateTime.UtcNow, Kind = kind, Source = "web", Route = route, Detail = detail });
+        await db.SaveChangesAsync();
     }
 
     [Fact]

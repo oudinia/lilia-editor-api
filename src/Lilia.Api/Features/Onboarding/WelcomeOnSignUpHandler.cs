@@ -9,11 +9,22 @@ namespace Lilia.Api.Features.Onboarding;
 /// </summary>
 public class WelcomeOnSignUpHandler
 {
-    public async Task Handle(UserCreatedEvent evt, IOnboardingService onboarding, CancellationToken ct)
+    /// <summary>
+    /// How long a confirmed new account's welcome waits (1 Dec 2026). The account is created by the browser's first
+    /// signed-in request, and the page it came in on (<c>/oauth/authorize</c> for someone an AI app sent) arrives at the
+    /// same moment and is written about 2 s later; the welcome reads it to choose the connector variant. 0 sends at once.
+    /// </summary>
+    public const string WaitSetting = "Onboarding:WelcomeWaitMs";
+    public const int DefaultWaitMs = 5000;
+
+    public async Task Handle(UserCreatedEvent evt, IOnboardingService onboarding, IConfiguration config, CancellationToken ct)
     {
         await onboarding.EnsureAsync(evt.UserId, newAccount: true, ct);
-        // A confirmed address (Google) gets the welcome; an unconfirmed one, Lilia's confirmation.
-        if (!await onboarding.TrySendWelcomeAsync(evt.UserId, ct))
-            await onboarding.TrySendConfirmationAsync(evt.UserId, ct);
+        // An unconfirmed address gets Lilia's confirmation (the welcome follows the click); a confirmed one (Google), the
+        // welcome, once the entry page has had time to be written.
+        if (await onboarding.TrySendConfirmationAsync(evt.UserId, ct)) return;
+        var wait = config.GetValue(WaitSetting, DefaultWaitMs);
+        if (wait > 0) await Task.Delay(wait, ct);
+        await onboarding.TrySendWelcomeAsync(evt.UserId, ct);
     }
 }

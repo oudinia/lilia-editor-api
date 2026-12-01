@@ -267,8 +267,10 @@ public sealed class OnboardingService(
         if (claimed == 0) return false;
         try
         {
-            await email.SendWelcomeAsync(user.Email, user.Name, user.Locale);
-            logger.LogInformation("[Onboarding] welcome email sent to {UserId} ({Locale})", userId, EmailTemplates.Language(user.Locale));
+            var fromConnector = await CameThroughConnectorAsync(userId, ct);
+            await email.SendWelcomeAsync(user.Email, user.Name, user.Locale, fromConnector);
+            logger.LogInformation("[Onboarding] welcome email sent to {UserId} ({Locale}{Variant})", userId, EmailTemplates.Language(user.Locale),
+                fromConnector ? ", connector" : "");
             return true;
         }
         catch (Exception ex)
@@ -279,6 +281,30 @@ public sealed class OnboardingService(
             return false;
         }
     }
+
+    /// <summary>
+    /// The account began in an AI app's connect flow (1 Dec 2026, the owner: people who signed up through the connector
+    /// connected Claude and never asked it anything): its entry page was <c>/oauth/authorize</c>, or an app has connected.
+    /// Their welcome gives three requests to try in that app instead of "Open Lilia".
+    /// </summary>
+    private async Task<bool> CameThroughConnectorAsync(string userId, CancellationToken ct)
+    {
+        try
+        {
+            return await db.UserSteps.AsNoTracking().AnyAsync(s => s.UserId == userId
+                && ((s.Kind == Lilia.Api.Features.Steps.Contracts.StepKinds.Entry && s.Route != null && s.Route.StartsWith(ConnectorEntryRoute))
+                    || s.Kind == Lilia.Api.Features.Steps.Contracts.StepKinds.ConnectorConnected), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Never worth a missing welcome: the usual one goes.
+            logger.LogWarning(ex, "[Onboarding] could not read {UserId}'s entry steps; the usual welcome goes", userId);
+            return false;
+        }
+    }
+
+    /// <summary>The consent page an AI app sends a person to (the entry path is kept without its query).</summary>
+    internal const string ConnectorEntryRoute = "/oauth/authorize";
 
     public async Task SetLocaleAsync(string userId, string? locale, CancellationToken ct = default)
     {

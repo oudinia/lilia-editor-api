@@ -1,0 +1,22 @@
+Lilia
+
+Bienvenue sur Lilia, {{first_name}}
+
+Votre compte est prêt. Avec l’offre Free, vous pouvez conserver jusqu’à 3 documents, et ceux partagés avec vous n’y comptent jamais.
+
+Dans Claude, ChatGPT ou l’application d’IA que vous avez connectée, demandez ce dont vous avez besoin avec vos mots. Par exemple :
+
+- Crée un document Lilia intitulé Mon article, avec un résumé et une introduction.
+- Importe ce LaTeX dans Lilia et vérifie qu’il compile.
+- Transforme mes notes en rapport Lilia avec des sections et un tableau.
+
+Vous pouvez aussi écrire dans l’éditeur :
+{{action_url}}
+
+Une question en chemin ? Le centre d’aide (https://editor.liliaeditor.com/help) répond à la plupart d’entre elles, et Ask Lilia est dans chaque document.
+
+—
+Vous recevez ce message car vous avez créé un compte Lilia avec {{recipient_email}}.
+
+Aide: https://editor.liliaeditor.com/help
+{{publisher_line}}

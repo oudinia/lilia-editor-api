@@ -14,8 +14,12 @@ public interface IEmailService
     /// </summary>
     Task SendAccountEmailAsync(string to, string subject, string htmlBody, string? textBody = null) =>
         SendEmailAsync(to, subject, htmlBody, textBody);
-    /// <summary>Welcome to Lilia (17 Oct design), in the person's language: once per account (OnboardingService).</summary>
-    Task SendWelcomeAsync(string toEmail, string? firstName, string? locale);
+    /// <summary>
+    /// Welcome to Lilia (17 Oct design), in the person's language: once per account (OnboardingService).
+    /// <paramref name="fromConnector"/>: the account began in an AI app's connect flow (1 Dec 2026), so the email
+    /// gives three example requests to ask that app, and the editor's link as a second line.
+    /// </summary>
+    Task SendWelcomeAsync(string toEmail, string? firstName, string? locale, bool fromConnector = false);
     /// <summary>The day-3 tip to someone who hasn't started a document; <paramref name="tipsUrl"/> turns tips off in one click.</summary>
     Task SendGettingStartedAsync(string toEmail, string? firstName, string? locale, string tipsUrl);
     /// <summary>To someone who created a team: it is ready, with its code.</summary>

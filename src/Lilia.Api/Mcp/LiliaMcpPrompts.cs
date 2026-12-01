@@ -28,6 +28,30 @@ public sealed class LiliaMcpPrompts
         - Exports come back as a link valid 15 minutes: give the link to the author; never paste the file's content.
         """;
 
+    /// <summary>The three first requests (1 Dec 2026): the same as the consent page's and the connector welcome email's.</summary>
+    internal static readonly string[] FirstRequests =
+    [
+        "Create a Lilia document called My paper, with an abstract and an introduction.",
+        "Import this LaTeX into Lilia and check it compiles.",
+        "Turn my notes into a Lilia report with sections and a table.",
+    ];
+
+    // A first step (the owner, 1 Dec 2026: 6 of 8 people who connected Claude listed the tools and never asked anything).
+    // Shown in the app's prompt menu; it asks the model to say what Lilia does and offer three requests, nothing more.
+    [McpServerPrompt(Name = "get_started", Title = "Get started")]
+    [Description("What Lilia does, and three requests to try first. No actions used.")]
+    public static string GetStarted() => $"""
+        Help me get started with Lilia. Lilia is an editor for academic and technical writing: documents made of blocks (sections,
+        equations, tables, citations) that it turns into clean LaTeX and a PDF.
+
+        In one line, tell me what I can do with it here, then suggest these three requests and ask which one I'd like:
+        1. {FirstRequests[0]}
+        2. {FirstRequests[1]}
+        3. {FirstRequests[2]}
+
+        Don't call any Lilia tool until I choose.
+        """;
+
     // LaTeX first (the owner, 23 Nov 2026, after launch-bot #276): the draft goes in as LaTeX through create_document's
     // content, which Lilia's own LaTeX import reads, so LML never shows in a prompt an author can read.
     [McpServerPrompt(Name = "write_paper", Title = "Write a paper")]

@@ -22,7 +22,8 @@ public sealed class RecordingEmailService : IEmailService
 
     public Task SendDocumentInviteAsync(string toEmail, EmailActor inviter, string documentTitle, string role, string documentUrl, string? locale) => Record("invite", toEmail, documentUrl);
     public Task SendEmailAsync(string to, string subject, string htmlBody, string? textBody = null) => Record("raw", to, subject);
-    public Task SendWelcomeAsync(string toEmail, string? firstName, string? locale) => Record("welcome", toEmail, locale ?? "");
+    public Task SendWelcomeAsync(string toEmail, string? firstName, string? locale, bool fromConnector = false) =>
+        Record(fromConnector ? "welcome-connector" : "welcome", toEmail, locale ?? "");
     public Task SendGettingStartedAsync(string toEmail, string? firstName, string? locale, string tipsUrl) => Record("getting-started", toEmail, tipsUrl);
     public Task SendTeamWelcomeAsync(string toEmail, string teamName, string teamCodename, string teamUrl, string? locale) => Record("team-welcome", toEmail);
     public Task SendDocumentSharedAsync(string toEmail, EmailActor inviter, string documentTitle, string role, string documentUrl, string? locale) => Record("shared", toEmail, documentUrl);
