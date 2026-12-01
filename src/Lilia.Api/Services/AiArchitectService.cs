@@ -39,7 +39,10 @@ public class AiArchitectService : IAiArchitectService
     // member of the closed vocabulary for structural architect work.
     private const string Purpose = "expand_outline";
 
-    private const int MaxOutputTokens = 4096;
+    // 1 Dec 2026: 4096 cut a four-section outline mid-JSON (Grok's test), and the raw JSON showed in the chat.
+    private const int MaxOutputTokens = 8192;
+    /// <summary>The light model Free answers come from (AI:Free:Model), as in Ask Lilia; null when not configured.</summary>
+    private readonly string? _freeModel;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -69,6 +72,7 @@ public class AiArchitectService : IAiArchitectService
                  && _options.Anthropic.ApiKey != "sk-placeholder";
 
         _enabled = configuration.GetValue("AI:Enabled", true);
+        _freeModel = configuration["AI:Free:Model"] is { Length: > 0 } fm ? fm : null;
         // Observe-only by default: spend is recorded but never blocks. Flip
         // AI:EnforceCredits=true once per-plan allowances are set.
         _enforceCredits = configuration.GetValue("AI:EnforceCredits", false);
@@ -140,19 +144,8 @@ public class AiArchitectService : IAiArchitectService
         // Resolve the model: honour a valid, tier-allowed request override;
         // otherwise the catalog default (Sonnet 4.6). Keeps free users off
         // pro-gated models even if the client sends one.
-        var model = _catalog.DefaultModelId();
-        if (!string.IsNullOrWhiteSpace(request.Model))
-        {
-            var plan = await _entitlement.GetActivePlanAsync(userId, ct);
-            var slug = plan?.Slug?.ToLowerInvariant();
-            var tier = Lilia.Core.Entities.Plan.ModelTier(slug);
-            if (_catalog.IsAllowedFor(request.Model, tier))
-                model = request.Model;
-            else
-                _logger.LogInformation(
-                    "[AiArchitect] Model {Model} not allowed for tier {Tier}; using default {Default}",
-                    request.Model, tier, model);
-        }
+        var activePlan = await _entitlement.GetActivePlanAsync(userId, ct);
+        var model = ChooseModel(activePlan?.Slug, _freeModel, request.Model, _catalog, _logger);
 
         // ── 4-6. CALL + METER (audit row persisted before the network call) ─
         var aiRequestId = await PersistPendingAsync(userId, documentId, model, messages, ct);
@@ -171,6 +164,13 @@ public class AiArchitectService : IAiArchitectService
             }, ct);
 
             var (reply, operations) = ParseResponse(response.Text ?? string.Empty);
+            if (response.FinishReason == ChatFinishReason.Length)
+            {
+                // Cut at the output limit: the JSON is incomplete, so offer nothing half-made (1 Dec 2026).
+                _logger.LogWarning("[AiArchitect] answer cut at {Max} tokens for doc {DocumentId}", MaxOutputTokens, documentId);
+                reply = "That answer was too long and got cut off, so nothing was changed. Ask for a shorter outline, or one section at a time.";
+                operations = new List<BlockOp>();
+            }
 
             var inputTokens = (int?)response.Usage?.InputTokenCount ?? 0;
             var outputTokens = (int?)response.Usage?.OutputTokenCount ?? 0;
@@ -297,6 +297,16 @@ public class AiArchitectService : IAiArchitectService
                 var parsed = JsonSerializer.Deserialize<ArchitectModelOutput>(json, JsonOptions);
                 if (parsed is not null)
                 {
+                    // 1 Dec 2026: the model sometimes puts the whole JSON object inside "reply"; unwrap it once.
+                    if (parsed.Reply is { } inner && inner.TrimStart().StartsWith('{') && ExtractJsonObject(inner) is { } innerJson)
+                    {
+                        try
+                        {
+                            if (JsonSerializer.Deserialize<ArchitectModelOutput>(innerJson, JsonOptions) is { } unwrapped && unwrapped.Reply is not null)
+                                parsed = unwrapped with { Operations = unwrapped.Operations ?? parsed.Operations };
+                        }
+                        catch (JsonException) { }
+                    }
                     var reply = string.IsNullOrWhiteSpace(parsed.Reply) ? raw.Trim() : parsed.Reply.Trim();
                     var ops = (parsed.Operations ?? new List<BlockOp>())
                         .Where(IsValidOp)
@@ -420,6 +430,23 @@ public class AiArchitectService : IAiArchitectService
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
+
+    /// <summary>
+    /// The model for an outline answer (1 Dec 2026). Free accounts got the catalog default (Sonnet 5.5) here while Ask
+    /// Lilia gave them Haiku 5.5, so one outline cost 8 credits of the 75 (Grok's conversation test). Free (no plan row,
+    /// or the free plan) now uses the Free model, as Ask Lilia does; others keep the default or a tier-allowed request.
+    /// </summary>
+    internal static string ChooseModel(string? planSlug, string? freeModel, string? requested, IAiCatalogService catalog, ILogger? logger = null)
+    {
+        var isFree = planSlug is null || string.Equals(planSlug, "free", StringComparison.OrdinalIgnoreCase);
+        if (isFree && freeModel is not null && catalog.Get(freeModel) is not null) return freeModel;
+        var model = catalog.DefaultModelId();
+        if (string.IsNullOrWhiteSpace(requested)) return model;
+        var tier = Lilia.Core.Entities.Plan.ModelTier(planSlug?.ToLowerInvariant());
+        if (catalog.IsAllowedFor(requested, tier)) return requested;
+        logger?.LogInformation("[AiArchitect] Model {Model} not allowed for tier {Tier}; using default {Default}", requested, tier, model);
+        return model;
+    }
 
     private record ArchitectModelOutput(string? Reply, List<BlockOp>? Operations);
 }
