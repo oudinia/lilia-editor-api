@@ -5,6 +5,7 @@ using Lilia.Api.Features.Steps.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Routing.Patterns;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -153,7 +154,7 @@ public class StepCaptureTests
         recorder.Steps.Should().NotContain(s => s.Kind == StepKinds.ConnectorCall, "the MCP filter records the calls, with the tool's name");
         var connected = recorder.Steps.Single(s => s.Kind == StepKinds.ConnectorConnected);
         connected.OnlyIfFirst.Should().BeTrue("written only when the person has none for this app");
-        connected.Detail.Should().EndWith("claude-1234)", "the app's registration id, cut");
+        connected.Detail.Should().Contain("claude-1234); ref=direct", "the app's registration id, cut");
     }
 
     [Fact]
@@ -293,4 +294,101 @@ public class StepCaptureTests
     [InlineData(null, "unknown")]
     public void A_tool_name_is_kept_only_when_it_looks_like_one(string? name, string expected) =>
         ConnectorSteps.ToolName(name).Should().Be(expected);
+
+    // ── Connector sign-ups (1 Dec 2026) ────────────────────────────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("glama", "glama")]
+    [InlineData(" GLAMA ", "glama")]
+    [InlineData("claude-dir", "claude-dir")]
+    [InlineData("a_b", null)]
+    [InlineData("glama!", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    [InlineData("abcdefghijklmnopqrstuvwxyz0123456", null)]
+    public void A_ref_is_lowercase_letters_digits_and_dashes_up_to_32(string? raw, string? expected) =>
+        ConnectorRef.Parse(raw).Should().Be(expected);
+
+    [Theory]
+    [InlineData("https://editor.liliaeditor.com/api/mcp?ref=glama", "glama")]
+    [InlineData("https://editor.liliaeditor.com/api/mcp?x=1&ref=site", "site")]
+    [InlineData("https://editor.liliaeditor.com/api/mcp", null)]
+    [InlineData("not a url", null)]
+    public void The_ref_is_read_from_a_connector_url(string url, string? expected) => ConnectorRef.FromUrl(url).Should().Be(expected);
+
+    [Fact]
+    public void The_ref_is_read_back_from_a_step_s_detail() =>
+        (ConnectorRef.InDetail("Claude (abc); ref=glama"), ConnectorRef.InDetail("Claude (abc)"), ConnectorRef.InDetail("ref=site; from=x.com"))
+            .Should().Be(("glama", (string?)null, "site"));
+
+    [Theory]
+    [InlineData("?ref=glama", "glama")]
+    [InlineData("?ref=Glama!", "direct")]
+    [InlineData(null, "direct")]
+    public async Task The_connector_url_s_ref_goes_on_the_connection(string? query, string expected)
+    {
+        var steps = await Run(Request("POST", "/api/mcp", "api/mcp", session: null, query: query, clientId: "connected-app-test-claude-1234"), 200);
+        steps.Single(s => s.Kind == StepKinds.ConnectorConnected).Detail.Should().EndWith($"; ref={expected}");
+    }
+
+    [Fact]
+    public async Task A_ref_seen_once_is_remembered_for_that_app_and_person_when_later_calls_drop_it()
+    {
+        var clock = new Clock();
+        var coalescer = new StepCoalescer(clock);
+        var recorder = new Recorder();
+        await Run(Request("POST", "/api/mcp", "api/mcp", session: null, query: "?ref=glama", clientId: "connected-app-test-claude-1234"), 200, coalescer, recorder);
+        clock.Now += TimeSpan.FromDays(8);   // past the connection's memory: it is recorded again (the writer keeps the first)
+        await Run(Request("POST", "/api/mcp", "api/mcp", session: null, clientId: "connected-app-test-claude-1234"), 200, coalescer, recorder);
+        await Run(Request("POST", "/api/mcp", "api/mcp", session: null, clientId: "connected-app-other-5678"), 200, coalescer, recorder);
+
+        var connected = recorder.Steps.Where(s => s.Kind == StepKinds.ConnectorConnected).Select(s => s.Detail).ToList();
+        connected.Should().HaveCount(3);
+        connected[1].Should().EndWith("; ref=glama", "kept from the first call that carried it");
+        connected[2].Should().EndWith("; ref=direct", "another app has its own");
+    }
+
+    private static (ServiceProvider Services, Recorder Steps) ListServices(string? session)
+    {
+        var recorder = new Recorder();
+        var http = Request("POST", "/api/mcp", "api/mcp", session: null, clientId: "connected-app-test-claude-1234");
+        if (session is not null) http.Request.Headers[StepSession.McpHeader] = session;
+        var services = new ServiceCollection()
+            .AddSingleton<IUserSteps>(recorder)
+            .AddSingleton(new StepCoalescer(new Clock()))
+            .AddSingleton<StepSession>()
+            .AddSingleton<IHttpContextAccessor>(new HttpContextAccessor { HttpContext = http })
+            .BuildServiceProvider();
+        return (services, recorder);
+    }
+
+    [Fact]
+    public void The_tool_list_is_a_step_once_per_visit_with_the_client_the_count_and_the_size()
+    {
+        var (services, steps) = ListServices("mcp-session-0001");
+        var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "user-a"), new Claim("client_id", "connected-app-test-claude-1234")], "Test"));
+
+        ConnectorSteps.Listed(services, user, "ClaudeAI", StepKinds.ConnectorToolsListed, "tools", 36, () => 48211);
+        ConnectorSteps.Listed(services, user, "ClaudeAI", StepKinds.ConnectorToolsListed, "tools", 36, () => 48211);
+        ConnectorSteps.Listed(services, user, "ClaudeAI", StepKinds.ConnectorPromptsListed, "prompts", 3, () => 900);
+
+        var listed = steps.Steps.Where(s => s.Kind == StepKinds.ConnectorToolsListed).Should().ContainSingle().Subject;
+        listed.Detail.Should().Be("client=ClaudeAI; tools=36; bytes=48211");
+        steps.Steps.Should().ContainSingle(s => s.Kind == StepKinds.ConnectorPromptsListed && s.Detail == "client=ClaudeAI; prompts=3; bytes=900");
+
+        var (other, otherSteps) = ListServices("mcp-session-0002");
+        ConnectorSteps.Listed(other, user, null, StepKinds.ConnectorToolsListed, "tools", 36, () => 48211);
+        otherSteps.Steps.Single(s => s.Kind == StepKinds.ConnectorToolsListed).Detail.Should().StartWith("client=app;", "no name given or kept: the agent's class");
+    }
+
+    [Fact]
+    public void The_client_s_name_comes_from_initialize_or_the_request_s_meta_and_must_be_plain()
+    {
+        ConnectorSteps.ClientNameIn(System.Text.Json.Nodes.JsonNode.Parse("""{"protocolVersion":"2025-06-18","clientInfo":{"name":"claude-ai","version":"0.1"}}"""))
+            .Should().Be("claude-ai");
+        ConnectorSteps.ClientNameIn(System.Text.Json.Nodes.JsonNode.Parse("""{"_meta":{"io.modelcontextprotocol/clientInfo":{"name":"Toolbox"}}}"""))
+            .Should().Be("Toolbox");
+        ConnectorSteps.ClientNameIn(System.Text.Json.Nodes.JsonNode.Parse("""{"clientInfo":{"name":"<script>alert(1)</script>"}}""")).Should().BeNull();
+        ConnectorSteps.ClientNameIn(null).Should().BeNull();
+    }
 }

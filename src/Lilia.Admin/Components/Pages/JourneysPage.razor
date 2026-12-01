@@ -43,6 +43,40 @@ else
     </div>
     <p data-testid="admin-journeys-used-app">Used an app (connector): <strong>@j.UsedApp</strong> of @j.Accounts accounts, whatever their stage.</p>
 
+    @if (cf is not null && cf.Accounts > 0)
+    {
+        @* 1 Dec 2026 (the owner: "better we master this process now"): connector sign-ups, stage by stage and by the
+           listing their connector URL named (?ref=). *@
+        <h2>Connector sign-ups</h2>
+        <p class="muted" data-testid="admin-connector-note">Accounts that came through an app: an entry at the apps' sign-in page, an app connected, or an app action. Tools listed and the listing are recorded since 1 Dec 2026; before that the listing shows as "not tracked".</p>
+        <div class="funnel" data-testid="admin-connector-funnel">
+            @foreach (var st in cf.Stages)
+            {
+                <div class="step" data-testid="admin-connector-stage" data-stage="@st.Stage">
+                    <span class="name">@st.Stage</span>
+                    <span class="track"><span style="width:@(st.Reached * 100 / cf.Accounts)%"></span></span>
+                    <span class="num">@st.Reached reached · @st.StoppedHere stopped here</span>
+                </div>
+            }
+        </div>
+        <table class="cards" data-testid="admin-connector-sources">
+            <thead><tr><th>Came from</th><th class="num">Accounts</th><th class="num">Connected</th><th class="num">Tools listed</th><th class="num">First tool call</th><th class="num">First document</th></tr></thead>
+            <tbody>
+                @foreach (var r in cf.BySource)
+                {
+                    <tr data-testid="admin-connector-source" data-ref="@r.Ref">
+                        <td data-label="Came from" title="@r.Ref">@r.Name</td>
+                        <td data-label="Accounts" class="num">@r.Accounts</td>
+                        <td data-label="Connected" class="num">@r.Connected</td>
+                        <td data-label="Tools listed" class="num">@r.ToolsListed</td>
+                        <td data-label="First tool call" class="num">@r.ToolCall</td>
+                        <td data-label="First document" class="num">@r.Document</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
     <h2>Accounts</h2>
     <div class="filters" data-testid="admin-journeys-stage-filter">
         <button class="@(stage is null ? "on" : "")" @onclick="() => stage = null" data-testid="admin-journeys-stage-option" data-stage="all">All stages (@j.Rows.Count)</button>
@@ -83,11 +117,13 @@ else
     private string sort = "stage";
     private bool descending = true;
     private Journeys? j;
+    private ConnectorFunnel? cf;
 
     protected override async Task OnInitializedAsync()
     {
         days = Days is 30 ? 30 : 7;
         j = await Journeys.JourneysAsync(days, filter);
+        cf = await Journeys.ConnectorFunnelAsync(days, filter);
     }
 
     private void Sort(string by)
@@ -115,5 +151,6 @@ else
     {
         days = d; filter = f; stage = null;
         j = await Journeys.JourneysAsync(days, filter);
+        cf = await Journeys.ConnectorFunnelAsync(days, filter);
     }
 }

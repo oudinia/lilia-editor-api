@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ModelContextProtocol;
 using Lilia.Api.Features.Steps.Contracts;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -38,6 +41,92 @@ public static class ConnectorSteps
             }
         }
     };
+
+    /// <summary>
+    /// The tool list an app loaded, once per visit (1 Dec 2026: six of eight connector sign-ups connected Claude, which
+    /// listed the tools and never called one): the client's name, how many tools, and the answer's size in bytes.
+    /// </summary>
+    public static McpRequestHandler<ListToolsRequestParams, ListToolsResult> ListToolsFilter(
+        McpRequestHandler<ListToolsRequestParams, ListToolsResult> next) => async (request, ct) =>
+    {
+        var result = await next(request, ct);
+        try
+        {
+            Listed(request.Services, request.User, request.Server?.ClientInfo?.Name, StepKinds.ConnectorToolsListed, "tools", result.Tools.Count,
+                () => JsonSerializer.SerializeToUtf8Bytes(result, McpJsonUtilities.DefaultOptions).Length);
+        }
+        catch
+        {
+            // A step is never worth a failed list.
+        }
+        return result;
+    };
+
+    /// <summary>The prompt list an app loaded, once per visit.</summary>
+    public static McpRequestHandler<ListPromptsRequestParams, ListPromptsResult> ListPromptsFilter(
+        McpRequestHandler<ListPromptsRequestParams, ListPromptsResult> next) => async (request, ct) =>
+    {
+        var result = await next(request, ct);
+        try
+        {
+            Listed(request.Services, request.User, request.Server?.ClientInfo?.Name, StepKinds.ConnectorPromptsListed, "prompts", result.Prompts.Count,
+                () => JsonSerializer.SerializeToUtf8Bytes(result, McpJsonUtilities.DefaultOptions).Length);
+        }
+        catch
+        {
+        }
+        return result;
+    };
+
+    /// <summary>
+    /// Keeps the client's name from <c>initialize</c> (or a request's <c>_meta</c> clientInfo) per person and app: the
+    /// server runs stateless, so a later <c>tools/list</c> on an initialize-handshake revision doesn't carry it.
+    /// </summary>
+    public static McpMessageHandler RememberClient(McpMessageHandler next) => async (context, ct) =>
+    {
+        try
+        {
+            if (context.JsonRpcMessage is JsonRpcRequest { Method: "initialize" or "server/discover" } rpc
+                && StepSession.UserIdOf(context.User) is { } userId
+                && ClientNameIn(rpc.Params) is { } name
+                && context.Services?.GetService<StepCoalescer>() is { } memory)
+                memory.Remember(ClientKey(userId, context.User), name);
+        }
+        catch
+        {
+        }
+        await next(context, ct);
+    };
+
+    internal static void Listed(IServiceProvider? services, System.Security.Claims.ClaimsPrincipal? user, string? clientName, string kind, string what,
+        int count, Func<int> bytes)
+    {
+        var userId = StepSession.UserIdOf(user);
+        if (userId is null || services?.GetService<IUserSteps>() is not { } steps || services.GetService<StepCoalescer>() is not { } memory) return;
+        var http = services.GetService<IHttpContextAccessor>()?.HttpContext;
+        var session = http is not null ? services.GetService<StepSession>()?.Resolve(http, steps)?.SessionId : null;
+        if (!memory.Allow($"{kind}|{userId}|{session}", TimeSpan.FromHours(12))) return;
+        var name = Clean(clientName) ?? memory.Remember(ClientKey(userId, user), null)
+            ?? DeviceClass.AppOf(http?.Request.Headers.UserAgent.ToString());
+        steps.Record(new StepEntry(userId, kind, "/api/mcp", null, null, $"client={name}; {what}={count}; bytes={bytes()}"));
+    }
+
+    private static string ClientKey(string userId, System.Security.Claims.ClaimsPrincipal? user) =>
+        $"clientname|{userId}|{user?.FindFirst("client_id")?.Value}";
+
+    /// <summary>clientInfo.name from initialize's params, or from <c>_meta["io.modelcontextprotocol/clientInfo"]</c>.</summary>
+    internal static string? ClientNameIn(JsonNode? parameters)
+    {
+        var name = parameters?["clientInfo"]?["name"] ?? parameters?["_meta"]?["io.modelcontextprotocol/clientInfo"]?["name"];
+        return name is JsonValue v && v.TryGetValue<string>(out var s) ? Clean(s) : null;
+    }
+
+    /// <summary>A client's name, kept only when it is short plain text (letters, digits, space, dot, dash, underscore).</summary>
+    internal static string? Clean(string? name)
+    {
+        var n = name?.Trim();
+        return n is { Length: > 0 and <= 40 } && n.All(c => char.IsAsciiLetterOrDigit(c) || c is ' ' or '.' or '-' or '_') ? n : null;
+    }
 
     /// <summary>A tool's name as the server knows them (lowercase words and underscores), else "unknown".</summary>
     internal static string ToolName(string? name) =>

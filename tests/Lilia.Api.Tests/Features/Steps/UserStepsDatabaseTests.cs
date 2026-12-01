@@ -161,4 +161,81 @@ public class UserStepsDatabaseTests : IntegrationTestBase
         (await check.UserSteps.CountAsync(s => s.UserId == user)).Should().Be(0);
         (await check.UserStepDays.CountAsync(d => d.UserId == user)).Should().Be(0);
     }
+
+    // ── Connector sign-ups (1 Dec 2026) ────────────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task One_app_connecting_is_one_step_whatever_ref_a_later_call_carried_and_the_ref_reaches_an_authorize_entry()
+    {
+        var user = NewUser("conn");
+        var other = NewUser("conn2");
+        await using var db = CreateDbContext();
+        db.UserSteps.AddRange(
+            new UserStep { UserId = user, At = DateTime.UtcNow.AddMinutes(-2), Kind = StepKinds.Entry, Source = StepSources.Web, Route = "/oauth/authorize" },
+            new UserStep { UserId = other, At = DateTime.UtcNow.AddMinutes(-2), Kind = StepKinds.Entry, Source = StepSources.Web, Route = "/oauth/authorize", Detail = "from=claude.ai" });
+        await db.SaveChangesAsync();
+        UserStepQueue.QueuedStep Connected(string u, string r) => new(new UserStep
+        {
+            UserId = u, At = DateTime.UtcNow, Kind = StepKinds.ConnectorConnected, Source = StepSources.Connector, Detail = $"Claude (abc); ref={r}",
+        }, true);
+
+        (await UserStepWriter.WriteAsync(db, [Connected(user, "glama"), Connected(other, "site")], default)).Should().Be(2);
+        (await UserStepWriter.WriteAsync(db, [Connected(user, "direct")], default)).Should().Be(0, "the same app, seen again after a restart");
+
+        await using var check = CreateDbContext();
+        (await check.UserSteps.SingleAsync(s => s.UserId == user && s.Kind == StepKinds.Entry)).Detail.Should().Be("ref=glama");
+        (await check.UserSteps.SingleAsync(s => s.UserId == other && s.Kind == StepKinds.Entry)).Detail.Should().Be("from=claude.ai; ref=site");
+    }
+
+    [Fact]
+    public async Task The_entry_takes_the_ref_from_the_authorize_page_s_resource()
+    {
+        var user = NewUser("res");
+        await SeedUserAsync(user);
+        (await CreateClientAs(user).PostAsJsonAsync("/api/me/steps/entry",
+            new { path = "/oauth/authorize", resource = "https://editor.liliaeditor.com/api/mcp?ref=glama" })).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        var steps = await StepsOf(user, s => s.Any(x => x.Kind == StepKinds.Entry));
+        steps.Single(s => s.Kind == StepKinds.Entry).Should().BeEquivalentTo(new { Route = "/oauth/authorize", Detail = "ref=glama" });
+    }
+
+    private static HttpRequestMessage Rpc(string url, string body) => new(HttpMethod.Post, url)
+    {
+        Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+        Headers =
+        {
+            Accept = { new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"), new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream") },
+        },
+    };
+
+    [Fact]
+    public async Task The_connector_url_with_a_ref_works_like_the_plain_one()
+    {
+        var anonymous = CreateAnonymousClient();
+        var challenge = await anonymous.SendAsync(Rpc("/api/mcp?ref=glama", """{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"""));
+        challenge.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        challenge.Headers.WwwAuthenticate.ToString().Should().Contain("/.well-known/oauth-protected-resource/api/mcp\"");
+        var metadata = await anonymous.GetAsync("/.well-known/oauth-protected-resource/api/mcp?ref=glama");
+        metadata.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await metadata.Content.ReadAsStringAsync()).Should().Contain("/api/mcp\"");
+
+        var user = NewUser("mcp");
+        await SeedUserAsync(user);
+        var app = CreateClientAs(user);
+        app.DefaultRequestHeaders.Add("X-Test-ClientId", "connected-app-test-claude-1234");
+        app.DefaultRequestHeaders.UserAgent.ParseAdd("Claude-User/1.0");
+        var init = await app.SendAsync(Rpc("/api/mcp?ref=glama",
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-ai","version":"0.1"}}}"""));
+        init.StatusCode.Should().Be(HttpStatusCode.OK);
+        for (var i = 0; i < 2; i++)
+        {
+            var list = await app.SendAsync(Rpc("/api/mcp?ref=glama", """{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"""));
+            list.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await list.Content.ReadAsStringAsync()).Should().Contain("create_document");
+        }
+
+        var steps = await StepsOf(user, s => s.Any(x => x.Kind == StepKinds.ConnectorToolsListed) && s.Any(x => x.Kind == StepKinds.ConnectorConnected));
+        steps.Single(s => s.Kind == StepKinds.ConnectorConnected).Detail.Should().Be("Claude (-claude-1234); ref=glama");
+        var listed = steps.Where(s => s.Kind == StepKinds.ConnectorToolsListed).Should().ContainSingle("once per visit").Subject;
+        listed.Detail.Should().MatchRegex(@"^client=claude-ai; tools=\d+; bytes=\d+$");
+    }
 }

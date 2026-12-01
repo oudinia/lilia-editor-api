@@ -30,6 +30,11 @@ else if (s is not null)
             </li>
         }
     </ol>
+    @if (s.ConnectorPath is not null)
+    {
+        @* 1 Dec 2026: the app path in one line (where from, connected, tools loaded, first tool call or none). *@
+        <p class="story-path" data-testid="admin-story-connector-path"><strong>Through an app:</strong> @s.ConnectorPath</p>
+    }
     @* 1 Dec 2026 (launch-bot #305): with no steps, one explanation right under the cards, not a second message below
        that read as a contradiction. *@
     @if (s.Days.Count == 0)
