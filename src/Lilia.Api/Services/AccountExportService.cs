@@ -127,6 +127,13 @@ public class AccountExportService
                         skipped.Add(d.Title);
                     }
                 }
+                // The person's steps (1 Dec 2026, Oussama: "Yes, add them"): what Lilia recorded of their visits, connector
+                // calls and errors, with the daily summaries. Route templates and short details only, as stored.
+                var steps = await _db.UserSteps.AsNoTracking().Where(s => s.UserId == job.UserId).OrderBy(s => s.At)
+                    .Select(s => new { s.At, s.Kind, s.Source, s.Route, s.Status, s.DurationMs, s.Detail, s.SessionId }).ToListAsync(ct);
+                var days = await _db.UserStepDays.AsNoTracking().Where(d => d.UserId == job.UserId).OrderBy(d => d.Day)
+                    .Select(d => new { d.Day, d.Kind, d.Count, d.Errors, d.TotalMs }).ToListAsync(ct);
+                Write(zip, "activity.json", JsonSerializer.Serialize(new { steps, dailySummaries = days }, Json));
                 Write(zip, "README.txt", Readme(user.Email, docs.Count, skipped));
             }
 
@@ -180,6 +187,8 @@ public class AccountExportService
         Lilia export for {email}, made {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC.
 
         account.json                     your profile
+        activity.json                    what Lilia recorded of your use: visits, connector calls, errors, timings
+                                         (kept 30 days, errors and first steps 90; daily summaries 90)
         documents/<title>/document.json  each document as Lilia stores it: blocks, settings, bibliography
         documents/<title>/latex/         the same document as a LaTeX project (main.tex, .bib, images)
 

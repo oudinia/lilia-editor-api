@@ -40,6 +40,13 @@ public class AccountExportTests : IntegrationTestBase
         var doc = await SeedDocumentAsync(id, "Thesis: chapter 1");
         await SeedBlockAsync(doc.Id, "paragraph", """{"text":"Hello world."}""");
         await SeedDocumentAsync(id, "Thesis: chapter 1"); // same title: its own folder
+        await using (var db = CreateDbContext())
+        {
+            // 1 Dec 2026: the person's recorded steps go into the export too.
+            db.UserSteps.Add(new Lilia.Core.Entities.UserStep { UserId = id, At = DateTime.UtcNow.AddHours(-1), Kind = "session.start", Source = "web", Detail = "desktop · Chrome" });
+            db.UserSteps.Add(new Lilia.Core.Entities.UserStep { UserId = $"other-{id}", At = DateTime.UtcNow, Kind = "session.start", Source = "web", Detail = "someone else" });
+            await db.SaveChangesAsync();
+        }
         var client = CreateClientAs(id, $"{id}@lilia.test", "Ada");
 
         (await client.GetAsync("/api/me/export")).StatusCode.Should().Be(HttpStatusCode.NoContent);
@@ -62,6 +69,15 @@ public class AccountExportTests : IntegrationTestBase
         names.Should().Contain(n => n.Contains("/latex/") && n.EndsWith(".tex"));
         using (var reader = new StreamReader(zip.GetEntry("account.json")!.Open()))
             (await reader.ReadToEndAsync()).Should().Contain(id);
+        using (var reader = new StreamReader(zip.GetEntry("activity.json")!.Open()))
+        {
+            var activity = JsonDocument.Parse(await reader.ReadToEndAsync()).RootElement;
+            var details = activity.GetProperty("steps").EnumerateArray()
+                .Select(e => e.GetProperty("Detail").ValueKind == JsonValueKind.String ? e.GetProperty("Detail").GetString() : null).ToList();
+            details.Should().Contain("desktop · Chrome", "the person's own step is there");
+            details.Should().NotContain("someone else", "another person's steps are not");
+            activity.GetProperty("dailySummaries").GetArrayLength().Should().Be(0);
+        }
 
         var stranger = CreateClientAs($"stranger-{Guid.NewGuid():N}"[..20]);
         (await stranger.GetAsync($"/api/me/export/{jobId}/download")).StatusCode.Should().Be(HttpStatusCode.NotFound);
