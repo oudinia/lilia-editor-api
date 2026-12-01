@@ -335,7 +335,7 @@ public sealed class LiliaMcpWriteTools(
 
     // Paste → LaTeX, phase 3 (11 Nov 2026): move a paper over section by section, each one checked.
     [McpServerTool(Name = "paste_content", Title = "Paste text into a document", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("Paste any text into a document where asked: LaTeX (a fragment or a whole paper), Markdown or plain text, or Lilia text. Lilia reads it as its Import → Paste does, adds the blocks after afterId (or at the end), checks that the document still compiles, and returns the new block ids, the verdict (problems on the pasted blocks) and, unless it was LaTeX, its LaTeX. The way to move a paper over section by section: paste a section, read the verdict, fix with edit_block, paste the next after the last block added. The rest of the document and its settings are left as they are.")]
+    [Description("Add text to an existing Lilia document where asked (notes, a section, a whole paper): LaTeX, Markdown or plain text, or Lilia text. Lilia reads it as its Import → Paste does, adds the blocks after afterId (or at the end), checks that the document still compiles, and returns the new block ids, the verdict (problems on the pasted blocks) and, unless it was LaTeX, its LaTeX. The way to move a paper over section by section: paste a section, read the verdict, fix with edit_block, paste the next after the last block added. The rest of the document and its settings are left as they are.")]
     public Task<object> PasteContent(
         [Description("The document id.")] string documentId,
         [Description("The text to paste.")] string content,
@@ -486,7 +486,7 @@ public sealed class LiliaMcpWriteTools(
     };
 
     [McpServerTool(Name = "create_document", Title = "Create a document", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("Create a new document owned by the author, optionally with a first draft in LaTeX (as rewrite_document). Kinds: article (default), report, book. Returns its id and address; then edit it with the other tools.")]
+    [Description("Create a new academic document (paper, report, thesis) in Lilia, owned by the author, optionally with a first draft in LaTeX (as rewrite_document). Kinds: article (default), report, book. Returns its id and address; then edit it with the other tools.")]
     public async Task<object> CreateDocument(
         [Description("The document's title.")] string title,
         [Description("Optional first draft in LaTeX, e.g. \"\\section{Introduction} Text.\".")] string? content = null,
@@ -558,7 +558,7 @@ public sealed class LiliaMcpWriteTools(
     }
 
     [McpServerTool(Name = "import_document", Title = "Import a file", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("Import a file you have as a new Lilia document: .tex, .md or .lml as text; .docx, an Overleaf project .zip, a .pdf, or a scanned page as .jpg or .png (a photo of handwritten maths notes) as base64. Up to 10 MB. A zip's \\input files are read as one document, its images and .bib kept with it. Lilia's importer runs as for a dropped file (no review step). Text, Word and zip files answer at once with the new document's id and address. A PDF or an image is read into LaTeX by Lilia's maths OCR, which takes up to about two minutes: the reply is an importId at once; call import_status with it every 10 to 20 seconds until it says done (the document) or failed (the reason). PDFs and images use the author's plan's monthly PDF pages (an image counts as one page), not the day's connector actions; a refusal says which limit and what is left. Then get_outline, check_document. When the file is with the author rather than with you, use start_import.")]
+    [Description("Import an existing paper, thesis or notes from a file you have as a new Lilia document: .tex, .md or .lml as text; .docx, an Overleaf project .zip, a .pdf, or a scanned page as .jpg or .png (a photo of handwritten maths notes) as base64. Up to 10 MB. A zip's \\input files are read as one document, its images and .bib kept with it. Lilia's importer runs as for a dropped file (no review step). Text, Word and zip files answer at once with the new document's id and address. A PDF or an image is read into LaTeX by Lilia's maths OCR, which takes up to about two minutes: the reply is an importId at once; call import_status with it every 10 to 20 seconds until it says done (the document) or failed (the reason). PDFs and images use the author's plan's monthly PDF pages (an image counts as one page), not the day's connector actions; a refusal says which limit and what is left. Then get_outline, check_document. When the file is with the author rather than with you, use start_import.")]
     public async Task<object> ImportDocument(
         [Description("The file name, e.g. paper.tex, thesis.docx, notes.md, notes.lml, paper.pdf, notes-scan.jpg. Its extension gives the format unless format is set.")] string filename,
         [Description("The file: its text for .tex, .md and .lml; base64 for .docx, .zip, .pdf, .jpg and .png (a data: prefix is fine).")] string content,

@@ -55,6 +55,20 @@
       "preheader": "Tu cuenta está lista."
     }
   },
+  "welcome_connector": {
+    "en": {
+      "subject": "Welcome to Lilia",
+      "preheader": "Your account is ready. Here is what to ask first."
+    },
+    "fr": {
+      "subject": "Bienvenue sur Lilia",
+      "preheader": "Votre compte est prêt. Voici quoi demander en premier."
+    },
+    "es": {
+      "subject": "Te damos la bienvenida a Lilia",
+      "preheader": "Tu cuenta está lista. Esto es lo primero que puedes pedir."
+    }
+  },
   "export": {
     "en": {
       "subject": "Your Lilia export is ready",

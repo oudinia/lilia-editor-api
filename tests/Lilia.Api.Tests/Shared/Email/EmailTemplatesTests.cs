@@ -17,7 +17,7 @@ public class EmailTemplatesTests
     };
 
     [Theory]
-    [InlineData("welcome"), InlineData("verify"), InlineData("signin"), InlineData("reset")]
+    [InlineData("welcome"), InlineData("welcome_connector"), InlineData("verify"), InlineData("signin"), InlineData("reset")]
     public void Every_language_fills_every_variable(string key)
     {
         foreach (var lang in EmailTemplates.Languages)
@@ -53,6 +53,27 @@ public class EmailTemplatesTests
         var nameless = EmailTemplates.Render("welcome", "en", Values(firstName: null));
         nameless.Text.Should().Contain("Welcome to Lilia\n").And.NotContain("Lilia, ");
         nameless.Subject.Should().Be("Welcome to Lilia");
+    }
+
+    // 1 Dec 2026: an account that began in an AI app's connect flow gets three requests to try there; the editor second.
+    [Fact]
+    public void The_connector_welcome_gives_the_three_requests_and_keeps_the_editor_link()
+    {
+        var en = EmailTemplates.Render("welcome_connector", "en", Values());
+        en.Subject.Should().Be("Welcome to Lilia");
+        foreach (var request in Lilia.Api.Mcp.LiliaMcpPrompts.FirstRequests)
+        {
+            en.Text.Should().Contain("- " + request, "the same requests as the get_started prompt and the consent page");
+            en.Html.Should().Contain(System.Net.WebUtility.HtmlEncode(request));
+        }
+        en.Text.Should().Contain("You can also write in the editor:\nhttps://editor.liliaeditor.com/auth/callback?token=a&b");
+        en.Html.Should().NotContain(">Open Lilia</a>", "the editor is a second line, not the main button");
+        en.Html.Should().Contain("Your account is ready. Here is what to ask first.", "its own preheader");
+        EmailTemplates.Render("welcome_connector", "fr", Values()).Text.Should().Contain("Bienvenue sur Lilia, Nadia")
+            .And.Contain("Crée un document Lilia intitulé Mon article");
+        EmailTemplates.Render("welcome_connector", "es", Values()).Text.Should().Contain("Crea un documento de Lilia llamado Mi artículo");
+        // The usual welcome is unchanged.
+        EmailTemplates.Render("welcome", "en", Values()).Html.Should().Contain(">Open Lilia</a>").And.NotContain("Import this LaTeX");
     }
 
     [Fact]

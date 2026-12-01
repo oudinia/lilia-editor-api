@@ -338,9 +338,12 @@ public class EmailService : IEmailService
         return SendAccountEmailAsync(toEmail, email.Subject, email.Html, email.Text);
     }
 
-    /// <summary>Welcome to Lilia: once per account, after its address is known to be real (OnboardingService).</summary>
-    public Task SendWelcomeAsync(string toEmail, string? firstName, string? locale)
-        => SendTemplateAsync("welcome", toEmail, locale, _settings.BaseUrl.TrimEnd('/') + "/", firstName);
+    /// <summary>
+    /// Welcome to Lilia: once per account, after its address is known to be real (OnboardingService). An account that
+    /// began in an AI app's connect flow gets <c>welcome_connector</c>: three requests to try in that app, the editor second.
+    /// </summary>
+    public Task SendWelcomeAsync(string toEmail, string? firstName, string? locale, bool fromConnector = false)
+        => SendTemplateAsync(fromConnector ? "welcome_connector" : "welcome", toEmail, locale, _settings.BaseUrl.TrimEnd('/') + "/", firstName);
 
     /// <summary>
     /// The day-3 tip (Olivia, 21 Oct): three ways to start, sent once to someone who hasn't. Its
