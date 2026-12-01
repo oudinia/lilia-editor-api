@@ -910,10 +910,15 @@ builder.Services.AddMcpServer(o =>
     .WithTools<Lilia.Api.Mcp.LiliaMcpAccountTools>()
     .WithPrompts<Lilia.Api.Mcp.LiliaMcpPrompts>()
     // Free's daily connector allowance (5 Nov 2026): a refused call is a tool error the assistant reads out.
+    // The client's name from initialize, for the tool-list step (the server is stateless; 1 Dec 2026).
+    .WithMessageFilters(f => f.AddIncomingFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.RememberClient))
     .WithRequestFilters(f => f
         // Each call as a step of the person's journey (30 Nov 2026): first, so it sees refused calls too.
         .AddCallToolFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.Filter)
         .AddCallToolFilter(Lilia.Api.Mcp.ConnectorAllowance.Filter)
+        // The tool and prompt lists an app loaded, once per visit (1 Dec 2026, Features/Steps).
+        .AddListToolsFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.ListToolsFilter)
+        .AddListPromptsFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.ListPromptsFilter)
         // The published schema of set_document_settings.settings says "type": "object" (api#700, directory tool check).
         .AddListToolsFilter(Lilia.Api.Mcp.McpToolSchemaFixes.Filter));
 builder.Services.AddScoped<Lilia.Api.Mcp.ConnectorAllowance>();

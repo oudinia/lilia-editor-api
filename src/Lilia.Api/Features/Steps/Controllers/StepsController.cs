@@ -15,7 +15,8 @@ namespace Lilia.Api.Features.Steps.Controllers;
 [Authorize]
 public sealed class StepsController(IUserSteps steps, StepCoalescer coalescer) : ControllerBase
 {
-    public sealed record EntryRequest(string? Path, string? UtmSource, string? Ref, string? ReferrerHost);
+    /// <param name="Resource">The authorize page's <c>resource</c> (the connector URL an app was given): only its <c>?ref=</c> is kept (1 Dec 2026).</param>
+    public sealed record EntryRequest(string? Path, string? UtmSource, string? Ref, string? ReferrerHost, string? Resource = null);
 
     [HttpPost("entry")]
     public IActionResult Entry([FromBody] EntryRequest? request)
@@ -24,7 +25,7 @@ public sealed class StepsController(IUserSteps steps, StepCoalescer coalescer) :
         if (string.IsNullOrEmpty(userId)) return Unauthorized();
         var path = StepEntryPoint.Path(request?.Path);
         if (path is null) return BadRequest(new { message = "path must be a page path, like /connect" });
-        var detail = StepEntryPoint.Detail(request?.UtmSource, request?.Ref, request?.ReferrerHost);
+        var detail = StepEntryPoint.Detail(request?.UtmSource, request?.Ref ?? ConnectorRef.FromUrl(request?.Resource), request?.ReferrerHost);
         // Once: a second tab posting the same entry is not a second arrival.
         if (coalescer.Allow($"entry|{userId}", TimeSpan.FromDays(1)))
             steps.Record(new StepEntry(userId, StepKinds.Entry, Route: path, Detail: detail));

@@ -45,8 +45,13 @@ public sealed partial class StepSession(StepCoalescer coalescer)
         if (coalescer.Allow($"session|{userId}|{sessionId}", TimeSpan.FromDays(1)))
             steps.Record(new StepEntry(userId, StepKinds.SessionStart, Detail: connector ? DeviceClass.AppOf(agent) : DeviceClass.Of(agent),
                 Source: source, SessionId: sessionId));
+        // Where the app was found: the connector URL published per listing carries ?ref= (1 Dec 2026). Kept from the first
+        // request that carried it, per app and person, in case an app drops the query later; none → "direct".
+        var refSeen = connector ? ConnectorRef.Parse(http.Request.Query["ref"].FirstOrDefault()) : null;
+        var reference = clientId is null ? refSeen : coalescer.Remember($"ref|{userId}|{clientId}", refSeen);
         if (clientId is not null && coalescer.Allow($"client|{userId}|{clientId}", TimeSpan.FromDays(7)))
-            steps.Record(new StepEntry(userId, StepKinds.ConnectorConnected, Detail: $"{DeviceClass.AppOf(agent)} ({Short(clientId)})",
+            steps.Record(new StepEntry(userId, StepKinds.ConnectorConnected,
+                Detail: $"{DeviceClass.AppOf(agent)} ({Short(clientId)}); ref={reference ?? ConnectorRef.Direct}",
                 Source: source, SessionId: sessionId, OnlyIfFirst: true));
         return info;
     }

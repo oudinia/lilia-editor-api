@@ -323,4 +323,81 @@ public class AdminJourneysTests(AdminFixture fx)
         var html = await Client().GetStringAsync("/compiles?days=30");
         html.Should().Contain("of the last 30 days").And.Contain("Failed compiles, last 30 days").And.NotContain("last 7 days");
     }
+
+    // ── Connector sign-ups (1 Dec 2026) ────────────────────────────────────────────────────────────────────────────
+
+    private async Task<string> SeedAppPersonAsync(string tag, string reference, bool call, bool document)
+    {
+        var id = $"user-live-{tag}-{Guid.NewGuid():N}"[..30];
+        var t0 = DateTime.UtcNow.AddHours(-2);
+        await using var db = fx.CreateDbContext();
+        db.Users.Add(new User { Id = id, Email = $"{id}@example.org", CreatedAt = t0, UpdatedAt = t0 });
+        UserStep Step(int minutes, string kind, string source, string? detail, string? route = null, string session = "srv-1") =>
+            new() { UserId = id, At = t0.AddMinutes(minutes), Kind = kind, Source = source, Detail = detail, Route = route, SessionId = session };
+        db.UserSteps.AddRange(
+            Step(0, "entry", "web", $"ref={reference}", "/oauth/authorize", "tab-1"),
+            Step(1, "session.start", "connector", "Claude"),
+            Step(1, "connector.connected", "connector", $"Claude (abc); ref={reference}"),
+            Step(1, "connector.tools_listed", "connector", "client=ClaudeAI; tools=36; bytes=48211", "/api/mcp"),
+            Step(1, "connector.prompts_listed", "connector", "client=ClaudeAI; prompts=3; bytes=900", "/api/mcp"));
+        if (call) db.UserSteps.Add(Step(4, "connector.call", "connector", "create_document: ok", "/api/mcp"));
+        if (document) db.Documents.Add(new Document { Id = Guid.NewGuid(), OwnerId = id, Title = "x", CreatedAt = t0.AddMinutes(4), UpdatedAt = t0.AddMinutes(4) });
+        await db.SaveChangesAsync();
+        return id;
+    }
+
+    [Fact]
+    public async Task A_story_says_the_app_path_from_the_listing_to_the_first_tool_call_or_none()
+    {
+        var silent = await SeedAppPersonAsync("path1", "glama", call: false, document: false);
+        var busy = await SeedAppPersonAsync("path2", "site", call: true, document: true);
+        using var scope = fx.Factory.Services.CreateScope();
+
+        var story = (await Journeys(scope).StoryAsync(silent))!;
+        story.ConnectorPath.Should().Be("Came from Glama → Connected Claude (first time) → Claude loaded 36 tools → no tool call yet");
+        var lines = story.Days.SelectMany(d => d.Sessions).SelectMany(v => v.Lines).ToList();
+        lines.Select(l => l.Text).Should().Contain("Connected Claude (first time), came from Glama")
+            .And.Contain("Claude loaded 36 tools and 3 prompts (client ClaudeAI, 47 KB)")
+            .And.NotContain(l => l.StartsWith("Claude loaded 3 prompts"), "the prompt list joins the tool list's line");
+        lines.Single(l => l.Text.StartsWith("Connected Claude")).Title.Should().Be("App registration …abc");
+
+        (await Journeys(scope).StoryAsync(busy))!.ConnectorPath.Should()
+            .Be("Came from Lilia's site → Connected Claude (first time) → Claude loaded 36 tools → first tool call 3 min later: create_document");
+        (await Client().GetStringAsync($"/users/{silent}/story")).Should().Contain("data-testid=\"admin-story-connector-path\"");
+    }
+
+    [Fact]
+    public async Task The_connector_funnel_counts_app_sign_ups_by_stage_and_by_listing()
+    {
+        var refA = $"t-{Guid.NewGuid():N}"[..10];
+        var refB = $"t-{Guid.NewGuid():N}"[..10];
+        using var scope = fx.Factory.Services.CreateScope();
+        var before = await Journeys(scope).ConnectorFunnelAsync(7, AccountFilter.Real);
+        await SeedAppPersonAsync("fun1", refA, call: false, document: false);
+        await SeedAppPersonAsync("fun2", refA, call: false, document: false);
+        await SeedAppPersonAsync("fun3", refB, call: true, document: true);
+        await using (var db = fx.CreateDbContext())
+        {
+            var web = $"user-live-web-{Guid.NewGuid():N}"[..30];
+            db.Users.Add(new User { Id = web, Email = $"{web}@example.org", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
+            db.UserSteps.Add(new UserStep { UserId = web, At = DateTime.UtcNow, Kind = "editor.edit", Source = "web", SessionId = "tab-w" });
+            await db.SaveChangesAsync();
+        }
+
+        var after = await Journeys(scope).ConnectorFunnelAsync(7, AccountFilter.Real);
+
+        (after.Accounts - before.Accounts).Should().Be(3, "a web-only account is not a connector sign-up");
+        int Reached(ConnectorFunnel f, string stage) => f.Stages.Single(st => st.Stage == stage).Reached;
+        int Stopped(ConnectorFunnel f, string stage) => f.Stages.Single(st => st.Stage == stage).StoppedHere;
+        (Reached(after, "Connected") - Reached(before, "Connected")).Should().Be(3);
+        (Reached(after, "Tools listed") - Reached(before, "Tools listed")).Should().Be(3);
+        (Reached(after, "First tool call") - Reached(before, "First tool call")).Should().Be(1);
+        (Stopped(after, "Tools listed") - Stopped(before, "Tools listed")).Should().Be(2, "listed the tools, never called one");
+        (Stopped(after, "First document") - Stopped(before, "First document")).Should().Be(1);
+        after.BySource.Single(r => r.Ref == refA).Should().BeEquivalentTo(new { Accounts = 2, Connected = 2, ToolsListed = 2, ToolCall = 0, Document = 0 });
+        after.BySource.Single(r => r.Ref == refB).Should().BeEquivalentTo(new { Accounts = 1, ToolCall = 1, Document = 1 });
+
+        var html = await Client().GetStringAsync("/journeys");
+        html.Should().Contain("data-testid=\"admin-connector-funnel\"").And.MatchRegex("<table class=\"cards\"[^>]*data-testid=\"admin-connector-sources\"");
+    }
 }

@@ -21,8 +21,10 @@ public sealed record KindCount(string Kind, int Count, int Errors);
 /// <param name="Missing">What the card says when not reached, when "not yet" would mislead ("Connected Claude, no tool call yet").</param>
 public sealed record FunnelBadge(string Label, DateTime? At, string? After, string? Missing = null);
 
+/// <param name="ConnectorPath">For a person who came through an app: "Came from Glama → Connected Claude (first time) → Claude
+/// loaded 36 tools → no tool call yet" (1 Dec 2026); null otherwise.</param>
 public sealed record UserStory(string UserId, string Email, bool Test, DateTime CreatedAt, IReadOnlyList<FunnelBadge> Funnel,
-    IReadOnlyList<StoryDay> Days, IReadOnlyList<SummaryDay> Older);
+    IReadOnlyList<StoryDay> Days, IReadOnlyList<SummaryDay> Older, string? ConnectorPath = null);
 
 public sealed record StageCount(string Stage, int Reached, int StoppedHere);
 /// <summary>An account in the cross-user view: its furthest stage (name and index), and whether it used an app (the connector).</summary>
@@ -30,6 +32,12 @@ public sealed record StageCount(string Stage, int Reached, int StoppedHere);
 public sealed record JourneyRow(string UserId, string Email, DateTime CreatedAt, string Furthest, DateTime? LastStep, bool Test, int Stage = 0, bool UsedApp = false,
     string? LastWhat = null);
 public sealed record Journeys(int Days, AccountFilter Filter, int Accounts, IReadOnlyList<StageCount> Stages, IReadOnlyList<JourneyRow> Rows, int UsedApp = 0);
+
+/// <summary>One listing's connector sign-ups at each stage (1 Dec 2026).</summary>
+public sealed record SourceRow(string Ref, string Name, int Accounts, int Connected, int ToolsListed, int ToolCall, int Document);
+
+/// <summary>Connector sign-ups: connected → tools listed → first tool call → first document, overall and per listing.</summary>
+public sealed record ConnectorFunnel(int Days, AccountFilter Filter, int Accounts, IReadOnlyList<StageCount> Stages, IReadOnlyList<SourceRow> BySource);
 
 /// <summary>The week's (or month's) compiles: how many failed, of how many.</summary>
 public sealed record CompileTotals(int Failed, int Total);
@@ -102,7 +110,41 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
             .ToList();
 
         var funnel = await FunnelAsync(db, userId, user.CreatedAt, steps, ct);
-        return new UserStory(user.Id, user.Email, _rule.IsTest(user.Email, user.Id, user.Mark), user.CreatedAt, funnel, days, older);
+        var firstOp = await db.Operations.AsNoTracking().Where(o => o.UserId == userId && o.Source == "connector")
+            .OrderBy(o => o.CreatedAt).Select(o => new { o.CreatedAt, o.Kind }).FirstOrDefaultAsync(ct);
+        return new UserStory(user.Id, user.Email, _rule.IsTest(user.Email, user.Id, user.Mark), user.CreatedAt, funnel, days, older,
+            ConnectorPath(steps, firstOp?.CreatedAt, firstOp?.Kind));
+    }
+
+    /// <summary>
+    /// The app path in one line, for a person who came through an app (1 Dec 2026, the owner: "master this process now"):
+    /// where they came from, the connection, the tool list, and the first tool call or that none came.
+    /// </summary>
+    internal static string? ConnectorPath(IReadOnlyList<UserStep> steps, DateTime? firstOperationAt = null, string? firstOperationKind = null)
+    {
+        var connected = steps.FirstOrDefault(s => s.Kind == "connector.connected");
+        var entry = steps.FirstOrDefault(s => s.Kind == "entry" && (s.Route ?? "").StartsWith("/oauth/authorize", StringComparison.Ordinal));
+        if (connected is null && entry is null) return null;
+        var parts = new List<string>();
+        var reference = StoryText.RefOf(connected?.Detail) ?? StoryText.RefOf(entry?.Detail);
+        if (reference is not null) parts.Add($"Came from {StoryText.RefName(reference)}");
+        else if (entry is not null) parts.Add("Came to the sign-in page for apps");
+        var app = StoryText.Named(StoryText.AppName(connected?.Detail ?? ""));
+        var who = app == "an app" ? "The app" : app;
+        if (connected is not null) parts.Add($"Connected {app} (first time)");
+        if (steps.FirstOrDefault(s => s.Kind == "connector.tools_listed") is { } listed && StoryText.ListedOf(listed.Detail) is { } l)
+            parts.Add($"{who} loaded {l.Count} tools");
+        var call = steps.FirstOrDefault(s => s.Kind == "connector.call");
+        var from = connected?.At ?? entry?.At;
+        if (call is not null)
+        {
+            var tool = (call.Detail ?? "").Split(':')[0];
+            parts.Add(from is { } f && call.At >= f ? $"first tool call {Fmt.Span(call.At - f)} later: {tool}" : $"first tool call: {tool}");
+        }
+        else if (firstOperationAt is { } opAt)
+            parts.Add($"first tool call {Fmt.When(opAt)} ({firstOperationKind}, from the operations log)");
+        else parts.Add("no tool call yet");
+        return string.Join(" → ", parts);
     }
 
     internal sealed record CompileItem(DateTime At, string EventType, bool Success, string? Category, string? Token, int DurationMs, bool? FixedLater);
@@ -130,6 +172,19 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
                 var (text, bad) = StoryText.Describe(s.Kind, s.Source, s.Route, s.Status, s.DurationMs, s.Detail, app);
                 return new Item(s.At, s.SessionId, s.Source, text, bad, s.Kind, StoryText.Tooltip(s.Kind, s.Detail));
             }).ToList();
+
+        // The prompt list joins the tool list's line of the same visit: "Claude loaded 36 tools and 3 prompts" (1 Dec 2026).
+        foreach (var prompts in items.Where(i => i.Kind == "connector.prompts_listed" && i.Session is not null).ToList())
+        {
+            var tools = items.FindIndex(i => i.Kind == "connector.tools_listed" && i.Session == prompts.Session);
+            if (tools < 0) continue;
+            var count = StoryText.ListedOf(steps.First(s => s.Kind == "connector.prompts_listed" && s.SessionId == prompts.Session).Detail)?.Count;
+            if (count is null) continue;
+            var t = items[tools];
+            var cut = t.Text.IndexOf(" tools", StringComparison.Ordinal);
+            items[tools] = t with { Text = cut > 0 ? $"{t.Text[..(cut + 6)]} and {count} prompts{t.Text[(cut + 6)..]}" : t.Text };
+            items.Remove(prompts);
+        }
 
         // Each session's span, to place the compiles (which carry no session) in the one they happened in.
         var spans = items.Where(i => i.Session is not null).GroupBy(i => i.Session!)
@@ -309,6 +364,59 @@ public sealed class AdminJourneys(IDbContextFactory<LiliaDbContext> factory, Tim
             rows.OrderByDescending(r => r.Stage).ThenByDescending(r => r.CreatedAt).ToList(), usedApp);
     }
 
+    // ── Connector sign-ups ──────────────────────────────────────────────────────────────────────────────────────────
+
+    public static readonly string[] ConnectorStages = ["Connected", "Tools listed", "First tool call", "First document"];
+
+    /// <summary>
+    /// The accounts created in the last <paramref name="days"/> days that came through an app (1 Dec 2026): an entry at
+    /// the apps' sign-in page (<c>/oauth/authorize</c>), a <c>connector.connected</c> step, or an app action in the
+    /// operations log (accounts from before the steps). Per stage and per listing ref (the connector URL's <c>?ref=</c>).
+    /// </summary>
+    public async Task<ConnectorFunnel> ConnectorFunnelAsync(int days = 7, AccountFilter filter = AccountFilter.Real, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var since = clock.GetUtcNow().UtcDateTime.AddDays(-days);
+        var users = await _rule.Apply(db.Users.AsNoTracking(), db, filter).Where(u => u.CreatedAt >= since)
+            .Select(u => u.Id).Take(5000).ToListAsync(ct);
+        string[] kinds = ["entry", "connector.connected", "connector.tools_listed", "connector.call"];
+        var steps = (await db.UserSteps.AsNoTracking().Where(s => users.Contains(s.UserId) && kinds.Contains(s.Kind))
+            .Select(s => new { s.UserId, s.Kind, s.Route, s.Detail, s.At }).ToListAsync(ct)).ToLookup(s => s.UserId);
+        var appOps = (await db.Operations.AsNoTracking().Where(o => users.Contains(o.UserId) && o.Source == "connector")
+            .Select(o => o.UserId).Distinct().ToListAsync(ct)).ToHashSet();
+        var withDocs = (await db.Documents.IgnoreQueryFilters().AsNoTracking().Where(d => users.Contains(d.OwnerId) && !d.IsPlayground)
+            .Select(d => d.OwnerId).Distinct().ToListAsync(ct)).ToHashSet();
+
+        var reached = new int[ConnectorStages.Length];
+        var stopped = new int[ConnectorStages.Length];
+        var bySource = new Dictionary<string, int[]>();
+        var accounts = 0;
+        foreach (var id in users)
+        {
+            var mine = steps[id].OrderBy(s => s.At).ToList();
+            var entry = mine.FirstOrDefault(s => s.Kind == "entry" && (s.Route ?? "").StartsWith("/oauth/authorize", StringComparison.Ordinal));
+            var connected = mine.FirstOrDefault(s => s.Kind == "connector.connected");
+            var called = mine.Any(s => s.Kind == "connector.call") || appOps.Contains(id);
+            if (entry is null && connected is null && !called) continue;
+            accounts++;
+            var at = new[] { connected is not null || called, mine.Any(s => s.Kind == "connector.tools_listed"), called, withDocs.Contains(id) };
+            var furthest = -1;
+            for (var i = 0; i < at.Length; i++)
+                if (at[i]) { reached[i]++; furthest = i; }
+            if (furthest >= 0) stopped[furthest]++;
+            var reference = StoryText.RefOf(connected?.Detail) ?? StoryText.RefOf(entry?.Detail) ?? "not-tracked";
+            if (!bySource.TryGetValue(reference, out var row)) bySource[reference] = row = new int[5];
+            row[0]++;
+            for (var i = 0; i < at.Length; i++) if (at[i]) row[i + 1]++;
+        }
+        return new ConnectorFunnel(days, filter, accounts,
+            ConnectorStages.Select((s, i) => new StageCount(s, reached[i], stopped[i])).ToList(),
+            bySource.OrderByDescending(kv => kv.Value[0])
+                .Select(kv => new SourceRow(kv.Key, kv.Key == "not-tracked" ? "not tracked (before 1 Dec 2026)" : StoryText.RefName(kv.Key),
+                    kv.Value[0], kv.Value[1], kv.Value[2], kv.Value[3], kv.Value[4]))
+                .ToList());
+    }
+
     // ── Failed compiles and imports ─────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>How many compiles (checks) failed in the last days, of how many: every account, as the Overview counts.</summary>
@@ -401,7 +509,9 @@ public static class StoryText
             "compile" => ($"Compiled{Paren(d)}{time}", false),
             "ask" => ($"Asked Lilia{Paren(d)}{time}", false),
             // The step is the first call seen from this app for this person: the app's registration id goes in the tooltip.
-            "connector.connected" => ($"Connected {Named(AppName(d))} (first time)", false),
+            "connector.connected" => ($"Connected {Named(AppName(d))} (first time){(RefOf(d) is { } r ? $", came from {RefName(r)}" : "")}", false),
+            "connector.tools_listed" => (Listed(d, "tools", app), false),
+            "connector.prompts_listed" => (Listed(d, "prompts", app), false),
             "connector.call" => ConnectorCall(d, ms, app),
             "error" => (ErrorText(status, route, d, ms), true),
             _ => ($"{kind}{Paren(d)}", false),
@@ -473,16 +583,61 @@ public static class StoryText
         "ask" => "Asked Lilia",
         "connector.call" => $"{app ?? "App"}: tool call",
         "connector.connected" => $"Connected {Named(app ?? "")}",
+        "connector.tools_listed" => $"{app ?? "App"}: loaded the tools",
+        "connector.prompts_listed" => $"{app ?? "App"}: loaded the prompts",
         "error" => "Error",
         _ => kind,
     };
 
-    /// <summary>A line's tooltip: the app's registration id for a connection, nothing otherwise.</summary>
+    /// <summary>A line's tooltip: the app's registration id for a connection ("Claude (a808971e2c4c); ref=glama"), nothing otherwise.</summary>
     public static string? Tooltip(string kind, string? detail)
     {
         if (kind != "connector.connected" || detail is null) return null;
         var open = detail.IndexOf(" (", StringComparison.Ordinal);
-        return open > 0 && detail.EndsWith(')') ? $"App registration …{detail[(open + 2)..^1]}" : null;
+        var close = open < 0 ? -1 : detail.IndexOf(')', open);
+        return open > 0 && close > open + 2 ? $"App registration …{detail[(open + 2)..close]}" : null;
+    }
+
+    /// <summary>The listing ref in a step's detail ("…; ref=glama"), or null when the detail has none (written before 1 Dec 2026).</summary>
+    public static string? RefOf(string? detail)
+    {
+        if (detail is null) return null;
+        var i = detail.IndexOf("ref=", StringComparison.Ordinal);
+        if (i < 0) return null;
+        var rest = detail[(i + 4)..];
+        var end = rest.IndexOf(';');
+        var r = (end < 0 ? rest : rest[..end]).Trim();
+        return System.Text.RegularExpressions.Regex.IsMatch(r, "^[a-z0-9-]{1,32}$") ? r : null;
+    }
+
+    /// <summary>A listing ref in plain words: "glama" → "Glama"; an unknown ref shown as it is.</summary>
+    public static string RefName(string? reference) => reference switch
+    {
+        null => "not tracked",
+        "direct" => "a direct link (no ref)",
+        "glama" => "Glama",
+        "claude-dir" => "Claude's connector directory",
+        "chatgpt" => "ChatGPT's app directory",
+        "site" => "Lilia's site",
+        _ => reference,
+    };
+
+    /// <summary>"client=ClaudeAI; tools=36; bytes=48211" → (ClaudeAI, 36, 48211); null when it isn't one.</summary>
+    public static (string Client, int Count, int Bytes)? ListedOf(string? detail)
+    {
+        if (detail is null) return null;
+        var fields = detail.Split("; ").Select(p => p.Split('=', 2)).Where(p => p.Length == 2).ToDictionary(p => p[0], p => p[1]);
+        var count = fields.FirstOrDefault(f => f.Key is "tools" or "prompts").Value;
+        if (!int.TryParse(count, out var n)) return null;
+        return (fields.GetValueOrDefault("client") ?? "unknown", n, int.TryParse(fields.GetValueOrDefault("bytes"), out var b) ? b : 0);
+    }
+
+    private static string Listed(string detail, string what, string? app)
+    {
+        var who = app is { Length: > 0 } and not "app" ? app : "The app";
+        return ListedOf(detail) is { } l
+            ? $"{who} loaded {l.Count} {what} (client {l.Client}, {Math.Max(1, (l.Bytes + 512) / 1024)} KB)"
+            : $"{who} loaded the {what}";
     }
 
     /// <summary>A compile's kind in plain words (1 Dec 2026), else the raw value.</summary>

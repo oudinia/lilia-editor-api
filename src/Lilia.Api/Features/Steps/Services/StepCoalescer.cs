@@ -19,6 +19,7 @@ public sealed class StepCoalescer(TimeProvider clock)
 
     private readonly ConcurrentDictionary<string, long> _seen = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (string Id, long Last)> _sessions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _remembered = new(StringComparer.Ordinal);
     private int _calls;
 
     public int Count => _seen.Count;
@@ -55,6 +56,22 @@ public sealed class StepCoalescer(TimeProvider clock)
     }
 
     private static string NewId() => "srv-" + Guid.NewGuid().ToString("N")[..16];
+
+    /// <summary>
+    /// A value first seen on one request and wanted on later ones (1 Dec 2026: a connector's <c>?ref=</c>, in case an app
+    /// drops the query after the first call; a client's name from <c>initialize</c>): <paramref name="seen"/> is kept
+    /// when given, else the kept one is returned (or null). Forgotten past <see cref="MaxEntries"/>.
+    /// </summary>
+    public string? Remember(string key, string? seen)
+    {
+        if (seen is not null)
+        {
+            if (_remembered.Count >= MaxEntries) _remembered.Clear();
+            _remembered[key] = seen;
+            return seen;
+        }
+        return _remembered.TryGetValue(key, out var kept) ? kept : null;
+    }
 
     private void Sweep()
     {
