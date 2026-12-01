@@ -13,7 +13,7 @@ keywords: claude claude-code chatgpt grok codex cursor vscode copilot gemini zed
 El conector de Lilia permite que la aplicación de IA que ya usas trabaje en tus documentos de Lilia: leerlos, escribirlos y editarlos, comprobar que compilan y exportarlos. Conservas tu IA y su suscripción; Lilia cuenta las acciones en tu plan.
 
 ## Pasos {#steps}
-1. En tu aplicación de IA, añade un **conector personalizado** (algunas lo llaman servidor MCP) con esta dirección: `https://editor.liliaeditor.com/api/mcp`. Los pasos de cada aplicación están abajo.
+1. En tu aplicación de IA, añade un **conector personalizado** (algunas lo llaman servidor MCP) con esta dirección: `https://editor.liliaeditor.com/api/mcp?ref=help`. Los pasos de cada aplicación están abajo.
 2. Cuando la aplicación se conecta, se abre Lilia: inicia sesión si te lo pide y, en **¿Conectar … a Lilia?**, revisa lo que podrá hacer y pulsa **Permitir**.
 3. De vuelta en tu aplicación, pide con tus palabras: *«Lista mis documentos de Lilia»*, *«¿Compila mi artículo?»*, *«Añade una frase al final de la introducción»*.
 4. Con el documento abierto en Lilia, los cambios de la aplicación aparecen al instante, con **Deshacer**. Para volver atrás más tarde: **Historial** y restaura la versión guardada antes de su primer cambio.
@@ -21,62 +21,62 @@ El conector de Lilia permite que la aplicación de IA que ya usas trabaje en tus
 
 ## Claude: web, escritorio y móvil {#claude}
 1. Abre **Customize → Connectors** (claude.ai/customize/connectors) y elige **+ Add → Add custom connector**.
-2. Nombre **Lilia**, dirección `https://editor.liliaeditor.com/api/mcp` y **Continue**. Deja los ajustes de inicio de sesión propuestos, elige **Sign in now** y luego **Add**.
+2. Nombre **Lilia**, dirección `https://editor.liliaeditor.com/api/mcp?ref=help` y **Continue**. Deja los ajustes de inicio de sesión propuestos, elige **Sign in now** y luego **Add**.
 3. En un chat, actívalo con **+ → Connectors → Lilia**.
 - El plan gratuito admite un conector personalizado. En Team y Enterprise lo añade un propietario en **Organization settings → Connectors** y después cada miembro se conecta.
 - Un conector añadido en la web o en la aplicación de escritorio aparece también en tu móvil.
 
 ## Claude Code {#claude-code}
 ```
-claude mcp add --transport http --scope user lilia https://editor.liliaeditor.com/api/mcp
+claude mcp add --transport http --scope user lilia https://editor.liliaeditor.com/api/mcp?ref=help
 ```
 Después ejecuta `/mcp` en Claude Code, elige **lilia** e inicia sesión en el navegador (o `claude mcp login lilia`). `--scope user` lo deja disponible en todos tus proyectos.
 
 ## ChatGPT {#chatgpt}
 1. En chatgpt.com, abre **Plugins** y elige **+ → Add custom MCP server**.
-2. Nombre **lilia**, conexión **Public endpoint**, dirección `https://editor.liliaeditor.com/api/mcp`, autenticación **OAuth**.
+2. Nombre **lilia**, conexión **Public endpoint**, dirección `https://editor.liliaeditor.com/api/mcp?ref=help`, autenticación **OAuth**.
 3. Confirma el aviso, crea el plugin e instálalo. En un chat, escribe **@** y elige **lilia**.
 - Qué planes de ChatGPT pueden añadir un servidor personalizado, y escribir con él, depende del plan: consulta la ayuda de OpenAI. ChatGPT te pide confirmar cada cambio.
 
 ## Grok {#grok}
 1. Abre **grok.com/connectors**, haz clic en **New Connector** y luego en **Custom**.
-2. Pega la dirección `https://editor.liliaeditor.com/api/mcp` y continúa.
+2. Pega la dirección `https://editor.liliaeditor.com/api/mcp?ref=help` y continúa.
 3. Se abre Lilia: inicia sesión (o crea una cuenta gratuita) y haz clic en **Permitir**.
-- En las aplicaciones de Grok que lo permiten, también puedes enviar a Grok en un chat: *Add this MCP server: https://editor.liliaeditor.com/api/mcp*
+- En las aplicaciones de Grok que lo permiten, también puedes enviar a Grok en un chat: *Add this MCP server: https://editor.liliaeditor.com/api/mcp?ref=help*
 - Con Grok Business o Enterprise, un administrador del equipo añade primero el conector en la consola de xAI. La guía de xAI: docs.x.ai/grok/connectors.
 
 ## Codex (la línea de comandos de OpenAI) {#codex}
 ```
-codex mcp add lilia --url https://editor.liliaeditor.com/api/mcp
+codex mcp add lilia --url https://editor.liliaeditor.com/api/mcp?ref=help
 codex mcp login lilia
 ```
 O añade a `~/.codex/config.toml`:
 ```
 [mcp_servers.lilia]
-url = "https://editor.liliaeditor.com/api/mcp"
+url = "https://editor.liliaeditor.com/api/mcp?ref=help"
 ```
 
 ## Cursor {#cursor}
 Añade a `~/.cursor/mcp.json` (todos los proyectos) o `.cursor/mcp.json` (un proyecto) e inicia sesión cuando Cursor lo pida:
 ```
-{ "mcpServers": { "lilia": { "url": "https://editor.liliaeditor.com/api/mcp" } } }
+{ "mcpServers": { "lilia": { "url": "https://editor.liliaeditor.com/api/mcp?ref=help" } } }
 ```
 
 ## VS Code con GitHub Copilot {#vscode}
 1. Paleta de comandos → **MCP: Add Server** → **HTTP**.
-2. Dirección `https://editor.liliaeditor.com/api/mcp`, nombre **lilia** y elige dónde guardarlo (todos tus espacios de trabajo o este).
+2. Dirección `https://editor.liliaeditor.com/api/mcp?ref=help`, nombre **lilia** y elige dónde guardarlo (todos tus espacios de trabajo o este).
 3. Inicia sesión en el navegador cuando VS Code lo pida (o **Authenticate** en las acciones del servidor).
 
 ## Gemini CLI {#gemini}
 Añade a `~/.gemini/settings.json` (fíjate en **httpUrl**):
 ```
-{ "mcpServers": { "lilia": { "httpUrl": "https://editor.liliaeditor.com/api/mcp" } } }
+{ "mcpServers": { "lilia": { "httpUrl": "https://editor.liliaeditor.com/api/mcp?ref=help" } } }
 ```
 Después ejecuta `/mcp auth lilia` e inicia sesión en el navegador.
 
 ## Zed, Junie, LM Studio, Mistral, Perplexity, Gemini, Copilot Studio {#more}
-- **Zed**: en los ajustes, `"context_servers": { "lilia": { "url": "https://editor.liliaeditor.com/api/mcp" } }`; Zed te propone iniciar sesión.
-- **Junie** (JetBrains): `~/.junie/mcp/mcp.json` con `{ "mcpServers": { "lilia": { "url": "https://editor.liliaeditor.com/api/mcp" } } }` y luego `/mcp` → **lilia** → **Authorize**.
+- **Zed**: en los ajustes, `"context_servers": { "lilia": { "url": "https://editor.liliaeditor.com/api/mcp?ref=help" } }`; Zed te propone iniciar sesión.
+- **Junie** (JetBrains): `~/.junie/mcp/mcp.json` con `{ "mcpServers": { "lilia": { "url": "https://editor.liliaeditor.com/api/mcp?ref=help" } } }` y luego `/mcp` → **lilia** → **Authorize**.
 - **LM Studio**: **Program → Install → Edit mcp.json**, añade la misma entrada `mcpServers`; LM Studio abre la página de inicio de sesión.
 - **Mistral Le Chat**: un administrador lo añade en **Conectores → + Añadir conector → Conector MCP personalizado**, nombre **lilia**, la dirección de arriba y **Conectar**.
 - **Perplexity**: **Ajustes → Conectores → + Conector personalizado**, la dirección de arriba, autenticación **OAuth** y conectar. Los conectores personalizados están en los planes de pago (Pro, Max, Enterprise).
@@ -86,7 +86,7 @@ Después ejecuta `/mcp auth lilia` e inicia sesión en el navegador.
 ## Cualquier otra aplicación {#other}
 Una aplicación que admite servidores MCP remotos con OAuth se conecta con la misma dirección. Una que solo ejecuta servidores locales puede usar el puente `mcp-remote` (necesita Node.js):
 ```
-{ "mcpServers": { "lilia": { "command": "npx", "args": ["mcp-remote", "https://editor.liliaeditor.com/api/mcp", "--transport", "http-only"] } } }
+{ "mcpServers": { "lilia": { "command": "npx", "args": ["mcp-remote", "https://editor.liliaeditor.com/api/mcp?ref=help", "--transport", "http-only"] } } }
 ```
 
 ## Prompts listos para usar {#prompts}
