@@ -71,7 +71,7 @@ public class AdminJourneysTests(AdminFixture fx)
         story.Funnel.Skip(1).Select(b => b.After).Should().Equal("1 min after sign-up", "3 min after sign-up", "2 min after sign-up");
 
         var lines = story.Days.SelectMany(d => d.Sessions).SelectMany(s => s.Lines).Select(l => l.Text).ToList();
-        lines.Should().Contain("Signed up").And.Contain("Came from /connect (ref=chatgpt)").And.Contain("Opened Lilia (desktop · Chrome)")
+        lines.Should().Contain("Signed up").And.Contain("Came from the Connect page (ref=chatgpt)").And.Contain("Opened Lilia (desktop · Chrome)")
             .And.Contain("Connected Claude (first time)").And.Contain("Edited a document");
         lines.Should().NotContain(l => l.Contains("a808971e2c4c"), "the app's registration id is a tooltip, not text");
         lines.Should().NotContain(l => l.StartsWith("Started a visit through"), "the first connection says it once");
@@ -95,7 +95,7 @@ public class AdminJourneysTests(AdminFixture fx)
         var html = await Client().GetStringAsync($"/users/{id}/story");
 
         html.Should().Contain("data-testid=\"admin-story-funnel\"").And.Contain("data-testid=\"admin-story-line\"").And.Contain("data-testid=\"admin-story-gap\"");
-        html.Should().Contain("Came from /connect").And.Contain("Times are Paris time.").And.Contain("Visit through Claude");
+        html.Should().Contain("Came from the Connect page").And.Contain("Times are Paris time.").And.Contain("Visit through Claude");
         html.Should().NotContain("milestone").And.NotContain("data-testid=\"admin-story-cards-note\"", "this story has steps");
         html.Should().NotContain("My secret theorem").And.NotContain("Secret title");
         (await Client().GetStringAsync($"/users/{id}")).Should().Contain($"href=\"users/{id}/story\"");
@@ -399,5 +399,19 @@ public class AdminJourneysTests(AdminFixture fx)
 
         var html = await Client().GetStringAsync("/journeys");
         html.Should().Contain("data-testid=\"admin-connector-funnel\"").And.MatchRegex("<table class=\"cards\"[^>]*data-testid=\"admin-connector-sources\"");
+    }
+
+    [Theory]
+    [InlineData("/oauth/authorize", "an app's sign-in page (connecting Claude, ChatGPT or another app)")]
+    [InlineData("/connect", "the Connect page")]
+    [InlineData("/new?example=latex-tables-booktabs-siunitx", "a blog example (latex-tables-booktabs-siunitx)")]
+    [InlineData("/sign-in", "the sign-in page")]
+    [InlineData("/help/connect-claude", "the help (/help/connect-claude)")]
+    [InlineData("/documents/123", "/documents/123")]
+    [InlineData(null, "an unknown page")]
+    public void The_first_page_reads_in_plain_words(string? route, string expected)
+    {
+        // 1 Dec 2026, Grok: the Story read "Came from /oauth/authorize".
+        StoryText.EntryPlace(route).Should().Be(expected);
     }
 }
