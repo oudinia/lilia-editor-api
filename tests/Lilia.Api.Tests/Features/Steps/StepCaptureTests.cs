@@ -212,6 +212,16 @@ public class StepCaptureTests
     }
 
     [Fact]
+    public async Task The_connector_GET_refused_with_405_is_not_an_error_but_a_500_there_is()
+    {
+        // 1 Dec 2026: apps try a GET on the stateless connector, get 405 and go on; it was filling stories with errors.
+        var refused = await Run(Request("GET", "/api/mcp", null), 405);
+        refused.Should().NotContain(s => s.Kind == StepKinds.Error);
+        var failed = await Run(Request("POST", "/api/mcp", null), 500);
+        failed.Should().Contain(s => s.Kind == StepKinds.Error && s.Status == 500);
+    }
+
+    [Fact]
     public async Task A_request_that_throws_is_a_500_error_step_and_still_throws()
     {
         var recorder = new Recorder();

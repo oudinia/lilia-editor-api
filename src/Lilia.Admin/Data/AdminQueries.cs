@@ -21,7 +21,7 @@ public sealed record Overview(
     int TestUsers = 0, int NewUsersToday = 0,
     int LiveDocuments = 0, int TrashedDocuments = 0, long LiveBlocks = 0,
     int ImportJobsFailed7d = 0, int ImportJobsStuck = 0,
-    AiSpend? AiSpend = null);
+    AiSpend? AiSpend = null, int CompilesFailedReal7d = 0);
 
 /// <summary>
 /// This month's AI spend from Lilia's own ledger, in dollars, against the caps the API applies
@@ -104,6 +104,10 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
             AskFailed7d: await ask.CountAsync(r => r.Status == "error" || r.Status == "rate_limited", ct),
             Compiles7d: await compiles.CountAsync(ct),
             CompilesFailed7d: await compiles.CountAsync(e => !e.Success, ct),
+            // 1 Dec 2026: the tile said "Compiles 40 · 3 failed" in warning colour, and read as 40 errors; the 3 were the
+            // owner's own tests. Real accounts' failures are counted apart, and only they turn the tile to a warning.
+            CompilesFailedReal7d: (await compiles.Where(e => !e.Success).Select(e => e.UserId).ToListAsync(ct))
+                .Count(id => id is not null && !testIds.Contains(id)),
             ImportErrors7d: await db.ImportTelemetryEvents.CountAsync(e => e.CreatedAt >= d7 && e.Severity == "error", ct),
             JobsFailed7d: await db.Jobs.CountAsync(j => j.CreatedAt >= d7 && j.Status.ToLower() == "failed", ct),
             JobsStuck: await db.Jobs.CountAsync(j => (j.Status.ToLower() == "pending" || j.Status.ToLower() == "processing") && j.UpdatedAt < stuckBefore, ct),
