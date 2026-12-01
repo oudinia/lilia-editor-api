@@ -14,6 +14,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The watchlist's default word lists (Data/WatchlistRules.cs), inside the assembly so tests and deploys carry them. -->
+    <EmbeddedResource Include="Data\watchlist-lists.json" LogicalName="Lilia.Admin.Data.watchlist-lists.json" />
+    <Content Remove="Data\watchlist-lists.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="Lilia.Admin.Tests" />
   </ItemGroup>
 

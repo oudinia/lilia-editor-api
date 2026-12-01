@@ -4,6 +4,7 @@
 @inject AdminActions Actions
 @inject AdminSpend Spend
 @inject AdminConnector Connector
+@inject AdminWatchlist Watchlist
 @inject AuthenticationStateProvider Auth
 
 <PageTitle>@(u?.User.Email ?? "Account") · Lilia admin</PageTitle>
@@ -20,6 +21,17 @@ else if (u is not null)
     <p class="lede">@(u.User.Name ?? "No name") · joined @Fmt.Day(u.User.CreatedAt) · plan @(u.User.Plan ?? "free")
         @if (u.User.DeletionRequested) { <span class="chip warn">asked to close the account</span> }
         @if (u.User.Suspended) { <span class="chip warn" data-testid="admin-user-suspended">suspended</span> }</p>
+    @* 1 Dec 2026: the watchlist's reasons for this account, if any (Data/AdminWatchlist). *@
+    @if (watch is { } w)
+    {
+        <section class="watch-card" data-testid="admin-user-watchlist">
+            <h2>On the watchlist · score @w.Score</h2>
+            @foreach (var why in w.Reasons) { <span class="chip warn reason" title="@why.Title" data-testid="admin-user-watchlist-reason" data-code="@why.Code">@why.Text</span> }
+            <p class="muted" data-testid="admin-user-watchlist-review">@(w.Review is { } rv
+                ? $"Marked as looking fine by {rv.AdminEmail}, {Fmt.When(rv.At)}{(w.NewSinceReview ? "; its score went up since" : "")}."
+                : "Not reviewed yet: see the Watchlist tab.") Nothing is done automatically; suspend below if needed.</p>
+        </section>
+    }
     <p><a href="users/@Uri.EscapeDataString(Id)/story" data-testid="admin-user-story-link">Read this person's story →</a> (sign-up, sessions, connector, documents and errors, step by step)</p>
     <p class="muted" data-testid="admin-user-terms">Terms: @(u.TermsVersion is { } v ? $"version {v} accepted {Fmt.When(u.TermsAcceptedAt)}" : "not accepted yet (the notice asks on the next visit)")</p>
 
@@ -184,6 +196,7 @@ else if (u is not null)
     private IReadOnlyList<ActionRow> history = [];
     private KeySpend? keySpend;
     private ConnectorUse? connector;
+    private WatchRow? watch;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -194,6 +207,7 @@ else if (u is not null)
         {
             keySpend = await Spend.LastDaysAsync(30, Id);
             connector = await Connector.UseAsync(Id);
+            watch = await Watchlist.ForUserAsync(Id);
         }
         loaded = true;
     }
