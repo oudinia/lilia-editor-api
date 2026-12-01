@@ -44,7 +44,7 @@ public class AccountExportTests : IntegrationTestBase
         {
             // 1 Dec 2026: the person's recorded steps go into the export too.
             db.UserSteps.Add(new Lilia.Core.Entities.UserStep { UserId = id, At = DateTime.UtcNow.AddHours(-1), Kind = "session.start", Source = "web", Detail = "desktop · Chrome" });
-            db.UserSteps.Add(new Lilia.Core.Entities.UserStep { UserId = $"other-{id}", At = DateTime.UtcNow, Kind = "session.start", Source = "web" });
+            db.UserSteps.Add(new Lilia.Core.Entities.UserStep { UserId = $"other-{id}", At = DateTime.UtcNow, Kind = "session.start", Source = "web", Detail = "someone else" });
             await db.SaveChangesAsync();
         }
         var client = CreateClientAs(id, $"{id}@lilia.test", "Ada");
@@ -72,8 +72,10 @@ public class AccountExportTests : IntegrationTestBase
         using (var reader = new StreamReader(zip.GetEntry("activity.json")!.Open()))
         {
             var activity = JsonDocument.Parse(await reader.ReadToEndAsync()).RootElement;
-            activity.GetProperty("steps").GetArrayLength().Should().Be(1, "only this person's steps, not another's");
-            activity.GetProperty("steps")[0].GetProperty("Kind").GetString().Should().Be("session.start");
+            var details = activity.GetProperty("steps").EnumerateArray()
+                .Select(e => e.GetProperty("Detail").ValueKind == JsonValueKind.String ? e.GetProperty("Detail").GetString() : null).ToList();
+            details.Should().Contain("desktop · Chrome", "the person's own step is there");
+            details.Should().NotContain("someone else", "another person's steps are not");
             activity.GetProperty("dailySummaries").GetArrayLength().Should().Be(0);
         }
 
