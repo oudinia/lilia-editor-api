@@ -500,7 +500,7 @@ public static class StoryText
             "account.created" => ("Signed up", false),
             "session.start" => (source == "connector" ? $"Started a visit through {Named(AppName(d))}" : $"Opened Lilia{Paren(d)}", false),
             "email.confirmed" => ($"Confirmed the email address{Paren(d)}", false),
-            "entry" => ($"Came from {route ?? "an unknown page"}{Paren(d)}", false),
+            "entry" => ($"Came from {EntryPlace(route)}{Paren(d)}", false),
             "document.create" => ("Created a document", false),
             "document.open" => ("Opened a document", false),
             "editor.edit" => ("Edited a document", false),
@@ -694,6 +694,28 @@ public static class StoryText
     }
 
     private static string Paren(string d) => d.Length > 0 ? $" ({d})" : "";
+
+    /// <summary>
+    /// The first page in plain words (1 Dec 2026, Grok: the Story read "Came from /oauth/authorize"). Pages not listed
+    /// keep their path.
+    /// </summary>
+    internal static string EntryPlace(string? route)
+    {
+        if (string.IsNullOrWhiteSpace(route)) return "an unknown page";
+        var path = route.Split('?')[0];
+        var example = route.Contains("example=", StringComparison.Ordinal) ? route[(route.IndexOf("example=", StringComparison.Ordinal) + 8)..] : null;
+        return path switch
+        {
+            "/oauth/authorize" => "an app's sign-in page (connecting Claude, ChatGPT or another app)",
+            "/connect" => "the Connect page",
+            "/new" when example is not null => $"a blog example ({example})",
+            "/sign-up" => "the sign-up page",
+            "/sign-in" => "the sign-in page",
+            "/" => "the home page",
+            _ when path.StartsWith("/help", StringComparison.Ordinal) => $"the help ({path})",
+            _ => route,
+        };
+    }
 
     /// <summary>A file format in plain words: "Word" for docx.</summary>
     public static string FormatName(string? format) => (format ?? "").ToLowerInvariant() switch
