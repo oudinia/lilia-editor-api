@@ -325,6 +325,12 @@ public class ImportMetadata
     public string? LineSpacing { get; set; }
 
     /// <summary>
+    /// Whether the body has \chapter. A class Lilia doesn't know (a university's own thesis class, not uploaded) reads
+    /// as a chapter class then, \chapter on top and \section one below; both were level 1 (2 Dec 2026).
+    /// </summary>
+    public bool UsesChapters { get; set; }
+
+    /// <summary>
     /// Whether the document uses \pagestyle{fancy} (fancyhdr package).
     /// The raw header/footer definitions are stored in FancyhdrSource for passthrough.
     /// </summary>
