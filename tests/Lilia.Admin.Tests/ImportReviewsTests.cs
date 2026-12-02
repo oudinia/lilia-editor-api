@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.RegularExpressions;
 using FluentAssertions;
 using Lilia.Admin.Security;
@@ -70,7 +71,8 @@ public sealed class ImportReviewsTests(AdminFixture fx) : IDisposable
     {
         using var client = Client(Seed());
 
-        var all = await client.GetStringAsync("/import-reviews");
+        // Blazor encodes "…" and "—" as entities: the text is checked as a reader sees it.
+        var all = WebUtility.HtmlDecode(await client.GetStringAsync("/import-reviews"));
         all.Should().Contain("data-testid=\"admin-nav-import-reviews\"").And.MatchRegex("data-testid=\"admin-nav-current\"[^>]*>Import reviews<");
         all.Should().MatchRegex("<table class=\"cards\"[^>]*data-testid=\"admin-import-reviews\"");
         Regex.Matches(all, "data-review-id=\"(\\d+)\"").Select(m => m.Groups[1].Value).Should().Equal("1", "2");
@@ -91,7 +93,7 @@ public sealed class ImportReviewsTests(AdminFixture fx) : IDisposable
     {
         using var client = Client(Seed());
 
-        var html = await client.GetStringAsync("/import-reviews/1");
+        var html = WebUtility.HtmlDecode(await client.GetStringAsync("/import-reviews/1"));
         html.Should().Contain("data-testid=\"admin-import-review-summary\"").And.Contain("the importer scored it 99/100");
         Regex.Matches(html, "data-testid=\"admin-import-finding\" data-kind=\"([a-z_]+)\" data-severity=\"([a-z]+)\"")
             .Select(m => $"{m.Groups[1].Value}:{m.Groups[2].Value}")
