@@ -1,0 +1,84 @@
+@page "/import-reviews"
+@inject ImportReviews Reviews
+@inject NavigationManager Nav
+
+@* 2 Dec 2026 (the owner: "make diagnostic reports one by one in admin tool"): one review per user import, newest first,
+   written by ops/import-review.py on the server into a small local database (read-only here). The verdict, the number
+   of problems the checker found, the importer's own score, and one sentence. Masked emails, never a document's text. *@
+<PageTitle>Import reviews · Lilia admin</PageTitle>
+<h1>Import reviews</h1>
+<p class="lede">Each user import, checked after it lands: the red flags of the import-review skill (macros shown as text, front matter cut open, garbled tables, lost images, flattened headings…) found in its blocks, against the importer's own score and warnings. Click a row for the review. <strong>Times are Paris time.</strong></p>
+
+@if (!Reviews.Available)
+{
+    <div class="tile" data-testid="admin-import-reviews-missing">
+        <span class="label">No reviews yet</span>
+        <span>Reviews are written by <code>ops/import-review.py</code> on the server (every 15 minutes once its job is on), into <code>@Reviews.DbPath</code>. That file isn't there yet: run the script once, or enable its job.</span>
+    </div>
+}
+else
+{
+    <div class="filters" data-testid="admin-import-reviews-filter">
+        <button class="@(problemsOnly ? "on" : "")" @onclick="() => Show(true)" data-testid="admin-import-reviews-filter-problems">Problems only</button>
+        <button class="@(problemsOnly ? "" : "on")" @onclick="() => Show(false)" data-testid="admin-import-reviews-filter-all">All</button>
+    </div>
+    @if (rows is null) { <p class="muted">Loading…</p> }
+    else
+    {
+        <p data-testid="admin-import-reviews-total"><strong>@counts.Problems with problems</strong> of @counts.All reviewed imports.</p>
+        @if (rows.Count == 0)
+        {
+            <p class="muted" data-testid="admin-import-reviews-empty">@(problemsOnly ? "No import with problems." : "No import reviewed yet.")</p>
+        }
+        else
+        {
+            <table class="cards" data-testid="admin-import-reviews">
+                <thead><tr><th>Imported</th><th>Account</th><th>Via</th><th>Verdict</th><th class="num">Problems</th><th class="num">Importer score</th><th>Summary</th></tr></thead>
+                <tbody>
+                    @foreach (var r in rows)
+                    {
+                        var chip = ImportReviews.VerdictChip(r.Verdict);
+                        <tr class="clickable" data-testid="admin-import-review-row" data-review-id="@r.Id" data-verdict="@r.Verdict" @onclick="() => Open(r.Id)">
+                            <td data-label="Imported"><a href="import-reviews/@r.Id" data-testid="admin-import-review-open" @onclick:stopPropagation="true">@Fmt.When(r.ImportedAt)</a></td>
+                            <td data-label="Account">@r.Email</td>
+                            <td data-label="Via">@(r.Via == "connector" ? "Connector" : "Upload") · @ImportReviews.FormatName(r.SourceFormat)</td>
+                            <td data-label="Verdict"><span class="chip @chip.Css" data-testid="admin-import-review-verdict">@chip.Text</span></td>
+                            <td data-label="Problems" class="num">@r.ProblemCount</td>
+                            <td data-label="Importer score" class="num">@(r.ImporterScore is { } s ? $"{s}/100" : "—")</td>
+                            <td data-label="Summary" class="msg">@r.Summary</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+}
+
+@code {
+    /// <summary><c>?show=problems</c> opens on the problems (a link can carry the filter).</summary>
+    [SupplyParameterFromQuery(Name = "show")] public string? ShowFilter { get; set; }
+    private bool problemsOnly;
+    private (int All, int Problems) counts;
+    private IReadOnlyList<ImportReviewRow>? rows;
+
+    protected override async Task OnInitializedAsync()
+    {
+        problemsOnly = ShowFilter == "problems";
+        await Load();
+    }
+
+    private async Task Show(bool problems)
+    {
+        problemsOnly = problems;
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        if (!Reviews.Available) return;
+        counts = await Reviews.CountsAsync();
+        rows = await Reviews.ListAsync(problemsOnly);
+    }
+
+    private void Open(long id) => Nav.NavigateTo($"import-reviews/{id}");
+}
