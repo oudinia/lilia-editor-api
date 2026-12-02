@@ -12,6 +12,10 @@ var builder = WebApplication.CreateBuilder(args);
 
 // The API's user secrets hold the connection strings; load them in every environment, like the API.
 builder.Configuration.AddUserSecrets<Program>(optional: true);
+// 2 Dec 2026: production's settings come from Doppler (lilia/prd) as environment variables
+// (ops/restart-admin.sh); added after the user secrets, so they win over them. Without Doppler the
+// environment doesn't carry the connection, and the user secrets are used as before.
+builder.Configuration.AddEnvironmentVariables();
 
 var database = DatabaseTarget.Resolve(builder.Configuration);
 Console.WriteLine($"[BOOT] admin database target: {database}");
