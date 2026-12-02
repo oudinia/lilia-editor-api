@@ -677,6 +677,9 @@ public class LatexParser : ILatexParser
         // printed "\% note to self". Verbatim-like bodies, \verb and URL
         // arguments keep their percent signs.
         content = StripComments(content);
+        // The comment package's environment is a comment too: a thesis template's commented-out title page was kept as a
+        // raw LaTeX block (2 Dec 2026).
+        content = Regex.Replace(content, @"\\begin\{comment\}[\s\S]*?\\end\{comment\}[ \t]*", "");
 
         // A reviewer's \todo notes aren't the paper: "Body text.\todo{a note}" printed "Body text.a note" (launch-bot
         // #204, 18 Nov 2026). \todo[…]{…}, \missingfigure[…]{…} and \listoftodos go, like comments.
@@ -734,11 +737,13 @@ public class LatexParser : ILatexParser
 
         // Extract document title from \title{} with balanced-brace matching so nested
         // commands like \title{Foo \LaTeX{} Bar} survive.
+        var titleWritten = false;
         if (options.ExtractDocumentTitle)
         {
             var titleMatch = MatchBalanced(content, "title");
             if (titleMatch.HasValue)
             {
+                titleWritten = true;
                 CheckRegexDispatchDrift("title", "metadata-extract");
                 // The title is plain text in the editor: a character escaped for LaTeX ("Notes \#221") is the character
                 // itself. The exports escape it again (launch-bot #221 retest, 28 Nov 2026: the title block showed "\#221").
@@ -1058,6 +1063,8 @@ public class LatexParser : ILatexParser
         // \colorlet{quack}{black} printed "quack{black}" (launch bot #102, 14 Nov 2026). LatexPreambleExtractor
         // carries them onto the document's custom preamble.
         documentContent = LatexDefinitions.Strip(documentContent);
+        // The source's own macros that only lay out the page (\myemptypage, \HRule): dropped, or their rule (OwnLayoutMacros).
+        documentContent = OwnLayoutMacros.Expand(documentContent, content);
 
         // When a user pastes a full document, \begin{document} /
         // \end{document} are wrappers, not content. The generic
@@ -1115,6 +1122,27 @@ public class LatexParser : ILatexParser
         // \setstretch{1.3} too: the line spacing is the document's own setting, and the thesis template printed "1.3" and
         // "1.5" in its front matter (launch-bot #237, 19 Nov 2026).
         documentContent = Regex.Replace(documentContent, @"\\(?:pagenumbering|thispagestyle|pagestyle|setstretch)\s*\{[^{}]*\}", "");
+        // setspace's switches likewise (the line spacing is read above): a thesis template's \singlespacing and \doublespacing
+        // were paragraphs, and the one after \chapter{…} kept the chapter's \label from its heading (2 Dec 2026).
+        documentContent = Regex.Replace(documentContent, @"\\(?:singlespacing|doublespacing|onehalfspacing)(?![A-Za-z@])[ \t]*", "");
+        // fancyhdr's header and footer lines (\lhead{\emph{Contents}}, \rhead{\thepage}) print on the page, not in the text: they
+        // were paragraphs, "Contents", "\thepage" and "Chapter I. Introduction". The setup is kept apart (FancyhdrSource).
+        documentContent = Regex.Replace(documentContent,
+            @"\\(?:lhead|chead|rhead|lfoot|cfoot|rfoot|fancyhead|fancyfoot|fancyhf)\s*(?:\[[^\]]*\])?\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}[ \t]*", "");
+        // \hypersetup sets the PDF's metadata and link colours: its keys printed as a paragraph, "pdftitle={\ttitle} …".
+        documentContent = Regex.Replace(documentContent, @"\\hypersetup\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}[ \t]*", "");
+        // An empty \addtocontents{toc}{} adds nothing; one with content stays raw LaTeX (launch-bot #237).
+        documentContent = Regex.Replace(documentContent, @"\\addtocontents\s*\{[^{}]*\}\s*\{\s*\}[ \t]*", "");
+
+        // The old Masters/Doctoral Thesis class's front matter (\Declaration{…}, \abstract{…}, \listofsymbols{ll}{…}) as the
+        // headings, abstract and tables they print (ThesisClass). Their levels follow \chapter, as the headings' do.
+        document.Metadata.UsesChapters = Regex.IsMatch(documentContent, @"\\chapter\*?\s*[\[{]");
+        documentContent = ThesisClass.Normalise(documentContent, document.Metadata.UsesChapters
+            || Lilia.Core.Models.HeadingCommands.HasChapters(document.Metadata.DocumentClass));
+
+        // A title that is only a macro nothing here defines (\title{\ttitle}, the class's): the source's own definition, the
+        // class's setter, or the title page's own title. It was the title "\ttitle". Its author likewise (2 Dec 2026).
+        if (options.ExtractDocumentTitle) documentContent = ResolveTitle(document, content, documentContent, titleWritten);
 
         // TikZ setup lines (\usetikzlibrary, \tikzset, …) are not text. The
         // preamble extractor carries them onto the document's custom preamble.
@@ -1142,6 +1170,56 @@ public class LatexParser : ILatexParser
         ExtractInlineReferences(document, harvestedCites, harvestedLabels);
 
         return document;
+    }
+
+    /// <summary>
+    /// The title and author when the source names them only through a macro it doesn't define (the Masters/Doctoral Thesis
+    /// class's <c>\title{\ttitle}</c>, set by <c>\thesistitle{…}</c> the template's user deleted): the source's own
+    /// definition of that macro, then the class's setters (<c>\thesistitle</c>, <c>\authors</c>), then the title page the
+    /// source draws itself (ThesisClass.ReadTitlePage, which takes them out of it so they print once). A title still
+    /// unresolved is none, not the macro's name. A source without <c>\title</c> takes its title page's too.
+    /// </summary>
+    private string ResolveTitle(ImportDocument document, string source, string body, bool titleWritten)
+    {
+        var own = OwnLayoutMacros.Definitions(source);
+        string? Resolve(string? written, string setter)
+        {
+            if (!IsUnresolvedMacro(written)) return written;
+            var name = written!.Trim().TrimStart('\\');
+            name = Regex.Replace(name, @"\s*\{\s*\}$", "");
+            if (own.TryGetValue(name, out var defined) && PlainTitle(defined) is { Length: > 0 } definedText) return definedText;
+            if (ThesisClass.Argument(source, setter) is { } set && PlainTitle(set) is { Length: > 0 } setText) return setText;
+            return null;
+        }
+
+        var titleUnresolved = !titleWritten || ThesisClass.IsUnresolved(document.Title);
+        var authorUnresolved = ThesisClass.IsUnresolved(document.Metadata.Author);
+        if (!titleUnresolved && !authorUnresolved) return body;
+
+        string? title = titleWritten ? Resolve(document.Title, "thesistitle") : ThesisClass.Argument(source, "thesistitle") is { } t ? PlainTitle(t) : null;
+        string? author = string.IsNullOrWhiteSpace(document.Metadata.Author)
+            ? ThesisClass.Argument(source, "authors") is { } a ? PlainTitle(a) : null
+            : Resolve(document.Metadata.Author, "authors");
+        if (string.IsNullOrEmpty(title)) title = null;
+        if (string.IsNullOrEmpty(author)) author = null;
+
+        var (rest, pageTitle, pageAuthor) = ThesisClass.ReadTitlePage(body, titleUnresolved && title is null, authorUnresolved && author is null, PlainTitle);
+        title ??= pageTitle;
+        author ??= pageAuthor;
+        if (titleUnresolved && (titleWritten || title is not null)) document.Title = title ?? "";
+        if (authorUnresolved && (author is not null || !string.IsNullOrWhiteSpace(document.Metadata.Author))) document.Metadata.Author = author ?? "";
+        return rest;
+    }
+
+    private static bool IsUnresolvedMacro(string? text) => !string.IsNullOrWhiteSpace(text) && ThesisClass.IsUnresolved(text);
+
+    /// <summary>A title's text: no commands, marks, braces or line breaks.</summary>
+    private string PlainTitle(string latex)
+    {
+        var text = NormaliseInlineCommands(latex);
+        text = Regex.Replace(text, @"\*\*|__|\^\^|(?<![\\$])\*", "");
+        text = Regex.Replace(text, @"(?<!\\)[{}]", "");
+        return UnescapeLatexSpecials(Regex.Replace(text, @"\s+", " ").Trim());
     }
 
     // ── Lists ────────────────────────────────────────────────────────────
@@ -1255,6 +1333,9 @@ public class LatexParser : ILatexParser
         }
         // What belongs to the figure itself: everything outside its subfigures.
         var own = SubfigureEnv.Replace(figContent, "");
+        // Several images and no subfigure environments (a tabular of \includegraphics, sub-captions on the row below):
+        // each image a subfigure. Only the first was kept (a new user's thesis, 2 Dec 2026).
+        if (subfigures.Count == 0 && IncludeGraphics.Matches(own).Count > 1) subfigures = GridSubfigures(own);
         var (caption, label) = CaptionAndLabel(own);
         var graphics = IncludeGraphics.Match(own);
         var description = MatchBalanced(own, "Description");
@@ -1273,6 +1354,102 @@ public class LatexParser : ILatexParser
             Span = pageWide ? "page" : "column",
             Data = []
         };
+    }
+
+    /// <summary>
+    /// The images of a figure drawn as a grid, in order, each with the sub-caption under it: a tabular whose rows of
+    /// images are followed by rows of text in the same columns ("(a) Left view." under the first image), a
+    /// <c>\multicolumn</c> cell counting as its columns. Images outside a tabular come after, uncaptioned. The "(a)" goes:
+    /// the subfigure prints its own letter.
+    /// </summary>
+    private List<ImportSubfigure> GridSubfigures(string own)
+    {
+        var subfigures = new List<ImportSubfigure>();
+        var tabular = Regex.Match(own, @"\\begin\{tabular\*?\}(?:\[[^\]]*\])?\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}([\s\S]*?)\\end\{tabular\*?\}");
+        var outside = own;
+        if (tabular.Success)
+        {
+            outside = own.Remove(tabular.Index, tabular.Length);
+            var above = new List<(int Column, ImportSubfigure Sub)>();
+            foreach (var row in SplitRows(tabular.Groups[2].Value))
+            {
+                var images = new List<(int Column, ImportSubfigure Sub)>();
+                var texts = new List<(int Column, string Text)>();
+                var column = 0;
+                foreach (var rawCell in SplitCells(row))
+                {
+                    var cell = rawCell.Trim();
+                    var span = 1;
+                    if (Regex.Match(cell, @"^\\multicolumn\s*\{\s*(\d+)\s*\}\s*\{[^{}]*\}\s*\{") is { Success: true } multi
+                        && ExtractBraceBody(cell, multi.Index + multi.Length - 1) is { } inner)
+                    {
+                        span = Math.Max(1, int.Parse(multi.Groups[1].Value));
+                        cell = inner.Content;
+                    }
+                    var graphics = IncludeGraphics.Matches(cell);
+                    if (graphics.Count > 0)
+                        foreach (Match g in graphics) images.Add((column, new ImportSubfigure { Filename = g.Groups[2].Value.Trim() }));
+                    else if (Regex.Replace(NormaliseInlineCommands(cell), @"\s+", " ").Trim() is { Length: > 0 } text)
+                        texts.Add((column, Regex.Replace(text, @"^\(\s*[A-Za-z0-9]{1,3}\s*\)\s*", "")));
+                    column += span;
+                }
+                if (images.Count > 0)
+                {
+                    subfigures.AddRange(images.Select(i => i.Sub));
+                    above = images;
+                }
+                else if (texts.Count > 0 && above.Count > 0)
+                {
+                    for (var t = 0; t < texts.Count; t++)
+                    {
+                        var target = above.FirstOrDefault(i => i.Column == texts[t].Column).Sub
+                            ?? (texts.Count == above.Count ? above[t].Sub : null);
+                        if (target is not null && target.Caption is null) target.Caption = texts[t].Text;
+                    }
+                    above = [];
+                }
+            }
+        }
+        foreach (Match g in IncludeGraphics.Matches(outside))
+            subfigures.Add(new ImportSubfigure { Filename = g.Groups[2].Value.Trim() });
+        return subfigures;
+    }
+
+    /// <summary>
+    /// A tabular body's rows: split at each <c>\\</c> outside braces (one inside <c>\makecell{Type\\of site}</c> breaks a
+    /// line of its cell, and was a new row: a new user's thesis, 2 Dec 2026), each row without the spacing a break takes
+    /// (<c>\\[2pt]</c>).
+    /// </summary>
+    private static readonly Regex RowBreakSpacing = new(@"\G\s*\[[^\]\n]*\]", RegexOptions.Compiled);
+
+    internal static List<string> SplitRows(string body)
+    {
+        var rows = new List<string>();
+        var depth = 0;
+        var start = 0;
+        for (var i = 0; i < body.Length; i++)
+        {
+            var c = body[i];
+            if (c == '\\')
+            {
+                if (i + 1 < body.Length && body[i + 1] == '\\' && depth == 0)
+                {
+                    rows.Add(body[start..i]);
+                    var next = i + 2;
+                    if (next < body.Length && body[next] == '*') next++;
+                    var skip = RowBreakSpacing.Match(body, next);
+                    start = skip.Success ? next + skip.Length : next;
+                    i = start - 1;
+                    continue;
+                }
+                i++;
+                continue;
+            }
+            if (c == '{') depth++;
+            else if (c == '}' && depth > 0) depth--;
+        }
+        rows.Add(body[start..]);
+        return rows;
     }
 
     /// <summary>One <c>key=value</c> of lstlisting's options, braced (<c>caption={A, b}</c>) or not.</summary>
@@ -2124,6 +2301,10 @@ public class LatexParser : ILatexParser
         // so cases like \textbf{word {with braces} inside} still match —
         // previously they fell through as leaks because the outer body
         // contained `{...}`.
+        // A colour is not text: \textcolor{blue}{Name} printed "blueName" (the flattener below takes one argument), and a bare
+        // \color{red} left "red" (2 Dec 2026). The coloured text stays.
+        text = Regex.Replace(text, @"\\(textcolor|colorbox)\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}\s*(?=\{)", @"\$1");
+        text = Regex.Replace(text, @"\\color\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}\s*", "");
         var pattern = new Regex(@"\\([a-zA-Z]+)(?:\[[^\]]*\])?\{((?:[^{}]|\{[^{}]*\})*)\}");
         string prev;
         var guard = 0;
@@ -2163,6 +2344,8 @@ public class LatexParser : ILatexParser
         text = Regex.Replace(
             text,
             @"\\(noindent|hfill|vfill|hspace\*?|vspace\*?|bigskip|medskip|smallskip|par|newline|linebreak|pagebreak|clearpage|newpage|quad|qquad"
+            // \null (an empty box, for a blank page) and \cleardoublepage: layout too (2 Dec 2026).
+            + @"|null|cleardoublepage"
             // Font sizes & series/shape switches (bare) — layout only.
             + @"|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge"
             + @"|bfseries|mdseries|itshape|slshape|scshape|upshape|rmfamily|sffamily|ttfamily"
@@ -2205,6 +2388,16 @@ public class LatexParser : ILatexParser
         // Literal-character escapes: \&, \%, \#, \_, \$ render as the bare
         // char. Without this, imported text shows "R\&D" instead of "R&D".
         text = Regex.Replace(text, @"\\([&%#_$])", "$1");
+        // After the escapes (\& is text). A group left once its commands are flattened ("{\large {Dec, 2026}}", "{\textbf{\Large Degree}\par}") is TeX
+        // grouping: its braces printed, "{ Dec, 2026}" (a thesis title page, 2 Dec 2026). From the innermost out; a command's
+        // argument (\cite{key}) keeps its braces (BareGroup). Bold of bold ("****Name****") is bold once.
+        for (var pass = 0; pass < 4 && text.Contains('{'); pass++)
+        {
+            var grouped = BareGroup.Replace(text, m => m.Groups[1].Value);
+            if (grouped == text) break;
+            text = grouped;
+        }
+        text = Regex.Replace(text, @"\*\*\*\*([^*]+)\*\*\*\*", "**$1**");
         // Collapse double spaces introduced by the stripping.
         text = Regex.Replace(text, @"[ \t]{2,}", " ");
         return text.Trim().Replace(TextBackslashMark.ToString(), @"\textbackslash{}");
@@ -2312,6 +2505,11 @@ public class LatexParser : ILatexParser
             var ruleMatch = Regex.Match(remaining, @"(?m)^[ \t]*\\rule\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}\s*\{[^{}]*\}");
             if (ruleMatch.Success)
                 matches.Add((ruleMatch, "rule"));
+            // An image on its own line, outside any figure (a title page's logo): a figure without a caption. Its file name
+            // was a paragraph (2 Dec 2026).
+            var bareImageMatch = Regex.Match(remaining, @"(?m)^[ \t]*\\includegraphics\*?(?:\[([^\]]*)\])?\{([^{}]+)\}[ \t]*(?:\\\\)?[ \t]*$");
+            if (bareImageMatch.Success && options.PreserveFigures)
+                matches.Add((bareImageMatch, "image"));
 
             // Equation environments
             if (options.ConvertEquationEnvironments)
@@ -2608,7 +2806,10 @@ public class LatexParser : ILatexParser
                     var sectionLabel = Regex.Match(afterSection, @"^\s*\\label\{([^}]+)\}");
                     if (sectionLabel.Success) consumedAfterMatch = sectionLabel.Length;
                     var sectionTitle = NormaliseInlineCommands(firstMatch.match.Groups[2].Value);
-                    var documentClass = document.Metadata.DocumentClass;
+                    // A class Lilia doesn't know whose body has \chapter reads as a chapter class (ImportMetadata.UsesChapters).
+                    var documentClass = !Lilia.Core.Models.HeadingCommands.HasChapters(document.Metadata.DocumentClass) && document.Metadata.UsesChapters
+                        ? "report"
+                        : document.Metadata.DocumentClass;
                     var level = Lilia.Core.Models.HeadingCommands.LevelOf(sectionType, documentClass);
                     // A chapter class has one more level (\chapter on top), so its deepest command
                     // (\subparagraph, level 6) still passes the article-sized limit.
@@ -2757,6 +2958,17 @@ public class LatexParser : ILatexParser
 
                 case "toc":
                     document.Elements.Add(new ImportTableOfContents { Order = elementOrder++ });
+                    break;
+
+                case "image":
+                    document.Elements.Add(new ImportImage
+                    {
+                        Order = elementOrder++,
+                        Filename = firstMatch.match.Groups[2].Value.Trim(),
+                        Width = WidthOf(firstMatch.match.Groups[1].Value),
+                        Span = "column",
+                        Data = [],
+                    });
                     break;
 
                 case "appendix":
@@ -3101,8 +3313,9 @@ public class LatexParser : ILatexParser
             .Select(p => p.Trim())
             .Where(p => !string.IsNullOrWhiteSpace(p));
 
-        foreach (var para in paragraphs)
+        foreach (var source in paragraphs)
         {
+            var para = source;
             // Skip a paragraph that is nothing but layout / anchor commands. This
             // used to skip any paragraph that merely *started* with one — a
             // paragraph opening with \label, \ref or \cite was dropped whole.
@@ -3112,6 +3325,24 @@ public class LatexParser : ILatexParser
             // Skip empty or comment-only content
             if (string.IsNullOrWhiteSpace(para) || para.StartsWith("%"))
                 continue;
+
+            // A file the upload doesn't have (\include{Biography} in a one-file upload; a project's files are inlined before
+            // the parse, LatexProjectExtractor): a warning, not a paragraph of its name (2 Dec 2026).
+            if (Regex.Match(para, @"^\\(input|include)\s*\{([^{}]+)\}$") is { Success: true } missing)
+            {
+                document.Warnings.Add(new ImportWarning
+                {
+                    Type = ImportWarningType.UnsupportedElement,
+                    Message = $"The included file '{missing.Groups[2].Value.Trim()}' (\\{missing.Groups[1].Value}) is not in the upload: its content is missing. Upload the project as a .zip to bring it in.",
+                    Details = MissingIncludedFile,
+                });
+                continue;
+            }
+
+            // A brace this paragraph doesn't close (or open) belongs to a group around several paragraphs, TeX grouping:
+            // "{\addtocontents{toc}{} … }" around a thesis's approval page made paragraphs "{" and "}" (2 Dec 2026).
+            para = WithoutUnmatchedBraces(para);
+            if (string.IsNullOrWhiteSpace(para)) continue;
 
             // Detect inline formatting spans (offsets computed against raw LaTeX).
             var formatting = ParseLatexFormatting(para);
@@ -3123,10 +3354,29 @@ public class LatexParser : ILatexParser
             // A line break inside a LaTeX paragraph is a space. Kept, it reached the block text,
             // and the export (where a newline is a new paragraph) split the paragraph in two
             // (LaTeX coverage text.comments and refs.section-ref, 15 Oct).
-            normalised = Regex.Replace(normalised, @"[ \t]*\r?\n[ \t]*", " ");
+            normalised = Regex.Replace(Regex.Replace(normalised, @"[ \t]*\r?\n[ \t]*", " "), @"[ \t]{2,}", " ");
             // Nothing left once the layout commands are out (a \noindent before a minipage figure): no block. It was an
             // empty paragraph (launch-bot #140, 17 Nov 2026).
             if (string.IsNullOrWhiteSpace(normalised)) continue;
+
+            // Nothing but commands left as written (\lipsum[2], a macro of the class that isn't uploaded): raw LaTeX, which
+            // the PDF runs, not a paragraph showing its source (2 Dec 2026).
+            if (OnlyControlWords.IsMatch(normalised))
+            {
+                var code = Regex.Replace(para, @"(?:\s*\\\\(?:\[[^\]]*\])?)+\s*$", "").Trim();
+                document.Elements.Add(new ImportLatexPassthrough
+                {
+                    Order = elementOrder++,
+                    LatexCode = code,
+                    Description = "Command (raw LaTeX)",
+                });
+                // One note per command, not one per use (a template's sixty \lipsum[n]).
+                var command = Regex.Match(code, @"^\\[A-Za-z@]+").Value;
+                var note = $"Kept {command} as raw LaTeX where it stands alone in a paragraph: a command, not text.";
+                if (!document.Warnings.Any(w => w.Message == note))
+                    document.Warnings.Add(new ImportWarning { Type = ImportWarningType.UnknownStyle, Message = note });
+                continue;
+            }
 
             document.Elements.Add(new ImportParagraph
             {
@@ -3140,6 +3390,32 @@ public class LatexParser : ILatexParser
                 Formatting = formatting
             });
         }
+    }
+
+    /// <summary>The Details of a missing \input / \include warning (DiagnosticMapper: missing_asset).</summary>
+    public const string MissingIncludedFile = "missing included file";
+
+    private static readonly Regex OnlyControlWords = new(@"^(?:\\[A-Za-z@]+\*?(?:\[[^\]]*\])*\s*)+$", RegexOptions.Compiled);
+
+    /// <summary><paramref name="text"/> without the braces it doesn't match (escaped ones are text).</summary>
+    internal static string WithoutUnmatchedBraces(string text)
+    {
+        if (text.IndexOf('{') < 0 && text.IndexOf('}') < 0) return text;
+        var drop = new HashSet<int>();
+        var open = new Stack<int>();
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\\') { i++; continue; }
+            if (text[i] == '{') open.Push(i);
+            else if (text[i] == '}' && !open.TryPop(out _)) drop.Add(i);
+        }
+        // Not a command's own brace (\textbf{unclosed in a malformed source): dropped, the command would take the next word.
+        foreach (var i in open)
+            if (i == 0 || !(char.IsAsciiLetter(text[i - 1]) || text[i - 1] is ']' or '}' or '@' or '*')) drop.Add(i);
+        if (drop.Count == 0) return text;
+        var sb = new System.Text.StringBuilder(text.Length);
+        for (var i = 0; i < text.Length; i++) if (!drop.Contains(i)) sb.Append(text[i]);
+        return sb.ToString().Trim();
     }
 
     private static List<FormattingSpan> ParseLatexFormatting(string text)
@@ -3598,6 +3874,13 @@ public class LatexParser : ILatexParser
         s = Regex.Replace(s, @"\\(quad|qquad)\b", " ");
         s = Regex.Replace(s, @"\\[,;:!]", " ");
 
+        // 4b. A cell's own lines (makecell's \makecell[l]{Type\\of site} and \thead, \shortstack): their text, one line. The
+        //     cell has no line breaks (2 Dec 2026: the \\ inside was a new row).
+        s = Regex.Replace(s, @"\\(?:makecell|thead|makehead|shortstack)\s*(?:\[[^\]]*\])*\s*(?=\{)", @"\liliacellbox");
+        while (s.IndexOf(@"\liliacellbox{", StringComparison.Ordinal) is var box and >= 0 && ExtractBraceBody(s, box + 13) is { } boxBody)
+            s = s[..box] + Regex.Replace(boxBody.Content, @"\s*\\\\\s*(?:\[[^\]]*\])?\s*", " ") + s[boxBody.EndExclusive..];
+        s = s.Replace(@"\liliacellbox", "");
+
         // 5. Multicolumn / multirow — keep just the content arg, drop the
         //    span / spec metadata.
         s = UnwrapNAryCommand(s, "multicolumn", argCount: 3, keepArg: 3);
@@ -3962,7 +4245,7 @@ public class LatexParser : ILatexParser
         tabularContent = Regex.Replace(tabularContent, @"\\endfirsthead[\s\S]*?\\endhead\b", "");
         tabularContent = Regex.Replace(tabularContent, @"\\insertTableNotes\b", "");
 
-        var rows = tabularContent.Split(new[] { @"\\" }, StringSplitOptions.None);
+        var rows = SplitRows(tabularContent);
 
         // Track \hline positions between data rows so we can guess the header row
         // (the row immediately before the second \hline boundary, when present).

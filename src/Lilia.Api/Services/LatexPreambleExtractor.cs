@@ -64,6 +64,18 @@ public static class LatexPreambleExtractor
             if (c.Length > 0) docClass = c;
         }
 
+        // A class Lilia can't print (a university's own Thesis.cls, not uploaded and not in TeX Live) falls back to article,
+        // where a level-1 heading is \section: the thesis's chapters and sections printed on one level. When its body has
+        // \chapter it is stored as the chapter class such a class builds on, book when it uses book's \frontmatter or
+        // \mainmatter, report otherwise; the parser reads its headings the same way (ImportMetadata.UsesChapters; 2 Dec 2026).
+        if (docClass is not null && !Lilia.Engines.LaTeXPreambleBuilder.IsSafeClass(docClass)
+            && !Lilia.Core.Models.HeadingCommands.HasChapters(docClass) && beginIdx >= 0)
+        {
+            var body = Regex.Replace(rawLatex[beginIdx..], @"(?<!\\)%[^\n]*", "");
+            if (Regex.IsMatch(body, @"\\chapter\*?\s*[\[{]"))
+                docClass = Regex.IsMatch(body, @"\\(?:frontmatter|mainmatter|backmatter)(?![A-Za-z@])") ? "book" : "report";
+        }
+
         // Packages → JSON array of { name, options? } (matches Document.LatexPackages).
         var pkgs = new List<object>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

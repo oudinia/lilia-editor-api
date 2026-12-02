@@ -34,6 +34,8 @@ public static class DiagnosticMapper
     // slice the review UI by concrete issue.
     private static readonly (string Needle, string Category, string Severity, string Code, string? DocsUrl, string? Suggested)[] Specialisations =
     {
+        // First: a file name may hold any of the words below. An \input or \include the upload doesn't have: content is missing.
+        (LatexParser.MissingIncludedFile, "missing_asset", "warning", "LATEX.MISSING_ASSET.INCLUDE", null, "Upload the project as a .zip with the included file"),
         ("hyperref",      "load_order",         "warning", "LATEX.LOAD_ORDER.HYPERREF_CLEVEREF", "/latex/docs/hyperref", "Load hyperref before cleveref"),
         ("cleveref",      "load_order",         "warning", "LATEX.LOAD_ORDER.HYPERREF_CLEVEREF", "/latex/docs/cleveref", "Load hyperref before cleveref"),
         ("subfig",        "load_order",         "warning", "LATEX.LOAD_ORDER.SUBFIG_SUBCAPTION", "/latex/docs/subcaption", "subfig and subcaption conflict — pick one"),
