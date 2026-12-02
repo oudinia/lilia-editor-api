@@ -589,6 +589,32 @@ public static partial class LaTeXPreamble
     public const string UnicodeShims = @"
 % [lilia] Literal-Unicode → LaTeX shims (Greek, scripts, common operators)
 \usepackage{newunicodechar}
+% Characters LaTeX's text encoding already maps (¹ ² ³ × ÷ · ± → ←), remapped so they also work in
+% maths: under pdflatex \DeclareUnicodeCharacter replaces them without the Redefining Unicode character
+% warning \newunicodechar gives (2 Dec 2026, 9 warnings in every export); xelatex and lualatex have no
+% such mapping, so \newunicodechar stays there.
+\usepackage{iftex}
+\ifPDFTeX
+\DeclareUnicodeCharacter{00B9}{\ensuremath{^1}}
+\DeclareUnicodeCharacter{00B2}{\ensuremath{^2}}
+\DeclareUnicodeCharacter{00B3}{\ensuremath{^3}}
+\DeclareUnicodeCharacter{00D7}{\ensuremath{\times}}
+\DeclareUnicodeCharacter{00F7}{\ensuremath{\div}}
+\DeclareUnicodeCharacter{00B7}{\ensuremath{\cdot}}
+\DeclareUnicodeCharacter{00B1}{\ensuremath{\pm}}
+\DeclareUnicodeCharacter{2192}{\ensuremath{\rightarrow}}
+\DeclareUnicodeCharacter{2190}{\ensuremath{\leftarrow}}
+\else
+\newunicodechar{¹}{\ensuremath{^1}}
+\newunicodechar{²}{\ensuremath{^2}}
+\newunicodechar{³}{\ensuremath{^3}}
+\newunicodechar{×}{\ensuremath{\times}}
+\newunicodechar{÷}{\ensuremath{\div}}
+\newunicodechar{·}{\ensuremath{\cdot}}
+\newunicodechar{±}{\ensuremath{\pm}}
+\newunicodechar{→}{\ensuremath{\rightarrow}}
+\newunicodechar{←}{\ensuremath{\leftarrow}}
+\fi
 % Greek lowercase
 \newunicodechar{α}{\ensuremath{\alpha}}
 \newunicodechar{β}{\ensuremath{\beta}}
@@ -647,9 +673,6 @@ public static partial class LaTeXPreamble
 \newunicodechar{ϱ}{\ensuremath{\varrho}}
 % Superscripts
 \newunicodechar{⁰}{\ensuremath{^0}}
-\newunicodechar{¹}{\ensuremath{^1}}
-\newunicodechar{²}{\ensuremath{^2}}
-\newunicodechar{³}{\ensuremath{^3}}
 \newunicodechar{⁴}{\ensuremath{^4}}
 \newunicodechar{ⁿ}{\ensuremath{^n}}
 \newunicodechar{⁺}{\ensuremath{^+}}
@@ -662,11 +685,7 @@ public static partial class LaTeXPreamble
 \newunicodechar{₄}{\ensuremath{_4}}
 \newunicodechar{ₙ}{\ensuremath{_n}}
 % Common operators / relations
-\newunicodechar{×}{\ensuremath{\times}}
-\newunicodechar{÷}{\ensuremath{\div}}
-\newunicodechar{·}{\ensuremath{\cdot}}
 \newunicodechar{−}{\ensuremath{-}}
-\newunicodechar{±}{\ensuremath{\pm}}
 \newunicodechar{∓}{\ensuremath{\mp}}
 \newunicodechar{≤}{\ensuremath{\leq}}
 \newunicodechar{≥}{\ensuremath{\geq}}
@@ -675,8 +694,6 @@ public static partial class LaTeXPreamble
 \newunicodechar{≡}{\ensuremath{\equiv}}
 \newunicodechar{∝}{\ensuremath{\propto}}
 \newunicodechar{∞}{\ensuremath{\infty}}
-\newunicodechar{→}{\ensuremath{\rightarrow}}
-\newunicodechar{←}{\ensuremath{\leftarrow}}
 \newunicodechar{↔}{\ensuremath{\leftrightarrow}}
 \newunicodechar{⇒}{\ensuremath{\Rightarrow}}
 \newunicodechar{∂}{\ensuremath{\partial}}
