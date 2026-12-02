@@ -482,7 +482,7 @@ public class LaTeXExportService : ILaTeXExportService
         if (bibEntries.Count > 0)
             files.Add(new ProjectFile("references.bib", GenerateBibTeXFile(bibEntries)));
 
-        files.Add(new ProjectFile("README.txt", GenerateReadme(doc.Title)));
+        files.Add(new ProjectFile("README.txt", GenerateReadme(doc.Title, hasBibliography: bibEntries.Count > 0)));
 
         return files;
     }
@@ -553,7 +553,7 @@ public class LaTeXExportService : ILaTeXExportService
         if (bibEntries.Count > 0)
             files.Add(new ProjectFile("references.bib", GenerateBibTeXFile(bibEntries)));
 
-        files.Add(new ProjectFile("README.txt", GenerateReadme(doc.Title, true)));
+        files.Add(new ProjectFile("README.txt", GenerateReadme(doc.Title, true, hasBibliography: bibEntries.Count > 0)));
 
         return files;
     }
@@ -635,7 +635,7 @@ public class LaTeXExportService : ILaTeXExportService
         if (bibEntries.Count > 0)
             files.Add(new ProjectFile("references.bib", GenerateBibTeXFile(bibEntries)));
 
-        files.Add(new ProjectFile("README.txt", GenerateReadme(doc.Title, true, "overleaf")));
+        files.Add(new ProjectFile("README.txt", GenerateReadme(doc.Title, true, "overleaf", bibEntries.Count > 0)));
 
         return files;
     }
@@ -1594,7 +1594,9 @@ public class LaTeXExportService : ILaTeXExportService
 
     // ── README generation ──────────────────────────────────────────────
 
-    private static string GenerateReadme(string title, bool isMultiFile = false, string? layout = null)
+    /// <summary>The project's README. <paramref name="hasBibliography"/>: the bibtex step is listed only when the
+    /// export has references (2 Dec 2026: the starter article, with none, said to run bibtex).</summary>
+    internal static string GenerateReadme(string title, bool isMultiFile = false, string? layout = null, bool hasBibliography = true)
     {
         var sb = new StringBuilder();
         sb.AppendLine(title);
@@ -1608,8 +1610,11 @@ public class LaTeXExportService : ILaTeXExportService
         sb.AppendLine();
         sb.AppendLine("```");
         sb.AppendLine("pdflatex main.tex");
-        sb.AppendLine("bibtex main");
-        sb.AppendLine("pdflatex main.tex");
+        if (hasBibliography)
+        {
+            sb.AppendLine("bibtex main");
+            sb.AppendLine("pdflatex main.tex");
+        }
         sb.AppendLine("pdflatex main.tex");
         sb.AppendLine("```");
         sb.AppendLine();
