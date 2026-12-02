@@ -1,0 +1,114 @@
+@page "/import-reviews/{Id:long}"
+@inject ImportReviews Reviews
+
+@* 2 Dec 2026: one import review (ops/import-review.py): the summary, the block types, each red flag with its count,
+   plain words, up to five snippets of 80 characters and whether the importer had said it; then the importer's own
+   diagnostics, and the person's pages. Masked email, never a document's text beyond those snippets. *@
+<PageTitle>Import review · Lilia admin</PageTitle>
+<p><a href="import-reviews" data-testid="admin-import-review-back">← Import reviews</a></p>
+
+@if (!Reviews.Available)
+{
+    <h1>Import review</h1>
+    <p class="muted" data-testid="admin-import-reviews-missing">No reviews yet: <code>ops/import-review.py</code> writes them to <code>@Reviews.DbPath</code>, which isn't there yet.</p>
+}
+else if (loaded && r is null)
+{
+    <h1>No such review</h1>
+}
+else if (r is not null)
+{
+    var chip = ImportReviews.VerdictChip(r.Verdict);
+    <h1 data-testid="admin-import-review-title">Import of @Fmt.When(r.ImportedAt) <span class="chip @chip.Css" data-testid="admin-import-review-verdict">@chip.Text</span></h1>
+    <p class="lede" data-testid="admin-import-review-summary">@r.Summary</p>
+
+    <section class="tiles">
+        <Tile Label="Problems found" Value="@r.ProblemCount" Warn="@(r.ProblemCount > 0)" Id="import-review-problems" />
+        <Tile Label="Importer score" Text="@(r.ImporterScore is { } s ? $"{s}/100" : "—")" Note="@($"{r.ImporterWarnings} warning{(r.ImporterWarnings == 1 ? "" : "s")} logged")" Id="import-review-score" />
+        <Tile Label="Blocks" Value="@r.BlockCount" Note="@($"{(r.Via == "connector" ? "Connector" : "Upload")} · {ImportReviews.FormatName(r.SourceFormat)}")" Id="import-review-blocks" />
+    </section>
+    <p class="muted" data-testid="admin-import-review-who">
+        <span data-testid="admin-import-review-email">@r.Email</span> ·
+        <a href="users/@Uri.EscapeDataString(r.UserId)/story" data-testid="admin-import-review-story">Story</a> ·
+        <a href="users/@Uri.EscapeDataString(r.UserId)" data-testid="admin-import-review-account">Account</a> ·
+        <a href="documents/@r.DocumentId" data-testid="admin-import-review-document">Document <code>@r.DocumentId[..Math.Min(8, r.DocumentId.Length)]</code></a>
+        · reviewed @Fmt.When(r.ReviewedAt) (checker v@(r.CheckerVersion))@(r.HasSource ? " · compared with the uploaded source" : " · no source kept: blocks only")
+    </p>
+
+    <h2>Block types</h2>
+    @if (r.BlockTypes.Count == 0) { <p class="muted">No blocks.</p> }
+    else
+    {
+        <p class="block-types" data-testid="admin-import-review-types">
+            @foreach (var (type, n) in r.BlockTypes)
+            {
+                <span class="chip" data-testid="admin-import-review-type" data-type="@type">@type @n</span>
+            }
+        </p>
+    }
+
+    <h2>What the checker found</h2>
+    @if (r.Findings.Count == 0) { <p class="muted" data-testid="admin-import-review-no-findings">No red flag.</p> }
+    else
+    {
+        <ol class="blocks" data-testid="admin-import-review-findings">
+            @foreach (var f in r.Findings)
+            {
+                <li class="block @(f.Severity == "high" ? "bad" : f.Severity == "medium" ? "warn" : "")" data-testid="admin-import-finding" data-kind="@f.Kind" data-severity="@f.Severity">
+                    <div class="block-head">
+                        <strong>@f.Title</strong>
+                        <span class="chip @(f.Severity == "low" ? "" : "warn")">@f.Severity</span>
+                        <span class="shape">× @f.Count</span>
+                        <span class="shape" data-testid="admin-import-finding-flagged">the importer flagged this: @(f.ImporterFlagged ? "yes" : "no")</span>
+                    </div>
+                    <p class="problem">@f.Detail</p>
+                    @if (f.Examples.Count > 0)
+                    {
+                        <ul class="finding-examples" data-testid="admin-import-finding-examples">
+                            @foreach (var e in f.Examples)
+                            {
+                                <li><code title="@(e.BlockId is null ? "" : $"block {e.BlockId}")">@e.Text</code></li>
+                            }
+                        </ul>
+                    }
+                </li>
+            }
+        </ol>
+    }
+
+    <h2>The importer's own diagnostics</h2>
+    @if (r.Diagnostics.Count == 0)
+    {
+        <p class="muted" data-testid="admin-import-review-no-diagnostics">@(r.SessionId is null ? "None kept: this import had no review session (the connector and direct imports keep no diagnostics)." : "The importer recorded none.")</p>
+    }
+    else
+    {
+        <table class="cards" data-testid="admin-import-review-diagnostics">
+            <thead><tr><th>Code</th><th>Severity</th><th>Category</th><th class="num">Count</th><th>Message</th></tr></thead>
+            <tbody>
+                @foreach (var d in r.Diagnostics)
+                {
+                    <tr>
+                        <td data-label="Code"><code>@(string.IsNullOrEmpty(d.Code) ? "—" : d.Code)</code></td>
+                        <td data-label="Severity">@d.Severity</td>
+                        <td data-label="Category">@d.Category</td>
+                        <td data-label="Count" class="num">@d.Count</td>
+                        <td data-label="Message" class="msg">@d.Message</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    [Parameter] public long Id { get; set; }
+    private ImportReview? r;
+    private bool loaded;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        r = await Reviews.GetAsync(Id);
+        loaded = true;
+    }
+}

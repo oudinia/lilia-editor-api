@@ -113,6 +113,13 @@ tr.dim td { color: var(--muted); }
         background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
 td > .chip:first-child, .block-head .chip { margin-left: 0; }
 .chip.warn { background: var(--warn-soft); color: var(--warn); }
+/* Import reviews (2 Dec 2026): imported well, or no blocks at all. */
+.chip.ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+.chip.bad { background: var(--danger-soft); color: var(--danger); }
+.block-types { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+.block-types .chip { margin-left: 0; }
+.finding-examples { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
+.finding-examples code { color: var(--ink); }
 /* A test account, not a real user (29 Nov 2026). */
 .chip.test { background: var(--test-soft); color: var(--test); }
 

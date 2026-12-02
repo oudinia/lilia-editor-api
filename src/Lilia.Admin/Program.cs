@@ -35,6 +35,8 @@ builder.Services.AddScoped<AdminJourneys>();
 builder.Services.AddScoped<AdminSpend>();
 builder.Services.AddScoped<AdminConnector>();
 builder.Services.AddScoped<AdminWatchlist>();
+// Import reviews (2 Dec 2026): read-only from the local SQLite file ops/import-review.py writes (ImportReviews:DbPath).
+builder.Services.AddScoped<ImportReviews>();
 
 builder.AddAdminAccess();
 
