@@ -15,6 +15,10 @@ public static class EpubExportV2Registration
         services.AddSingleton<IEpubV2MathConverter, EpubV2KatexMath>();
         services.AddSingleton<IEpubV2FragmentCache, EpubV2MemoryFragmentCache>();
         services.AddScoped<EpubV2Exporter>();
+        // Piece 2 (3 Dec 2026): pictures from Lilia's own LaTeX routes, and the EPUBCheck/Ace gate. Constructing either
+        // starts nothing: a compile or a checker runs only inside an export.
+        services.AddScoped<IEpubV2PictureRenderer, EpubV2LatexPictures>();
+        services.AddSingleton<EpubV2Gate>();
         return services;
     }
 }

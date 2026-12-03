@@ -31,33 +31,79 @@ public sealed class EpubExportV2Controller : ControllerBase
     private readonly EpubV2Exporter _exporter;
     private readonly LiliaDbContext _db;
     private readonly IStorageService _storage;
+    private readonly EpubV2Gate _gate;
+    private readonly IConfiguration _config;
 
-    public EpubExportV2Controller(EpubV2Exporter exporter, LiliaDbContext db, IStorageService storage)
+    public EpubExportV2Controller(EpubV2Exporter exporter, LiliaDbContext db, IStorageService storage, EpubV2Gate gate, IConfiguration config)
     {
         _exporter = exporter;
         _db = db;
         _storage = storage;
+        _gate = gate;
+        _config = config;
     }
 
+    /// <summary>
+    /// The book. <paramref name="check"/> (piece 2): <c>true</c> runs EPUBCheck and Ace on it before it is sent, and a
+    /// file that fails is not sent (422, with what failed per block and construct; 503 when a checker isn't there).
+    /// Without it, <c>EpubExport:CheckByDefault</c> decides (false unless set); <c>check=false</c> always skips.
+    ///
+    /// <para>Why on request rather than on every export: a check starts a JVM and a headless Chromium (about 15 to 30 s
+    /// and a few hundred MB on this server, which has no swap), so it runs when the caller asks for a checked file (the
+    /// web's download, piece 6) or where the setting turns it on (the test copy, by adding
+    /// <c>EPUBEXPORT__CHECKBYDEFAULT=true</c> to its settings); the nightly tests check every fixture. The answer always
+    /// says which: <c>X-Lilia-Epub-Check: passed</c> or <c>not-run</c>, never a silent pass.</para>
+    /// </summary>
     [HttpGet("epub")]
     [RequireDocumentAccess(Permissions.Read)]
-    public async Task<IActionResult> Export(Guid docId, [FromQuery] string? version, CancellationToken ct)
+    public async Task<IActionResult> Export(Guid docId, [FromQuery] string? version, [FromQuery] bool? check, CancellationToken ct)
     {
         var (target, error) = await _exporter.ResolveTargetAsync(version, ct);
         if (target is null) return BadRequest(new { error = "epub_version", message = error });
 
-        var source = await EpubV2DbDocumentSource.OpenAsync(_db, _storage, docId, ct);
+        var user = User.FindFirst("sub")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        var source = await EpubV2DbDocumentSource.OpenAsync(_db, _storage, docId, ct, user);
         if (source is null) return NotFound();
+        var runCheck = check ?? _config.GetValue<bool?>("EpubExport:CheckByDefault") ?? false;
 
         var path = Path.Combine(Path.GetTempPath(), $"lilia-epub-{Guid.NewGuid():N}.epub");
-        var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 64 * 1024,
+        // Shared for reading: the checkers read the file by its path while it is open.
+        var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, 64 * 1024,
             FileOptions.Asynchronous | FileOptions.DeleteOnClose);
         try
         {
             var result = await _exporter.ExportAsync(source, target, file, ct);
-            file.Position = 0;
+            await file.FlushAsync(ct);
             Response.Headers["X-Lilia-Epub-Version"] = result.Target;
             Response.Headers["X-Lilia-Epub-Warnings"] = result.Warnings.Count.ToString();
+            if (runCheck)
+            {
+                var report = await _gate.CheckAsync(path, result, target, ct);
+                if (report.Unavailable is { } why)
+                {
+                    await file.DisposeAsync();
+                    return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "epub_check_unavailable", message = why, version = result.Target });
+                }
+                if (!report.Passed)
+                {
+                    await file.DisposeAsync();
+                    return UnprocessableEntity(new
+                    {
+                        error = "epub_check_failed",
+                        message = $"The EPUB was made but didn't pass the checks ({report.Errors} blocking, {report.Warnings} other): it isn't offered.",
+                        version = result.Target, tools = report.Tools, errors = report.Errors, warnings = report.Warnings,
+                        findings = report.Findings.Select(f => new
+                        {
+                            f.Tool, f.Severity, f.Id, f.Message, f.File, f.Line, f.Block, f.BlockId, f.BlockType, f.Variant, f.Construct, blocking = f.Blocks,
+                        }),
+                    });
+                }
+                Response.Headers["X-Lilia-Epub-Check"] = "passed";
+                Response.Headers["X-Lilia-Epub-Check-Warnings"] = report.Warnings.ToString();
+                Response.Headers["X-Lilia-Epub-Check-Tools"] = string.Join("; ", report.Tools.Select(t => $"{t.Key}={t.Value}"));
+            }
+            else Response.Headers["X-Lilia-Epub-Check"] = "not-run";
+            file.Position = 0;
             var name = Regex.Replace(source.Document.Title, @"[\\/:*?""<>|\x00-\x1F]", "_").Trim();
             return File(file, "application/epub+zip", (name.Length == 0 ? "document" : name) + ".epub");
         }

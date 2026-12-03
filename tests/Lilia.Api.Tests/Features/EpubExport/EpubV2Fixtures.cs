@@ -106,6 +106,33 @@ public static class EpubV2Fixtures
         ("bibliography", J(new { })),
     };
 
+    /// <summary>Piece 2's sample: maths KaTeX refuses, a TikZ figure, raw LaTeX, a Typst embed, sub-figures, a table with
+    /// notes, a group header and row groups, a page break.</summary>
+    public static List<(string, string)> PicturesAndTables() => new()
+    {
+        ("title", J(new { title = "Pictures and Tables", author = "Tester" })),
+        ("heading", J(new { text = "Pictures", level = 1, label = "sec:pictures" })),
+        ("paragraph", J(new { text = @"Simple $x^2 + y_i$, structured $\frac{a}{b}$, amsmath only $\sideset{}{'}\sum_{n<k} a_n$ and refused $\badmacro{x}$; see @ref{fig:subs-b}, Figure~(fig:subs) and Table~(tbl:ranges)." })),
+        ("equation", J(new { latex = @"\sqrt{2} \approx 1.414", equationMode = "display" })),
+        ("equation", J(new { latex = @"\idotsint_V f \, dV", equationMode = "display" })),
+        ("figure", J(new { kind = "tikz", source = @"\begin{tikzpicture}\draw (0,0) -- (1,1);\end{tikzpicture}", caption = "A line", alt = "A diagonal line", label = "fig:tikz" })),
+        ("embed", J(new { engine = "latex", code = @"\begin{figure}[h]\centering" + "\n" + @"\begin{tikzpicture}\draw (0,0) circle (1);\end{tikzpicture}" + "\n" + @"\caption{A circle}\label{fig:circle}" + "\n" + @"\end{figure}" })),
+        ("embed", J(new { engine = "typst", code = "#circle(radius: 1cm)" })),
+        ("figure", J(new
+        {
+            caption = "Two pictures", label = "fig:subs",
+            subfigures = new object[] { new { src = Png(), caption = "Left", label = "subs-a" }, new { src = Png(5, 5), caption = "Right", label = "subs-b", alt = "The right one" } },
+        })),
+        ("pageBreak", J(new { })),
+        ("table", J(new
+        {
+            headers = new object[] { new { content = "Name" }, new { content = "Min", note = "Measured at noon." }, new { content = "Max" } },
+            headerGroups = new[] { new { label = "Range", start = 1, span = 2 } },
+            rows = new object[] { new object[] { "a", "1", new { content = "2", note = "Estimated." } }, new object[] { "b", "3", "4" }, new object[] { "c", "5", "6" } },
+            rowGroups = new[] { 2 }, caption = "Ranges", label = "tbl:ranges",
+        })),
+    };
+
     public static List<BibliographyEntry> Entries() => new()
     {
         new() { CiteKey = "knuth84", EntryType = "book", Data = JsonDocument.Parse(J(new { author = "Donald E. Knuth", title = "The {\\TeX}book", publisher = "Addison-Wesley", year = "1984" })) },

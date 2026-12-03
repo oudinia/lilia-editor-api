@@ -188,6 +188,8 @@ public class LiliaDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<EpubBlockMapping> EpubBlockMappings => Set<EpubBlockMapping>();
     public DbSet<EpubInlineMapping> EpubInlineMappings => Set<EpubInlineMapping>();
     public DbSet<EpubMetadataRule> EpubMetadataRules => Set<EpubMetadataRule>();
+    // EPUB v2 export, piece 2 (3 Dec 2026): EPUBCheck and Ace findings recorded against the catalog's constructs.
+    public DbSet<EpubConstructFinding> EpubConstructFindings => Set<EpubConstructFinding>();
 
     // E2E scenario database — see lilia-docs/launch-readiness/
     // 2026-05-18-e2e-scenario-db.md for the design.

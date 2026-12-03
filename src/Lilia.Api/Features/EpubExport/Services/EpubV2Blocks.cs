@@ -24,7 +24,8 @@ public sealed record EpubV2Fragment(
     bool HasMath,
     int Images,
     int ImagesWithoutAlt,
-    IReadOnlyList<(string Kind, string Name)> Constructs)
+    IReadOnlyList<(string Kind, string Name)> Constructs,
+    bool Transient = false)
 {
     /// <summary>A rough size in characters, for the cache's limit.</summary>
     public int Size => Xhtml.Length + Notes.Length + 64;
@@ -43,6 +44,9 @@ public sealed class EpubV2BlockContext
     public required LanguageNames Names { get; init; }
     public IReadOnlyDictionary<string, string>? TheoremNames { get; init; }
     public required EpubV2InlineParser Parser { get; init; }
+    /// <summary>Piece 2: pictures from Lilia's LaTeX pipeline (maths fallback, TikZ, raw LaTeX); null: none are made.</summary>
+    public EpubV2PictureBudget? Pictures { get; init; }
+    public EpubV2SourceDocument? Document { get; init; }
 
     public StringBuilder Out { get; } = new();
     public StringBuilder Notes { get; } = new();
@@ -56,8 +60,60 @@ public sealed class EpubV2BlockContext
     public int? SectionLevel { get; set; }
     public string? SectionOpen { get; set; }
     public string? SectionClose { get; set; }
+    /// <summary>A picture failed for a reason that isn't the block's (busy, timeout): the fragment isn't cached.</summary>
+    public bool Transient { get; set; }
 
     public void Warn(string message) => Warnings.Add(message);
+
+    /// <summary>A formula as a picture (SVG; PNG in EPUB 2), or null with a warning when none could be made.</summary>
+    public async Task<EpubV2Picture?> PictureAsync(string tex, bool display)
+    {
+        if (Pictures is null) return null;
+        var result = await Pictures.MathAsync(tex, display, Macros, png: Target.IsEpub2);
+        if (result.Transient) Transient = true;
+        return result.Picture;
+    }
+
+    /// <summary>A TikZ picture or raw LaTeX drawn as SVG; null with the reason when it isn't.</summary>
+    public async Task<(EpubV2Picture? Picture, string? Error)> LatexPictureAsync(string source)
+    {
+        if (Pictures is null || Document is null) return (null, "pictures aren't made in this export");
+        var result = await Pictures.LatexAsync(Document, source);
+        if (result.Transient) Transient = true;
+        return (result.Picture, result.Error);
+    }
+
+    private Dictionary<string, (string Element, string? Class)>? _slots;
+
+    /// <summary>
+    /// Where a part of the block goes, from the row's <c>slots</c> (<c>{"notes":"div.table-notes"}</c>): the element
+    /// and class, or null when the row doesn't name the part (then it isn't written). Piece 2: table notes, group
+    /// headers and row groups, sub-figures.
+    /// </summary>
+    public (string Element, string? Class)? Slot(string name)
+    {
+        if (_slots is null)
+        {
+            _slots = new Dictionary<string, (string, string?)>(StringComparer.Ordinal);
+            try
+            {
+                using var json = JsonDocument.Parse(string.IsNullOrWhiteSpace(Row.Slots) ? "{}" : Row.Slots);
+                if (json.RootElement.ValueKind == JsonValueKind.Object)
+                    foreach (var p in json.RootElement.EnumerateObject())
+                        if (p.Value.ValueKind == JsonValueKind.String && p.Value.GetString() is { Length: > 0 } spec)
+                        {
+                            var dot = spec.IndexOf('.');
+                            _slots[p.Name] = dot < 0 ? (spec, null) : (spec[..dot], spec[(dot + 1)..].Replace('.', ' '));
+                        }
+            }
+            catch (JsonException) { /* an unreadable slots value names no part */ }
+        }
+        return _slots.TryGetValue(name, out var slot) ? slot : null;
+    }
+
+    /// <summary>Opens a slot's element (through the catalog, so the target's support and fallback apply).</summary>
+    public string? OpenSlot((string Element, string? Class) slot, string? id = null, string? extra = null, string? extraClass = null) =>
+        OpenNamed(slot.Element, Join(slot.Class, extraClass), id, extra);
 
     /// <summary>Text from the block's content; a block stored as a bare string (old documents) is its own text.</summary>
     public string Str(string name) =>
@@ -89,7 +145,7 @@ public sealed class EpubV2BlockContext
 
     /// <summary>The row's outer element, with its class, epub:type and role.</summary>
     public string? OpenRow(string? extraClass = null, string? id = null, string? extra = null) =>
-        Open(Row.ElementId, Join(Row.CssClass, extraClass), Row.EpubTypeId, Row.AriaRoleId, id, extra);
+        Open(Target.RowElementId(Row), Join(Row.CssClass, extraClass), Row.EpubTypeId, Row.AriaRoleId, id, extra);
 
     public void Close(string? element)
     {
@@ -119,7 +175,7 @@ public sealed class EpubV2BlockContext
 
     public EpubV2Fragment ToFragment() => new(
         Out.ToString(), Notes.ToString(), Properties.ToList(), Warnings.ToList(), SectionLevel, SectionOpen, SectionClose,
-        HasMath, Images, ImagesWithoutAlt, Target.Written.ToList());
+        HasMath, Images, ImagesWithoutAlt, Target.Written.ToList(), Transient);
 }
 
 /// <summary>
@@ -147,7 +203,6 @@ public static class EpubV2BlockWriters
             ["title-page"] = TitlePage,
             ["bibliography"] = Bibliography,
             ["toc"] = _ => Task.CompletedTask,          // the navigation document is placed here by the assembler
-            ["page-marker"] = PageMarker,
             ["note"] = Note,
             ["algorithm"] = Algorithm,
             ["callout"] = Callout,
@@ -156,6 +211,7 @@ public static class EpubV2BlockWriters
             ["cover"] = Cover,
             ["file-break"] = _ => Task.CompletedTask,   // starts a new file and writes nothing
             ["rule"] = Rule,
+            ["latex-picture"] = LatexPicture,
         };
 
     /// <summary>The variant row a block uses, from its content (heading level 1, numbered list, proof, align, verse).</summary>
@@ -187,7 +243,7 @@ public static class EpubV2BlockWriters
         var level = Math.Clamp(EpubV2Json.Int(ctx.Content, "level", 1), 1, 6);
         // The section the heading opens: written by the assembler, which closes it at the next heading of its level.
         var open = new StringBuilder();
-        var section = ctx.OpenTag(open, ctx.Row.ElementId, ctx.Row.CssClass, ctx.Row.EpubTypeId, ctx.Row.AriaRoleId);
+        var section = ctx.OpenTag(open, ctx.Target.RowElementId(ctx.Row), ctx.Row.CssClass, ctx.Row.EpubTypeId, ctx.Row.AriaRoleId);
         if (section is not null)
         {
             ctx.SectionLevel = level;
@@ -255,7 +311,8 @@ public static class EpubV2BlockWriters
         await new EpubV2InlineWriter(ctx).WriteMathAsync(source, true, ctx.Out);
         ctx.Out.Append(EpubV2Tokens.T("eqno"));
         ctx.Close(div);
-        foreach (var p in ctx.Row.ManifestProperties) if (ctx.Target.ManifestProperty(p)) ctx.Properties.Add(p);
+        // Only when MathML was written: a formula drawn as a picture makes no MathML page.
+        if (ctx.HasMath) foreach (var p in ctx.Row.ManifestProperties) if (ctx.Target.ManifestProperty(p)) ctx.Properties.Add(p);
     }
 
     private static async Task Figure(EpubV2BlockContext ctx)
@@ -265,7 +322,55 @@ public static class EpubV2BlockWriters
         var caption = ctx.Str("caption");
         var captionPlain = EpubV2InlineParser.Plain(ctx.Parser.Parse(caption));
         var fig = ctx.OpenRow(id: SelfId);
-        if (!string.IsNullOrWhiteSpace(src) || (ctx.Content.ValueKind == JsonValueKind.Object && ctx.Content.TryGetProperty("image", out _)))
+        var subfigures = ctx.Content.ValueKind == JsonValueKind.Object && ctx.Content.TryGetProperty("subfigures", out var subs)
+                         && subs.ValueKind == JsonValueKind.Array && subs.GetArrayLength() > 0 ? subs : (JsonElement?)null;
+        if (subfigures is { } list && ctx.Slot("subfigures") is { } subSlot)
+        {
+            // Sub-figures (piece 2): each its own figure inside the figure, with its picture and "(a) caption", and
+            // an id its label's cross-references link to (the outline numbers it 1a, 1b…).
+            var k = 0;
+            foreach (var sub in list.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object))
+            {
+                var letter = TableLayout.MarkFor(k);
+                k++;
+                var subCaption = EpubV2Json.Str(sub, "caption");
+                var subAlt = EpubV2Json.Str(sub, "alt").Trim();
+                if (subAlt.Length == 0) subAlt = EpubV2InlineParser.Plain(ctx.Parser.Parse(subCaption));
+                if (subAlt.Length == 0) subAlt = captionPlain.Length > 0 ? $"{captionPlain} ({letter})" : alt;
+                var sf = ctx.OpenSlot(subSlot, id: EpubV2Tokens.T("id", $"sub{k}"));
+                var subSrc = EpubV2Json.Str(sub, "src");
+                if (subSrc.Length > 0)
+                {
+                    ctx.Images++;
+                    if (subAlt.Length == 0) { ctx.ImagesWithoutAlt++; ctx.Warn("a sub-figure has no alt text and no caption"); }
+                    ctx.Out.Append(EpubV2Tokens.T("img", JsonSerializer.Serialize(new { src = subSrc, alt = subAlt })));
+                }
+                else
+                {
+                    ctx.Warn("a sub-figure has no image");
+                    var p = ctx.OpenNamed("span", "lilia-missing-image");
+                    ctx.Out.Append(EpubV2Xml.Text($"[({letter})]"));
+                    ctx.Close(p);
+                }
+                var capSlot = ctx.Slot("subcaption");
+                var fc = capSlot is { } cs ? ctx.OpenSlot(sf == "figure" ? cs : ("p", (string?)null), extraClass: "subcaption") : null;
+                ctx.Out.Append(EpubV2Xml.Text($"({letter})"));
+                if (!string.IsNullOrWhiteSpace(subCaption))
+                {
+                    ctx.Out.Append(' ');
+                    await ctx.InlineAsync(subCaption);
+                }
+                ctx.Close(fc);
+                ctx.Close(sf);
+            }
+        }
+        else if (TikzFigure.IsTikz(ctx.Content))
+        {
+            // A TikZ figure (piece 2): drawn by the TikZ figures' own compile, as the editor and the PDF draw it.
+            var (picture, error) = await ctx.LatexPictureAsync(TikzFigure.Source(ctx.Content));
+            WritePicture(ctx, picture, error, alt, captionPlain, "TikZ figure");
+        }
+        else if (!string.IsNullOrWhiteSpace(src) || (ctx.Content.ValueKind == JsonValueKind.Object && ctx.Content.TryGetProperty("image", out _)))
         {
             if (string.IsNullOrWhiteSpace(src) && ctx.Content.TryGetProperty("image", out var img) && img.ValueKind == JsonValueKind.Object)
             {
@@ -284,25 +389,111 @@ public static class EpubV2BlockWriters
         }
         else
         {
-            ctx.Warn(TikzFigure.IsTikz(ctx.Content) ? "a TikZ figure isn't drawn in the EPUB yet (piece 2)" : "a figure has no image");
+            ctx.Warn("a figure has no image");
             var p = ctx.OpenNamed("p", "lilia-missing-image");
             ctx.Out.Append(EpubV2Xml.Text(alt.Length > 0 ? $"[{alt}]" : "[Figure]"));
             ctx.Close(p);
         }
-        if (!string.IsNullOrWhiteSpace(caption))
-        {
-            var fc = ctx.OpenNamed(ctx.Target.Element(ctx.Row.ElementId) == "figure" ? "figcaption" : "p", "caption");
-            ctx.Out.Append("<span class=\"caption-label\">").Append(EpubV2Tokens.T("caption", ctx.Names.Figure)).Append("</span>")
-                .Append(EpubV2Xml.Text(ctx.Names.CaptionSeparator));
-            await ctx.InlineAsync(caption);
-            ctx.Close(fc);
-        }
+        await FigureCaption(ctx, fig, caption, ctx.Names.Figure);
         ctx.Close(fig);
+    }
+
+    private static async Task FigureCaption(EpubV2BlockContext ctx, string? outer, string caption, string? label)
+    {
+        if (string.IsNullOrWhiteSpace(caption)) return;
+        var fc = ctx.OpenNamed(outer == "figure" ? "figcaption" : "p", "caption");
+        if (label is not null)
+            ctx.Out.Append("<span class=\"caption-label\">").Append(EpubV2Tokens.T("caption", label)).Append("</span>")
+                .Append(EpubV2Xml.Text(ctx.Names.CaptionSeparator));
+        await ctx.InlineAsync(caption);
+        ctx.Close(fc);
+    }
+
+    /// <summary>A drawn picture as an image (its alt: the block's, else its caption, else a warning), or a visible
+    /// placeholder saying why it isn't there.</summary>
+    private static void WritePicture(EpubV2BlockContext ctx, EpubV2Picture? picture, string? error, string alt, string captionPlain, string what)
+    {
+        if (picture is null)
+        {
+            ctx.Warn($"a {what} could not be drawn for the EPUB: {Short(error)}");
+            var p = ctx.OpenNamed("p", "lilia-missing-image");
+            ctx.Out.Append(EpubV2Xml.Text(alt.Length > 0 ? $"[{alt}]" : captionPlain.Length > 0 ? $"[{captionPlain}]" : $"[{what}]"));
+            ctx.Close(p);
+            return;
+        }
+        ctx.Images++;
+        if (alt.Length == 0) alt = captionPlain;
+        if (alt.Length == 0) { ctx.ImagesWithoutAlt++; ctx.Warn($"a {what} has no alt text and no caption"); }
+        ctx.Out.Append(EpubV2Tokens.T("img", JsonSerializer.Serialize(new { src = picture.DataUri, alt, cls = "drawn" })));
+    }
+
+    private static string Short(string? s) => s is null ? "" : s.Length <= 120 ? s : s[..117] + "...";
+
+    private static readonly Regex FloatWrapper = new(@"\\(?:begin|end)\{(?:figure|table)\*?\}(?:\[[^\]]*\])?|\\centering\b|\\label\s*\{[^{}]*\}", RegexOptions.Compiled);
+
+    /// <summary>
+    /// An embed block's raw LaTeX (piece 2): drawn as a picture by the TikZ figures' compile (a standalone page cropped
+    /// to what it draws), with its caption. A float around it (<c>\begin{figure}</c>) can't stand alone, so its wrapper
+    /// is taken off and its <c>\caption</c> becomes the caption. A Typst embed is a placeholder (no Typst picture route).
+    /// </summary>
+    private static async Task LatexPicture(EpubV2BlockContext ctx)
+    {
+        var code = ctx.Str("code");
+        if (code.Length == 0) code = ctx.Str("latex");
+        var engine = ctx.Str("engine");
+        var caption = ctx.Str("caption");
+        var alt = ctx.Str("alt").Trim();
+        var fig = ctx.OpenRow(EpubV2BlockContext.Join("embed"), SelfId);
+        if (engine.Length > 0 && !engine.Equals("latex", StringComparison.OrdinalIgnoreCase))
+        {
+            ctx.Warn($"embed: a {engine} embed isn't drawn in the EPUB");
+            var p = ctx.OpenNamed("p", "lilia-unsupported");
+            ctx.Out.Append(EpubV2Xml.Text($"[{engine} code: not available in the EPUB edition]"));
+            ctx.Close(p);
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(caption) && FindCaption(code) is { } own) caption = own.Text;
+            var body = FindCaption(code) is { } c ? code.Remove(c.Start, c.Length) : code;
+            body = FloatWrapper.Replace(body, "").Trim();
+            if (body.Length == 0)
+            {
+                ctx.Warn("embed: the block has no LaTeX to draw");
+                ctx.Close(fig);
+                return;
+            }
+            var (picture, error) = await ctx.LatexPictureAsync(body);
+            WritePicture(ctx, picture, error, alt, EpubV2InlineParser.Plain(ctx.Parser.Parse(caption)), "LaTeX picture");
+        }
+        await FigureCaption(ctx, fig, caption, null);
+        ctx.Close(fig);
+    }
+
+    /// <summary>The first <c>\caption{…}</c> (or <c>\captionof{figure}{…}</c>) in raw LaTeX: its text and where it is.</summary>
+    private static (string Text, int Start, int Length)? FindCaption(string code)
+    {
+        var m = Regex.Match(code, @"\\caption(?:of\s*\{[^{}]*\})?\s*(?:\[[^\]]*\])?\s*\{");
+        if (!m.Success) return null;
+        var depth = 1;
+        for (var i = m.Index + m.Length; i < code.Length; i++)
+        {
+            if (code[i] == '\\') { i++; continue; }
+            if (code[i] == '{') depth++;
+            else if (code[i] == '}' && --depth == 0)
+                return (code[(m.Index + m.Length)..i], m.Index, i + 1 - m.Index);
+        }
+        return null;
     }
 
     private static int Span(JsonElement cell, string name) =>
         cell.ValueKind == JsonValueKind.Object && cell.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) && n > 1 ? n : 1;
 
+    /// <summary>
+    /// A table: caption, header, body, merged cells; and (piece 2, threeparttable's parts, each where the row's slots
+    /// say) group headers over the header (<c>headerGroups</c>, <c>th scope=colgroup</c>), row groups (a body per group),
+    /// and notes: a mark on the cell linking to its note, the notes under the table (<see cref="TableLayout"/>, as the
+    /// PDF reads them).
+    /// </summary>
     private static async Task Table(EpubV2BlockContext ctx)
     {
         var content = ctx.Content;
@@ -313,8 +504,15 @@ public static class EpubV2BlockWriters
             ? r.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Array).ToList() : new List<JsonElement>();
         // As the Word export reads it: without a headers array, the first row is the header unless hasHeader is false.
         var firstRowIsHeader = headers is null && !EpubV2Json.IsFalse(content, "hasHeader") && rows.Count > 1;
-        var head = headers is { } hd ? new List<JsonElement> { hd } : firstRowIsHeader ? new List<JsonElement> { rows[0] } : new();
-        var body = firstRowIsHeader ? rows.Skip(1).ToList() : rows;
+        // Rows by their stored index (-1: the headers array), as TableLayout marks them.
+        var head = headers is { } hd ? new List<(int, JsonElement)> { (-1, hd) } : firstRowIsHeader ? new List<(int, JsonElement)> { (0, rows[0]) } : new();
+        var body = rows.Select((row, i) => (i, row)).Skip(firstRowIsHeader ? 1 : 0).ToList();
+        int Width(JsonElement row) => row.EnumerateArray().Sum(c => c.ValueKind == JsonValueKind.Object && (EpubV2Json.IsTrue(c, "covered") || EpubV2Json.IsTrue(c, "merged")) ? 0 : Span(c, "colspan"));
+        var columns = head.Concat(body).Select(x => Width(x.Item2)).DefaultIfEmpty(0).Max();
+        var layout = TableLayout.Read(content, columns, head.Count > 0);
+        var markSlot = ctx.Slot("noteMark");
+        var notesSlot = ctx.Slot("notes");
+        var notesWritten = notesSlot is not null && layout.HasNotes;
 
         var table = ctx.OpenRow(id: SelfId);
         var caption = ctx.Str("caption");
@@ -326,35 +524,90 @@ public static class EpubV2BlockWriters
             await ctx.InlineAsync(caption);
             ctx.Close(c);
         }
-        async Task Section(string group, List<JsonElement> rowsOf, bool header)
+        async Task Row((int Index, JsonElement Cells) row, bool header)
         {
-            if (rowsOf.Count == 0) return;
-            var g = ctx.OpenNamed(group);
-            foreach (var row in rowsOf)
+            var tr = ctx.OpenNamed("tr");
+            var col = 0;
+            foreach (var cell in row.Cells.EnumerateArray())
             {
-                var tr = ctx.OpenNamed("tr");
-                foreach (var cell in row.EnumerateArray())
+                var at = col++;
+                if (cell.ValueKind == JsonValueKind.Object && (EpubV2Json.IsTrue(cell, "covered") || EpubV2Json.IsTrue(cell, "merged"))) continue;
+                var spans = (Span(cell, "colspan") is var cs and > 1 ? $"colspan=\"{cs}\"" : "")
+                            + (Span(cell, "rowspan") is var rs and > 1 ? $" rowspan=\"{rs}\"" : "");
+                var scope = header ? (spans.Length > 0 ? spans + " scope=\"col\"" : "scope=\"col\"") : spans;
+                var td = ctx.OpenNamed(header ? "th" : "td", extra: scope.Trim().Length > 0 ? scope.Trim() : null);
+                await ctx.InlineAsync(TableColumnFormat.CellText(cell));
+                if (notesWritten && markSlot is { } ms && layout.MarkAt(row.Index, at) is { } mark)
                 {
-                    if (cell.ValueKind == JsonValueKind.Object && (EpubV2Json.IsTrue(cell, "covered") || EpubV2Json.IsTrue(cell, "merged"))) continue;
-                    var spans = (Span(cell, "colspan") is var cs and > 1 ? $"colspan=\"{cs}\"" : "")
-                                + (Span(cell, "rowspan") is var rs and > 1 ? $" rowspan=\"{rs}\"" : "");
-                    var scope = header ? (spans.Length > 0 ? spans + " scope=\"col\"" : "scope=\"col\"") : spans;
-                    var td = ctx.OpenNamed(header ? "th" : "td", extra: scope.Trim().Length > 0 ? scope.Trim() : null);
-                    await ctx.InlineAsync(TableColumnFormat.CellText(cell));
-                    ctx.Close(td);
+                    var sup = ctx.OpenSlot(ms);
+                    var a = ctx.OpenNamed("a", extra: $"href=\"#{EpubV2Tokens.T("id", "tn-" + mark)}\"");
+                    ctx.Out.Append(EpubV2Xml.Text(mark));
+                    ctx.Close(a);
+                    ctx.Close(sup);
                 }
+                ctx.Close(td);
+            }
+            ctx.Close(tr);
+        }
+        if (head.Count > 0)
+        {
+            var g = ctx.OpenNamed("thead");
+            if (layout.Groups.Count > 0 && ctx.Slot("headerGroups") is { } groupSlot)
+            {
+                var tr = ctx.OpenSlot(groupSlot);
+                var col = 0;
+                foreach (var grp in layout.Groups)
+                {
+                    for (; col < grp.Start; col++) { var gap = ctx.OpenNamed("td"); ctx.Close(gap); }
+                    var th = ctx.OpenNamed("th", extra: $"colspan=\"{grp.Span}\" scope=\"colgroup\"");
+                    await ctx.InlineAsync(grp.Label);
+                    ctx.Close(th);
+                    col += grp.Span;
+                }
+                for (; col < columns; col++) { var gap = ctx.OpenNamed("td"); ctx.Close(gap); }
                 ctx.Close(tr);
             }
+            foreach (var row in head) await Row(row, header: true);
             ctx.Close(g);
         }
-        await Section("thead", head, header: true);
-        await Section("tbody", body.Count > 0 ? body : new List<JsonElement>(), header: false);
-        if (body.Count == 0 && head.Count == 0)
+        if (body.Count > 0)
+        {
+            // Row groups: a new body where a group starts, when the row's slots name them.
+            var grouped = ctx.Slot("rowGroups") is not null;
+            string? tbody = null;
+            foreach (var row in body)
+            {
+                if (tbody is null || grouped && layout.StartsGroup(row.i))
+                {
+                    ctx.Close(tbody);
+                    tbody = ctx.OpenNamed("tbody");
+                }
+                await Row(row, header: false);
+            }
+            ctx.Close(tbody);
+        }
+        else
         {
             // An empty table is still a valid one: a body with one empty row.
             ctx.Out.Append("<tbody><tr><td></td></tr></tbody>");
         }
         ctx.Close(table);
+        if (notesWritten && notesSlot is { } ns)
+        {
+            var notes = ctx.OpenSlot(ns);
+            var noteSlot = ctx.Slot("note") ?? ("p", null);
+            foreach (var note in layout.Notes)
+            {
+                var p = ctx.OpenSlot(noteSlot, id: EpubV2Tokens.T("id", "tn-" + note.Mark));
+                var sup = ctx.OpenNamed("sup");
+                ctx.Out.Append(EpubV2Xml.Text(note.Mark));
+                ctx.Close(sup);
+                ctx.Out.Append(' ');
+                await ctx.InlineAsync(note.Text);
+                ctx.Close(p);
+            }
+            ctx.Close(notes);
+        }
     }
 
     private static async Task Code(EpubV2BlockContext ctx)
@@ -384,8 +637,9 @@ public static class EpubV2BlockWriters
             return;
         var ordered = ListKind.Of(ctx.Content) == ListKind.Numbered;
         var extra = new List<string>();
-        if (ordered && EpubV2Json.Int(ctx.Content, "start", 1) is var start and > 1) extra.Add($"start=\"{start}\"");
-        if (ordered && ListType(EpubV2Json.Str(ctx.Content, "labelFormat")) is { } type) extra.Add($"type=\"{type}\"");
+        // XHTML 1.1 (EPUB 2) has neither start nor type on ol.
+        if (ordered && !ctx.Target.IsEpub2 && EpubV2Json.Int(ctx.Content, "start", 1) is var start and > 1) extra.Add($"start=\"{start}\"");
+        if (ordered && !ctx.Target.IsEpub2 && ListType(EpubV2Json.Str(ctx.Content, "labelFormat")) is { } type) extra.Add($"type=\"{type}\"");
         await ListBody(ctx, ctx.Row, items, ordered, ListKind.Of(ctx.Content) == ListKind.Description, extra.Count > 0 ? string.Join(' ', extra) : null, depth: 0);
     }
 
@@ -540,18 +794,6 @@ public static class EpubV2BlockWriters
         return Task.CompletedTask;
     }
 
-    /// <summary>A print page marker, only when the block carries a page number (its <c>number</c> slot). Lilia's page
-    /// break is a forced break in the PDF, not a print page number, so it writes nothing (piece 1: dropped).</summary>
-    private static Task PageMarker(EpubV2BlockContext ctx)
-    {
-        var number = ctx.Str("number").Trim();
-        if (number.Length == 0) return Task.CompletedTask;
-        var label = $"aria-label=\"{EpubV2Xml.Attr(number)}\"";
-        var span = ctx.OpenRow(id: SelfId, extra: label);
-        ctx.Close(span);
-        return Task.CompletedTask;
-    }
-
     private static async Task Note(EpubV2BlockContext ctx)
     {
         // A footnote block is a \footnote where it stands in the PDF: its mark here, its text at the end of the file.
@@ -647,7 +889,7 @@ public static class EpubV2BlockWriters
             // The cover-image property belongs to the picture's manifest item, not to the page.
             var props = ctx.Row.ManifestProperties.Where(p => ctx.Target.ManifestProperty(p)).ToList();
             var role = ctx.Catalog.Construct(ctx.Row.EpubTypeId)?.PairedAriaRole is { } pr ? ctx.Target.SemanticNamed("aria-role", pr) : null;
-            ctx.Out.Append(EpubV2Tokens.T("img", JsonSerializer.Serialize(new { src, alt, props, role })));
+            ctx.Out.Append(EpubV2Tokens.T("img", JsonSerializer.Serialize(new { src, alt, props, role, cover = true })));
         }
         ctx.Close(s);
         return Task.CompletedTask;
@@ -667,7 +909,7 @@ public static class EpubV2BlockWriters
 public sealed class EpubV2BlockRenderer
 {
     /// <summary>Bump when a writer changes what it writes for the same block, so cached fragments are not reused.</summary>
-    public const string WriterVersion = "2026-12-03.1";
+    public const string WriterVersion = "2026-12-03.2";
 
     private readonly EpubV2Catalog _catalog;
     private readonly EpubV2Target _target;
@@ -678,13 +920,19 @@ public sealed class EpubV2BlockRenderer
     private readonly LanguageNames _names;
     private readonly IReadOnlyDictionary<string, string>? _theoremNames;
     private readonly string _contextKey;
+    private readonly EpubV2PictureBudget? _pictures;
+    private readonly EpubV2SourceDocument? _document;
 
+    public EpubV2Target Target => _target;
     public int Hits { get; private set; }
     public int Misses { get; private set; }
 
     public EpubV2BlockRenderer(EpubV2Catalog catalog, EpubV2Target target, IEpubV2MathConverter math, IEpubV2FragmentCache cache,
-        IReadOnlyDictionary<string, string> macros, LanguageNames names, IReadOnlyDictionary<string, string>? theoremNames)
+        IReadOnlyDictionary<string, string> macros, LanguageNames names, IReadOnlyDictionary<string, string>? theoremNames,
+        EpubV2PictureBudget? pictures = null, EpubV2SourceDocument? document = null)
     {
+        _pictures = pictures;
+        _document = document;
         _catalog = catalog;
         _target = target;
         _math = math;
@@ -697,6 +945,9 @@ public sealed class EpubV2BlockRenderer
         {
             WriterVersion, catalog = catalog.Version, target = target.Slug, names, theoremNames,
             macros = macros.OrderBy(m => m.Key, StringComparer.Ordinal).Select(m => m.Key + "=" + m.Value),
+            // What a picture is compiled with (piece 2): another preamble or engine draws it again.
+            pictures = pictures is not null,
+            setup = document is null ? null : new { document.CustomPreamble, document.LatexEngine, document.LatexPackages, document.LatexDocumentClass, document.Look },
         });
         _contextKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(context)))[..24];
     }
@@ -722,7 +973,8 @@ public sealed class EpubV2BlockRenderer
         }
         Misses++;
         var fragment = await RenderUncachedAsync(type, content);
-        _cache.Set(key, fragment);
+        // A picture that failed for a passing reason (busy, timeout, the export's ceiling) is tried again next time.
+        if (!fragment.Transient) _cache.Set(key, fragment);
         return fragment;
     }
 
@@ -740,7 +992,7 @@ public sealed class EpubV2BlockRenderer
         var ctx = Context(target, row, type, content);
         try
         {
-            if (row.Disposition == "drop") return Finish(ctx);
+            if (_target.Drops(row)) return Finish(ctx);
             if (row.Disposition == "unsupported" || row.TemplateKey is null || !EpubV2BlockWriters.ByTemplate.TryGetValue(row.TemplateKey, out var writer))
             {
                 Placeholder(ctx, row.Reason ?? $"no writer for '{row.TemplateKey}'");
@@ -761,7 +1013,7 @@ public sealed class EpubV2BlockRenderer
     private EpubV2BlockContext Context(EpubV2Target target, EpubBlockMapping row, string type, JsonElement content) => new()
     {
         Catalog = _catalog, Target = target, Row = row, BlockType = type, Content = content, Math = _math, Macros = _macros,
-        Names = _names, TheoremNames = _theoremNames, Parser = _parser,
+        Names = _names, TheoremNames = _theoremNames, Parser = _parser, Pictures = _pictures, Document = _document,
     };
 
     private static void Placeholder(EpubV2BlockContext ctx, string reason)

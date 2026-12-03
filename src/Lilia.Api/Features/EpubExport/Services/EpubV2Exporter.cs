@@ -10,7 +10,18 @@ namespace Lilia.Api.Features.EpubExport.Services;
 
 public sealed record EpubV2ExportResult(
     string Target, int Blocks, int Files, int FragmentsFromCache, int FragmentsWritten, IReadOnlyList<string> Warnings,
-    IReadOnlyCollection<(string Kind, string Name)> Constructs);
+    IReadOnlyCollection<(string Kind, string Name)> Constructs)
+{
+    /// <summary>Where each block landed in the book (file and lines), for the checkers' findings (piece 2).</summary>
+    public IReadOnlyList<EpubV2BlockSpan> Spans { get; init; } = Array.Empty<EpubV2BlockSpan>();
+
+    /// <summary>Pictures drawn by Lilia's LaTeX for this export (maths fallback, TikZ, raw LaTeX).</summary>
+    public int Pictures { get; init; }
+}
+
+/// <summary>One block's place in the book: its file, its first and last line there (1-based), its row and what it wrote.</summary>
+public sealed record EpubV2BlockSpan(string File, int FirstLine, int LastLine, int Block, Guid BlockId, string BlockType, string Variant,
+    IReadOnlyList<(string Kind, string Name)> Constructs, IReadOnlyList<string> Ids);
 
 /// <summary>
 /// The EPUB v2 export (piece 1, 3 Dec 2026): a document's blocks to an EPUB 3 file (3.4 by default), driven by the
@@ -32,13 +43,18 @@ public sealed class EpubV2Exporter
     private readonly IEpubV2MathConverter _math;
     private readonly IEpubV2FragmentCache _cache;
     private readonly ILogger<EpubV2Exporter> _logger;
+    private readonly IEpubV2PictureRenderer? _pictures;
+    private readonly int _maxPictures;
 
-    public EpubV2Exporter(EpubV2CatalogProvider catalogs, IEpubV2MathConverter math, IEpubV2FragmentCache cache, ILogger<EpubV2Exporter> logger)
+    public EpubV2Exporter(EpubV2CatalogProvider catalogs, IEpubV2MathConverter math, IEpubV2FragmentCache cache, ILogger<EpubV2Exporter> logger,
+        IEpubV2PictureRenderer? pictures = null, IConfiguration? configuration = null)
     {
         _catalogs = catalogs;
         _math = math;
         _cache = cache;
         _logger = logger;
+        _pictures = pictures;
+        _maxPictures = Math.Max(0, configuration?.GetValue<int?>("EpubExport:MaxPictures") ?? 300);
     }
 
     /// <summary>The target named by <paramref name="version"/>, or why it can't be written.</summary>
@@ -66,7 +82,8 @@ public sealed class EpubV2Exporter
             Blocks = new List<Block> { new() { Type = BlockTypes.Paragraph, Content = JsonDocument.Parse(JsonSerializer.Serialize(new { text = outline.ProseSample })) } },
         });
         var names = DocumentLanguage.Names(language);
-        var renderer = new EpubV2BlockRenderer(catalog, target, _math, _cache, macros, names, DocumentLanguage.TheoremNames(language));
+        var pictures = _pictures is null ? null : new EpubV2PictureBudget(_pictures, _maxPictures);
+        var renderer = new EpubV2BlockRenderer(catalog, target, _math, _cache, macros, names, DocumentLanguage.TheoremNames(language), pictures, doc);
 
         var bibliography = await BibliographyAsync(source, outline, ct);
         var state = new EpubV2WriteState(target, outline, doc, names, language, bibliography, source);
@@ -103,14 +120,15 @@ public sealed class EpubV2Exporter
                 await state.CloseFileAsync(zip, ct);
                 state.OpenFile(zip, file);
             }
-            await state.WriteBlockAsync(index, fragment, ct);
+            var row = renderer.RowFor(block.Type, block.Content.RootElement);
+            await state.WriteBlockAsync(index, fragment, ct, block.Id, block.Type, row?.Variant ?? "");
         }
         await state.CloseFileAsync(zip, ct);
         if (state.Spine.Count == 0)
         {
             // A document with nothing to show is still a valid book: one page with its title.
             state.OpenFile(zip, 0);
-            await state.Writer!.WriteAsync($"<h1>{EpubV2Xml.Text(doc.Title)}</h1>\n");
+            await state.EmitAsync($"<h1>{EpubV2Xml.Text(doc.Title)}</h1>\n");
             await state.CloseFileAsync(zip, ct);
         }
 
@@ -124,23 +142,28 @@ public sealed class EpubV2Exporter
             s.Append("<h2>").Append(EpubV2Xml.Text(names.References)).Append("</h2>");
             s.Append(state.BibliographyList());
             if (tag is not null) s.Append(tag.Value.Close);
-            await state.Writer!.WriteAsync(s.ToString());
+            await state.EmitAsync(s.ToString());
             await state.CloseFileAsync(zip, ct);
         }
 
-        WriteNav(zip, state);
+        // EPUB 2 has no navigation document: its NCX (and guide) do that job.
+        if (!target.IsEpub2) WriteNav(zip, state);
         if (target.Supports("nav-type", "ncx")) WriteNcx(zip, state);
-        WritePackage(zip, state);
+        if (target.IsEpub2) WritePackage2(zip, state);
+        else WritePackage(zip, state);
 
         _logger.LogInformation("[EpubV2] {Doc}: {Blocks} blocks, {Files} files, {Hits} fragments from cache, {Misses} written, {Warnings} warnings ({Target})",
             doc.Id, index + 1, outline.Files.Count, renderer.Hits, renderer.Misses, state.Warnings.Count, target.Slug);
         return new EpubV2ExportResult(target.Slug, index + 1, outline.Files.Count, renderer.Hits, renderer.Misses,
-            state.Warnings.Distinct().ToList(), target.Written.ToList());
+            state.Warnings.Distinct().ToList(), target.Written.ToList())
+        {
+            Spans = state.Spans, Pictures = pictures?.Made ?? 0,
+        };
     }
 
     private static (string Open, string Close)? OpenTagFor(EpubV2Target target, Core.Entities.Epub.EpubBlockMapping row, string id)
     {
-        var name = target.Element(row.ElementId);
+        var name = target.Element(target.RowElementId(row));
         if (name is null) return null;
         var sb = new StringBuilder("<").Append(name).Append(" id=\"").Append(id).Append('"');
         if (target.Semantic(row.EpubTypeId) is { } t) sb.Append(" epub:type=\"").Append(t).Append('"');
@@ -264,6 +287,24 @@ public sealed class EpubV2Exporter
         private readonly HashSet<string> _imageProps = new(StringComparer.Ordinal);
         private readonly HashSet<int> _writtenFiles = new();
         private Stream? _entryStream;
+        private int _line;
+        private readonly List<(int Block, Guid Id, string Type, string Variant, IReadOnlyList<(string, string)> Constructs)> _noteOwners = new();
+        public List<EpubV2BlockSpan> Spans { get; } = new();
+        /// <summary>The cover picture's manifest id (EPUB 2's meta name="cover").</summary>
+        public string? CoverImageId { get; private set; }
+
+        /// <summary>Writes into the open chapter, counting lines (each block's lines are kept for the checkers' findings).</summary>
+        public async Task EmitAsync(string text)
+        {
+            await Writer!.WriteAsync(text);
+            foreach (var c in text) if (c == '\n') _line++;
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex IdAttr = new(@"\sid=""([^""]+)""", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        private void Span(int first, int block, Guid id, string type, string variant, IReadOnlyList<(string, string)> constructs, string text) =>
+            Spans.Add(new EpubV2BlockSpan(Outline.FileName(CurrentFile), first, Math.Max(first, _line), block, id, type, variant, constructs,
+                IdAttr.Matches(text).Select(m => m.Groups[1].Value).Take(50).ToList()));
 
         public EpubV2WriteState(EpubV2Target target, EpubV2Outline outline, EpubV2SourceDocument doc, LanguageNames names, LanguageSpec language,
             List<EpubV2BibItem> bibliography, IEpubV2DocumentSource source)
@@ -290,39 +331,52 @@ public sealed class EpubV2Exporter
             var entry = zip.CreateEntry("EPUB/" + Outline.FileName(file), CompressionLevel.Optimal);
             _entryStream = entry.Open();
             Writer = new StreamWriter(_entryStream, new UTF8Encoding(false), bufferSize: 16 * 1024);
-            Writer.Write(XhtmlHead(Title(file), "lilia.css"));
-            Writer.Write("<body>\n");
+            var head = XhtmlHead(Title(file), "lilia.css") + "<body>\n";
+            Writer.Write(head);
+            _line = 1 + head.Count(c => c == '\n');
         }
 
         public string XhtmlHead(string title, string? css)
         {
-            var sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"");
+            // EPUB 2.0.1 pages are XHTML 1.1 (its DOCTYPE, the http-equiv charset); EPUB 3 pages are HTML in XHTML syntax.
+            var sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+                .Append(Target.IsEpub2 ? "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\">\n" : "<!DOCTYPE html>\n")
+                .Append("<html xmlns=\"http://www.w3.org/1999/xhtml\"");
             if (Target.Attribute("epub:type")) sb.Append(" xmlns:epub=\"http://www.idpf.org/2007/ops\"");
             if (Target.Attribute("lang")) sb.Append(" lang=\"").Append(Language.Code).Append('"');
             if (Target.Attribute("xml:lang")) sb.Append(" xml:lang=\"").Append(Language.Code).Append('"');
             if (Language.Rtl && Target.Attribute("dir")) sb.Append(" dir=\"rtl\"");
-            sb.Append(">\n<head>\n<meta charset=\"utf-8\"/>\n<title>").Append(EpubV2Xml.Text(title)).Append("</title>\n");
+            sb.Append(">\n<head>\n")
+              .Append(Target.IsEpub2 ? "<meta http-equiv=\"Content-Type\" content=\"application/xhtml+xml; charset=utf-8\"/>\n" : "<meta charset=\"utf-8\"/>\n")
+              .Append("<title>").Append(EpubV2Xml.Text(title)).Append("</title>\n");
             if (css is not null) sb.Append("<link rel=\"stylesheet\" type=\"text/css\" href=\"").Append(css).Append("\"/>\n");
             return sb.Append("</head>\n").ToString();
         }
 
-        public async Task WriteBlockAsync(int block, EpubV2Fragment f, CancellationToken ct)
+        public async Task WriteBlockAsync(int block, EpubV2Fragment f, CancellationToken ct, Guid blockId = default, string type = "", string variant = "")
         {
             Absorb(f, writeWarnings: true);
             foreach (var p in f.Properties) _fileProperties.Add(p);
-            if (Outline.PageBefore.TryGetValue(block, out var page)) await Writer!.WriteAsync(PageMarker(page));
+            var first = _line;
+            if (Outline.PageBefore.TryGetValue(block, out var page)) await EmitAsync(PageMarker(page));
             if (f.SectionLevel is { } level && f.SectionOpen is not null && f.SectionClose is not null)
             {
-                while (_sections.Count > 0 && _sections.Peek().Level >= level) await Writer!.WriteAsync(_sections.Pop().Close);
-                await Writer!.WriteAsync(f.SectionOpen);
+                while (_sections.Count > 0 && _sections.Peek().Level >= level) await EmitAsync(_sections.Pop().Close);
+                await EmitAsync(f.SectionOpen);
                 _sections.Push((level, f.SectionClose));
             }
+            var text = "";
             if (f.Xhtml.Length > 0)
             {
-                await Writer!.WriteAsync(await ResolveAsync(f.Xhtml, block, ct));
-                await Writer.WriteAsync('\n');
+                text = await ResolveAsync(f.Xhtml, block, ct);
+                await EmitAsync(text + "\n");
             }
-            if (f.Notes.Length > 0) _notes.Add((block, f.Notes));
+            Span(first, block, blockId, type, variant, f.Constructs, (f.SectionOpen ?? "") + text);
+            if (f.Notes.Length > 0)
+            {
+                _notes.Add((block, f.Notes));
+                _noteOwners.Add((block, blockId, type, variant, f.Constructs));
+            }
         }
 
         private string PageMarker(int page)
@@ -339,9 +393,18 @@ public sealed class EpubV2Exporter
         public async Task CloseFileAsync(ZipArchive zip, CancellationToken ct)
         {
             if (Writer is null) return;
-            while (_sections.Count > 0) await Writer.WriteAsync(_sections.Pop().Close);
-            foreach (var (block, notes) in _notes) await Writer.WriteAsync(await ResolveAsync(notes, block, ct) + "\n");
-            await Writer.WriteAsync("</body>\n</html>\n");
+            while (_sections.Count > 0) await EmitAsync(_sections.Pop().Close);
+            for (var i = 0; i < _notes.Count; i++)
+            {
+                var (block, notes) = _notes[i];
+                var first = _line;
+                var text = await ResolveAsync(notes, block, ct);
+                await EmitAsync(text + "\n");
+                var owner = _noteOwners[i];
+                Span(first, owner.Block, owner.Id, owner.Type, owner.Variant, owner.Constructs, text);
+            }
+            _noteOwners.Clear();
+            await EmitAsync("</body>\n</html>\n");
             await Writer.FlushAsync(ct);
             await Writer.DisposeAsync();
             Writer = null;
@@ -434,7 +497,7 @@ public sealed class EpubV2Exporter
             var number = target.Number ?? target.Text ?? key;
             var text = form == "eqref" ? $"({number})" : number;
             if (kind is not null) text = $"{kind} {text}";
-            var href = $"{Outline.FileName(Outline.FileOf[target.Block])}#{Outline.AnchorOf(target.Block)}";
+            var href = $"{Outline.FileName(Outline.FileOf[target.Block])}#{target.Anchor ?? Outline.AnchorOf(target.Block)}";
             var link = LinkElement("xref");
             return link is { } l
                 ? $"<{l.Element} href=\"{EpubV2Xml.Attr(href)}\"{l.Attrs}>{EpubV2Xml.Text(text)}</{l.Element}>"
@@ -483,6 +546,9 @@ public sealed class EpubV2Exporter
             var src = EpubV2Json.Str(root, "src");
             var alt = EpubV2Json.Str(root, "alt");
             var role = EpubV2Json.Str(root, "role");
+            var cls = EpubV2Json.Str(root, "cls");
+            var style = EpubV2Json.Str(root, "style");
+            var cover = root.TryGetProperty("cover", out var cv) && cv.ValueKind == JsonValueKind.True;
             var props = root.TryGetProperty("props", out var p) && p.ValueKind == JsonValueKind.Array
                 ? string.Join(' ', p.EnumerateArray().Select(x => x.GetString())) : null;
             if (!_imageHrefs.TryGetValue(src, out var href))
@@ -510,8 +576,11 @@ public sealed class EpubV2Exporter
                 if (!string.IsNullOrWhiteSpace(props)) _imageProps.Add(href);
                 _pendingImages.Add((href, image.Data, image.MediaType, string.IsNullOrWhiteSpace(props) ? null : props));
             }
+            if (cover) CoverImageId ??= Path.GetFileNameWithoutExtension(href);
             var sb = new StringBuilder("<img src=\"").Append(href).Append("\" alt=\"").Append(EpubV2Xml.Attr(alt)).Append('"');
             if (role.Length > 0) sb.Append(" role=\"").Append(EpubV2Xml.Attr(role)).Append('"');
+            if (cls.Length > 0) sb.Append(" class=\"").Append(EpubV2Xml.Attr(cls)).Append('"');
+            if (style.Length > 0) sb.Append(" style=\"").Append(EpubV2Xml.Attr(style)).Append('"');
             return sb.Append("/>").ToString();
         }
 
@@ -633,7 +702,9 @@ public sealed class EpubV2Exporter
     {
         var o = st.Outline;
         var sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">\n<head>\n")
-            .Append("<meta name=\"dtb:uid\" content=\"").Append(Identifier(st.Doc.Id)).Append("\"/>\n</head>\n<docTitle><text>")
+            .Append("<meta name=\"dtb:uid\" content=\"").Append(Identifier(st.Doc.Id)).Append("\"/>\n")
+            .Append("<meta name=\"dtb:depth\" content=\"").Append(Math.Max(1, o.Headings.Select(h => h.Level).Distinct().Count())).Append("\"/>\n")
+            .Append("<meta name=\"dtb:totalPageCount\" content=\"0\"/>\n<meta name=\"dtb:maxPageNumber\" content=\"0\"/>\n</head>\n<docTitle><text>")
             .Append(EpubV2Xml.Text(st.Doc.Title)).Append("</text></docTitle>\n<navMap>\n");
         var entries = o.Headings.Select(h => (h.Level, Href: $"{o.FileName(h.File)}#{o.AnchorOf(h.Block)}", Text: h.Number is null ? h.Text : $"{h.Number} {h.Text}")).ToList();
         if (entries.Count == 0) entries = o.Files.Select((f, i) => (1, f.Name, st.Title(i))).ToList();
@@ -736,6 +807,83 @@ public sealed class EpubV2Exporter
         WriteEntry(zip, "EPUB/package.opf", sb.ToString());
     }
 
+    /// <summary>
+    /// The EPUB 2.0.1 package (piece 2, 3 Dec 2026): OPF 2.0, from the catalog's 2.0.1 metadata rules, written with
+    /// the OPF 2 attributes the catalog has for 2.0.1 (<c>opf:scheme</c>, <c>opf:role</c>, <c>opf:event</c>), the cover as
+    /// <c>meta name="cover"</c>, the NCX in the spine, and a <c>guide</c> (EPUB 2's landmarks).
+    /// </summary>
+    private static void WritePackage2(ZipArchive zip, EpubV2WriteState st)
+    {
+        var t = st.Target;
+        var o = st.Outline;
+        var meta = new StringBuilder();
+        foreach (var rule in t.MetadataRules())
+        {
+            var c = t.Catalog.Construct(rule.ConstructId);
+            if (c is null || !t.Supports(c)) continue;
+            var values = rule.Source == "document.cover_asset"
+                ? (st.CoverImageId is { } coverId ? new List<string> { coverId } : new List<string>())
+                : Source(rule.Source, st);
+            if (values.Count == 0) continue;
+            t.Written.Add((c.Kind, c.Name));
+            switch (c.Name)
+            {
+                case "dc:identifier":
+                    meta.Append("<dc:identifier id=\"pub-id\"");
+                    if (t.Use("package-metadata", "opf:scheme")) meta.Append(" opf:scheme=\"uuid\"");
+                    meta.Append('>').Append(EpubV2Xml.Text(values[0])).Append("</dc:identifier>\n");
+                    break;
+                case "dc:creator":
+                    foreach (var v in values)
+                    {
+                        meta.Append("<dc:creator");
+                        if (t.Use("package-metadata", "opf:role")) meta.Append(" opf:role=\"aut\"");
+                        meta.Append('>').Append(EpubV2Xml.Text(v)).Append("</dc:creator>\n");
+                    }
+                    break;
+                case "dc:date":
+                    meta.Append("<dc:date");
+                    if (rule.Source == "computed:export_time" && t.Use("package-metadata", "opf:event")) meta.Append(" opf:event=\"modification\"");
+                    meta.Append('>').Append(EpubV2Xml.Text(values[0].Length >= 10 ? values[0][..10] : values[0])).Append("</dc:date>\n");
+                    break;
+                case "meta-name-cover":
+                    meta.Append("<meta name=\"cover\" content=\"").Append(EpubV2Xml.Attr(values[0])).Append("\"/>\n");
+                    break;
+                case var name when name.StartsWith("dc:", StringComparison.Ordinal):
+                    foreach (var v in values) meta.Append('<').Append(name).Append('>').Append(EpubV2Xml.Text(v)).Append("</").Append(name).Append(">\n");
+                    break;
+            }
+        }
+
+        var sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"")
+            .Append(t.Spec.PackageVersion).Append("\" unique-identifier=\"pub-id\">\n")
+            .Append("<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:opf=\"http://www.idpf.org/2007/opf\">\n").Append(meta).Append("</metadata>\n<manifest>\n");
+        foreach (var item in st.Manifest)
+            sb.Append("<item id=\"").Append(item.Id).Append("\" href=\"").Append(EpubV2Xml.Attr(item.Href)).Append("\" media-type=\"").Append(item.MediaType).Append("\"/>\n");
+        sb.Append("</manifest>\n<spine");
+        if (st.Manifest.Any(m => m.Id == "ncx") && t.Use("spine-property", "toc")) sb.Append(" toc=\"ncx\"");
+        sb.Append(">\n");
+        foreach (var id in st.Spine) sb.Append("<itemref idref=\"").Append(id).Append("\"/>\n");
+        sb.Append("</spine>\n");
+
+        // The guide: EPUB 2's landmarks (the catalog's EPUB 2 form of the landmarks navigation).
+        if (t.Use("nav-type", "guide"))
+        {
+            var refs = new List<(string Type, string Title, string Href)>();
+            if (o.CoverFile is { } cf) refs.Add(("cover", "Cover", o.FileName(cf)));
+            var body = o.Headings.FirstOrDefault(h => h.Level == 1) ?? o.Headings.FirstOrDefault();
+            refs.Add(("text", body?.Text ?? st.Title(0), body is null ? o.FileName(0) : $"{o.FileName(body.File)}#{o.AnchorOf(body.Block)}"));
+            if (st.BibliographyFile is { } bib)
+                refs.Add(("bibliography", st.Names.References, o.BibliographyBlock is { } bb ? $"{o.FileName(bib)}#{o.AnchorOf(bb)}" : $"{o.FileName(bib)}#references"));
+            sb.Append("<guide>\n");
+            foreach (var (type, title, href) in refs)
+                sb.Append("<reference type=\"").Append(type).Append("\" title=\"").Append(EpubV2Xml.Attr(title)).Append("\" href=\"").Append(EpubV2Xml.Attr(href)).Append("\"/>\n");
+            sb.Append("</guide>\n");
+        }
+        sb.Append("</package>\n");
+        WriteEntry(zip, "EPUB/package.opf", sb.ToString());
+    }
+
     /// <summary>The values a metadata rule's <c>source</c> names. A source with no value writes nothing.</summary>
     private static List<string> Source(string source, EpubV2WriteState st)
     {
@@ -808,5 +956,14 @@ public sealed class EpubV2Exporter
         .footnote { font-size: 0.9em; }
         .references li { margin-bottom: 0.4em; }
         .lilia-unsupported, .lilia-missing-image { color: #a33; font-style: italic; }
+        img.math-image { max-width: 100%; }
+        img.math-image.display { display: block; margin: 0.5em auto; }
+        .equation img.math-image.display { display: inline-block; }
+        .subfigure { display: inline-block; margin: 0.5em; vertical-align: top; max-width: 45%; }
+        .table-notes { font-size: 0.85em; margin: -0.6em auto 1em auto; }
+        .table-note { margin: 0.1em 0; }
+        .tnote a { text-decoration: none; }
+        .group-head th { border-bottom: 1px solid #444; }
+        figure.embed img, img.drawn { max-width: 100%; height: auto; }
         """;
 }

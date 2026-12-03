@@ -45,6 +45,11 @@ public class EpubCatalogSeedTests : IntegrationTestBase
     [InlineData("package-metadata", "pageBreakSource", "epub-3.4", "supported")]
     [InlineData("package-metadata", "opf:role", "epub-3.4", "removed")]
     [InlineData("a11y-property", "a11y:contactEmail", "epub-a11y-1.2", "supported")]
+    // Piece 2 (3 Dec 2026): SSV 1.1 deprecated these to match DPUB-ARIA 1.1 (EPUBCheck 5.4.0 OPF-086b); 3.0 had them.
+    [InlineData("structural-semantic", "biblioentry", "epub-3.4", "deprecated")]
+    [InlineData("structural-semantic", "biblioentry", "epub-3.3", "deprecated")]
+    [InlineData("structural-semantic", "biblioentry", "epub-3.0", "supported")]
+    [InlineData("structural-semantic", "endnote", "epub-3.4", "deprecated")]
     public async Task The_audits_findings_hold_as_data(string kind, string name, string version, string expected)
     {
         (await StatusAsync(kind, name, version)).Should().Be(expected);
@@ -87,6 +92,8 @@ public class EpubCatalogSeedTests : IntegrationTestBase
         annotation.Role.Should().Be("note");
 
         rows.Single(r => r.BlockType == "columnBreak").Disposition.Should().Be("drop");
+        rows.Single(r => r.BlockType == "pageBreak").Disposition.Should().Be("drop", "Lilia's page break is a PDF break, not a print page (piece 2)");
+        rows.Single(r => r.BlockType == "embed").Disposition.Should().Be("render", "raw LaTeX is drawn as a picture (piece 2)");
         rows.Single(r => r.BlockType == "inv-header").Disposition.Should().Be("unsupported");
     }
 }
