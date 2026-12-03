@@ -302,8 +302,11 @@ public sealed class EpubV2Exporter
 
         private static readonly System.Text.RegularExpressions.Regex IdAttr = new(@"\sid=""([^""]+)""", System.Text.RegularExpressions.RegexOptions.Compiled);
 
+        // A block's text ends with its newline, so _line is then the NEXT block's first line: the span ends on the line
+        // before it. It ended on it, so a one-line block's line was in two spans and a finding there went to the block
+        // above (3 Dec 2026, the EPUB check e2e: an empty link's finding was placed on the paragraph before it).
         private void Span(int first, int block, Guid id, string type, string variant, IReadOnlyList<(string, string)> constructs, string text) =>
-            Spans.Add(new EpubV2BlockSpan(Outline.FileName(CurrentFile), first, Math.Max(first, _line), block, id, type, variant, constructs,
+            Spans.Add(new EpubV2BlockSpan(Outline.FileName(CurrentFile), first, Math.Max(first, _line - 1), block, id, type, variant, constructs,
                 IdAttr.Matches(text).Select(m => m.Groups[1].Value).Take(50).ToList()));
 
         public EpubV2WriteState(EpubV2Target target, EpubV2Outline outline, EpubV2SourceDocument doc, LanguageNames names, LanguageSpec language,

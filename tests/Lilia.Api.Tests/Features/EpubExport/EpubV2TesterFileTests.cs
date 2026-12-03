@@ -48,6 +48,38 @@ public class EpubV2TesterFileTests : IntegrationTestBase
         all.Should().Contain("Error (%)");
     }
 
+    /// <summary>
+    /// A finding on a one-line block's line is placed on that block (3 Dec 2026): a block's span ended on the next
+    /// block's first line, so the e2e's empty link was placed on the paragraph before it.
+    /// </summary>
+    [Fact]
+    public async Task Block_spans_do_not_overlap_and_a_line_is_placed_on_its_own_block()
+    {
+        var blocks = new List<(string, string)>
+        {
+            ("heading", "{\"text\":\"Links\",\"level\":1}"),
+            ("paragraph", "{\"text\":\"Fine.\"}"),
+            ("paragraph", "{\"text\":\"See \\\\href{https://example.com}{ } here.\"}"),
+            ("paragraph", "{\"text\":\"After.\"}"),
+        };
+        var source = new InMemoryEpubSource(EpubV2Fixtures.Doc("Links"), blocks);
+        var catalog = await CatalogAsync();
+        var (epub, result) = await EpubV2ExportTests.ExportAsync(catalog, source, "3.4");
+
+        foreach (var file in result.Spans.GroupBy(s => s.File))
+        {
+            var ordered = file.OrderBy(s => s.FirstLine).ToList();
+            for (var i = 1; i < ordered.Count; i++)
+                ordered[i - 1].LastLine.Should().BeLessThan(ordered[i].FirstLine, $"block {ordered[i - 1].Block} ends before block {ordered[i].Block} starts");
+        }
+        var chapter = EpubV2Fixtures.Xhtml(epub).Keys.Single(k => EpubV2Fixtures.Entry(epub, k).Contains("example.com"));
+        var lines = EpubV2Fixtures.Entry(epub, chapter).Split('\n');
+        var line = Array.FindIndex(lines, l => l.Contains("example.com")) + 1;
+        var target = EpubV2Target.Resolve(catalog, "3.4", out _)!;
+        var placed = EpubV2Gate.Place("ace", "serious", "link-name", "no text", chapter, line, null, result, target);
+        placed.Block.Should().Be(2, "the paragraph holding the link, not the one above it");
+    }
+
     [Trait("Category", "RequiresTeX")]
     [Fact]
     public async Task The_sub_figures_are_drawn_by_the_TikZ_compile_not_a_placeholder()
