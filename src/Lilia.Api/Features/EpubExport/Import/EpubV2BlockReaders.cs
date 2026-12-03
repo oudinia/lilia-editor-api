@@ -2,6 +2,8 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Lilia.Core.Entities.Epub;
 
+using Lilia.Api.Features.EpubImport.Contracts;
+
 namespace Lilia.Api.Features.EpubImport.Services;
 
 /// <summary>What a block reader uses: the context, the inline reader, and the walker it hands nested content back to.</summary>

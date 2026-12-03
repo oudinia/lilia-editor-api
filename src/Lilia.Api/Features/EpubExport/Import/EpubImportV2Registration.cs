@@ -1,3 +1,4 @@
+using Lilia.Api.Features.EpubImport.Contracts;
 using Lilia.Api.Features.EpubImport.Services;
 
 namespace Lilia.Api.Features.EpubImport;
@@ -9,13 +10,9 @@ namespace Lilia.Api.Features.EpubImport;
 /// </summary>
 public static class EpubImportV2Registration
 {
-    public const string Setting = "Features:EpubImportV2";
-
     public static IServiceCollection AddEpubImportV2(this IServiceCollection services)
     {
-        services.AddScoped<EpubV2Importer>();
+        services.AddScoped<IEpubV2Importer, EpubV2Importer>();
         return services;
     }
-
-    public static bool IsOn(IConfiguration config) => config.GetValue<bool>(Setting);
 }

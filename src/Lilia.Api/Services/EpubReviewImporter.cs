@@ -69,7 +69,7 @@ public class EpubReviewImporter : IEpubReviewImporter
     /// Whether this upload goes through the catalog importer (EPUB piece 3, 3 Dec 2026): <c>Features:EpubImportV2</c>,
     /// off by default. Off, everything below runs exactly as before.
     /// </summary>
-    private bool UseV2 => _config is not null && _services is not null && Lilia.Api.Features.EpubImport.EpubImportV2Registration.IsOn(_config);
+    private bool UseV2 => _config is not null && _services is not null && Lilia.Api.Features.EpubImport.Contracts.EpubImportV2Setting.IsOn(_config);
 
     /// <summary>Zip local-file-header magic: every .epub is a zip.</summary>
     public static bool LooksLikeZip(byte[] bytes) =>
@@ -196,7 +196,7 @@ public class EpubReviewImporter : IEpubReviewImporter
     }
 
     /// <summary>
-    /// The catalog importer's parse (<see cref="Lilia.Api.Features.EpubImport.Services.EpubV2Importer"/>): its blocks as
+    /// The catalog importer's parse (<see cref="Lilia.Api.Features.EpubImport.Contracts.IEpubV2Importer"/>): its blocks as
     /// review rows (a block it couldn't map carries its warning and a lower confidence), and its diagnostics by construct,
     /// so the review's Diagnostics tab, the import-review checker and the admin see what it couldn't map (#291: the old
     /// parser flattened maths and bold and said "Clean parse").
@@ -204,8 +204,8 @@ public class EpubReviewImporter : IEpubReviewImporter
     private async Task<(Core.Models.Epub.EpubMetadata, List<CreateReviewBlockDto>, List<string>, Func<Guid, DateTime, IEnumerable<ImportDiagnostic>>)>
         ParseV2Async(string fileName, byte[] bytes, CancellationToken ct)
     {
-        var importer = _services!.GetRequiredService<Lilia.Api.Features.EpubImport.Services.EpubV2Importer>();
-        Lilia.Api.Features.EpubImport.Services.EpubV2ImportResult result;
+        var importer = _services!.GetRequiredService<Lilia.Api.Features.EpubImport.Contracts.IEpubV2Importer>();
+        Lilia.Api.Features.EpubImport.Contracts.EpubV2ImportResult result;
         try
         {
             using var stream = new MemoryStream(bytes, writable: false);
@@ -232,7 +232,7 @@ public class EpubReviewImporter : IEpubReviewImporter
         return (result.Metadata, reviewBlocks, warnings, (sessionId, now) => DiagnoseV2(sessionId, result, now));
     }
 
-    internal static List<CreateReviewBlockDto> ToReviewBlocksV2(IReadOnlyList<Lilia.Api.Features.EpubImport.Services.EpubV2ImportedBlock> blocks) =>
+    internal static List<CreateReviewBlockDto> ToReviewBlocksV2(IReadOnlyList<Lilia.Api.Features.EpubImport.Contracts.EpubV2ImportedBlock> blocks) =>
         blocks.Select((b, i) => new CreateReviewBlockDto(
                 Id: b.Id,
                 Type: b.Type,
@@ -246,7 +246,7 @@ public class EpubReviewImporter : IEpubReviewImporter
                 Depth: 0))
             .ToList();
 
-    internal static IEnumerable<ImportDiagnostic> DiagnoseV2(Guid sessionId, Lilia.Api.Features.EpubImport.Services.EpubV2ImportResult result, DateTime now)
+    internal static IEnumerable<ImportDiagnostic> DiagnoseV2(Guid sessionId, Lilia.Api.Features.EpubImport.Contracts.EpubV2ImportResult result, DateTime now)
     {
         static string? Cut(string? s, int max) => s is null ? null : s.Length <= max ? s : s[..(max - 3)] + "...";
         // Which importer ran, and what it read: the admin and the checker see it beside the findings.

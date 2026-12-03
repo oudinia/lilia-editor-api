@@ -66,9 +66,9 @@ public class EpubController : ControllerBase
 
         // EPUB piece 3 (3 Dec 2026): with Features:EpubImportV2 on, the catalog importer answers in the same shape
         // (its diagnostics' messages as the warnings). Off (the default), the code below runs unchanged.
-        if (Lilia.Api.Features.EpubImport.EpubImportV2Registration.IsOn(config))
+        if (Lilia.Api.Features.EpubImport.Contracts.EpubImportV2Setting.IsOn(config))
         {
-            var importer = services.GetRequiredService<Lilia.Api.Features.EpubImport.Services.EpubV2Importer>();
+            var importer = services.GetRequiredService<Lilia.Api.Features.EpubImport.Contracts.IEpubV2Importer>();
             await using var upload = new MemoryStream();
             await file.CopyToAsync(upload);
             upload.Position = 0;

@@ -5,6 +5,7 @@ using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 using Lilia.Api.Features.EpubExport.Services;
+using Lilia.Api.Features.EpubImport.Contracts;
 using Lilia.Api.Services;
 using Lilia.Core.Entities.Epub;
 using Lilia.Core.Models.Epub;
@@ -12,25 +13,6 @@ using Lilia.Core.Security;
 using Microsoft.Extensions.Options;
 
 namespace Lilia.Api.Features.EpubImport.Services;
-
-/// <summary>What one book's import made: its details, its blocks in reading order, and what it couldn't map.</summary>
-public sealed class EpubV2ImportResult
-{
-    public required EpubMetadata Metadata { get; init; }
-    public required List<EpubV2ImportedBlock> Blocks { get; init; }
-    public required List<EpubV2ImportDiagnostic> Diagnostics { get; init; }
-    /// <summary>The OPF's version (<c>3.0</c>, <c>2.0</c>).</summary>
-    public string PackageVersion { get; init; } = "";
-    /// <summary>Why the file isn't a book (no package document), or null.</summary>
-    public string? NotABook { get; init; }
-    public int Chapters { get; init; }
-    public int Formulas { get; init; }
-    public int FormulasConverted { get; init; }
-    public int Images { get; init; }
-    /// <summary>The largest chapter file read (uncompressed bytes): the most one parse holds at a time.</summary>
-    public long LargestChapterBytes { get; init; }
-    public TimeSpan Elapsed { get; init; }
-}
 
 /// <summary>
 /// The EPUB import onto the catalog (piece 3 of the EPUB work, 3 Dec 2026; launch-bot #291: an imported book's MathML
@@ -51,7 +33,7 @@ public sealed class EpubV2ImportResult
 /// <para>Named HTML entities (<c>&amp;nbsp;</c>, common in EPUB 2) are turned into character references as the page is
 /// read (the audit's finding 1: such a chapter was dropped whole).</para>
 /// </summary>
-public sealed class EpubV2Importer
+public sealed class EpubV2Importer : IEpubV2Importer
 {
     private readonly EpubV2CatalogProvider _catalogs;
     private readonly ZipLimitsOptions _limits;
@@ -346,13 +328,13 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
         var kind = Classify(info, _loose.Any(n => n is XElement || n is XText t && !string.IsNullOrWhiteSpace(t.Value)));
         switch (kind.Kind)
         {
-            case Kinds.Skip:
+            case EpubV2WalkKind.Skip:
                 r.Skip();
                 return true;
-            case Kinds.Container:
+            case EpubV2WalkKind.Container:
                 FlushLoose();
                 return false; // its children follow in the stream; its end flushes what they leave
-            case Kinds.Phrasing:
+            case EpubV2WalkKind.Phrasing:
                 _loose.Add(XNode.ReadFrom(r));
                 return true;
             default:
@@ -363,40 +345,40 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
         }
     }
 
-    private enum Kinds { Skip, Container, Phrasing, Leaf }
+    private enum EpubV2WalkKind { Skip, Container, Phrasing, Leaf }
 
-    private (Kinds Kind, EpubV2BlockRoute? Route) Classify(EpubV2ElementInfo info, bool inText)
+    private (EpubV2WalkKind Kind, EpubV2BlockRoute? Route) Classify(EpubV2ElementInfo info, bool inText)
     {
         if (Skip.Contains(info.Name))
         {
             if (info.Name != "head") _ctx.Count("EPUB.SKIPPED", $"<{info.Name}>", "parse_ambiguity", "info", $"<{info.Name}> elements were skipped: they hold no document content.");
-            return (Kinds.Skip, null);
+            return (EpubV2WalkKind.Skip, null);
         }
         var route = _ctx.Router.Route(info, _ctx.Epub2);
-        if (route is not null) return (route.Container ? Kinds.Container : Kinds.Leaf, route);
+        if (route is not null) return (route.Container ? EpubV2WalkKind.Container : EpubV2WalkKind.Leaf, route);
         if (_ctx.Router.IsNavigation(info))
         {
             _ctx.Count("EPUB.NAVIGATION_SKIPPED", $"nav {string.Join(' ', info.EpubTypes)}", "parse_ambiguity", "info",
                 "The book's own navigation (landmarks, page list) was skipped: Lilia makes its own contents.");
-            return (Kinds.Skip, null);
+            return (EpubV2WalkKind.Skip, null);
         }
         if (_ctx.Router.IsDroppedMarker(info))
         {
             _ctx.Count("EPUB.PAGE_MARKER", "page break", "auto_shimmed", "info", "Print page markers were left out: a reflowed Lilia document has no print pages.");
-            return (Kinds.Skip, null);
+            return (EpubV2WalkKind.Skip, null);
         }
         // A picture or a formula standing alone is a block; inside text it is part of the text.
         if (info.Name is "img" or "math" or "svg" && !inText)
         {
             var inner = info.Name == "svg" ? "img" : info.Name;
-            if (_ctx.Router.RouteByInner(inner) is { } byInner) return (Kinds.Leaf, byInner);
+            if (_ctx.Router.RouteByInner(inner) is { } byInner) return (EpubV2WalkKind.Leaf, byInner);
         }
-        if (EpubV2InlineReader.Phrasing.Contains(info.Name) || _ctx.Router.Inline(info) is not null) return (Kinds.Phrasing, null);
+        if (EpubV2InlineReader.Phrasing.Contains(info.Name) || _ctx.Router.Inline(info) is not null) return (EpubV2WalkKind.Phrasing, null);
         if (!Neutral.Contains(info.Name))
             _ctx.Count("EPUB.UNMAPPED_ELEMENT", $"<{info.Name}>", "parse_ambiguity", "info",
                 $"<{info.Name}> has no block mapping in the EPUB catalog: its content was read as text and blocks.",
                 "Check that part of the document.");
-        return (Kinds.Container, null);
+        return (EpubV2WalkKind.Container, null);
     }
 
     private static EpubV2ElementInfo ReadInfo(XmlReader r)
@@ -444,9 +426,9 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
             var (kind, route) = Classify(info, _loose.Any(n => n is XElement || n is XText x && !string.IsNullOrWhiteSpace(x.Value)));
             switch (kind)
             {
-                case Kinds.Skip: break;
-                case Kinds.Phrasing: _loose.Add(e); break;
-                case Kinds.Container:
+                case EpubV2WalkKind.Skip: break;
+                case EpubV2WalkKind.Phrasing: _loose.Add(e); break;
+                case EpubV2WalkKind.Container:
                     FlushLoose();
                     Children(e.Nodes());
                     FlushLoose();

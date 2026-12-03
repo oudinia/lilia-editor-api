@@ -2,28 +2,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Lilia.Core.Entities.Epub;
+using Lilia.Api.Features.EpubImport.Contracts;
 
 namespace Lilia.Api.Features.EpubImport.Services;
-
-/// <summary>A block the import made, in reading order, as the review stages it.</summary>
-public sealed class EpubV2ImportedBlock
-{
-    public string Id { get; } = $"blk_{Guid.NewGuid():N}";
-    public required string Type { get; init; }
-    public required Dictionary<string, object?> Content { get; init; }
-    public int Confidence { get; set; } = 90;
-    public List<string> Warnings { get; } = new();
-    /// <summary>The catalog row it came from (<c>type/variant</c>), or <c>fallback</c>.</summary>
-    public string Source { get; init; } = "";
-    /// <summary>The element's id in the book: becomes the block's label when something links to it.</summary>
-    public string? Anchor { get; set; }
-    /// <summary>Whether the block opens a file in the export (its row's <c>file_split</c>).</summary>
-    public bool StartsFile { get; init; }
-}
-
-/// <summary>One import diagnostic, as <c>import_diagnostics</c> stores it.</summary>
-public sealed record EpubV2ImportDiagnostic(string Category, string Severity, string Code, string Message, string? Action = null,
-    string? BlockId = null, string? ElementPath = null, string? Snippet = null);
 
 /// <summary>
 /// The import's state while one book is read: the router, what has been counted for the diagnostics, the notes waiting
