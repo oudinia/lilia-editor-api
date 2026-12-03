@@ -43,6 +43,7 @@ public class AdminMobileTests(AdminFixture fx)
     [InlineData("watchlist", "Watchlist")]
     [InlineData("stats?days=7", "Stats")]
     [InlineData("documents/0b0c", "Document")]
+    [InlineData("documents/0b0c/structure", "Structure")]
     [InlineData("Operations", "Operations")]
     [InlineData("not-found", "")]
     public void The_page_s_name_comes_from_the_address(string path, string name) =>

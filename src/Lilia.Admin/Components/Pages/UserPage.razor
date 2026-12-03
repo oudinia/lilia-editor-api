@@ -6,6 +6,7 @@
 @inject AdminConnector Connector
 @inject AdminWatchlist Watchlist
 @inject AdminEmails Emails
+@inject AdminDocumentStructure Structure
 @inject AuthenticationStateProvider Auth
 
 <PageTitle>@(u?.User.Email ?? "Account") · Lilia admin</PageTitle>
@@ -165,20 +166,22 @@ else if (u is not null)
         <p class="muted"><a href="emails" data-testid="admin-user-emails-all">Every email →</a></p>
     }
 
+    @* 3 Dec 2026 (the owner: "the structure of each created document per user"): each document's structure, never its
+       text or title (Data/AdminDocumentStructure): block types and counts, heading levels, figures, references, settings,
+       where it came from and its last compile; the Trash folded below. *@
     <h2>Documents</h2>
-    <p class="muted">No titles and no text: open a document to see its blocks and errors, with every word replaced by lorem ipsum.</p>
-    <table class="cards" data-testid="admin-user-documents">
-        <thead><tr><th>Document</th><th class="num">Blocks</th><th>Created</th><th>Changed</th></tr></thead>
-        <tbody>
-            @foreach (var d in u.Documents)
-            {
-                <tr class="@(d.Deleted ? "dim" : "")">
-                    <td data-label="Document"><a href="documents/@d.Id" data-testid="admin-document-open"><code>@d.Id.ToString()[..8]</code></a> @if (d.Deleted) { <span class="chip">in trash</span> }</td>
-                    <td data-label="Blocks" class="num">@d.Blocks</td><td data-label="Created">@Fmt.Day(d.CreatedAt)</td><td data-label="Changed">@Fmt.When(d.UpdatedAt)</td>
-                </tr>
-            }
-        </tbody>
-    </table>
+    <p class="muted" data-testid="admin-user-documents-note">No titles and no text: the structure only. Open a document's structure for its outline and red flags, or its blocks for the errors (every word replaced by lorem ipsum).</p>
+    var live = docs.Where(d => !d.Deleted).ToList();
+    var trashed = docs.Where(d => d.Deleted).ToList();
+    @if (live.Count == 0) { <p class="muted" data-testid="admin-user-documents-empty">No document@(trashed.Count > 0 ? " outside the Trash" : "").</p> }
+    else { @DocumentTable(live, "admin-user-documents") }
+    @if (trashed.Count > 0)
+    {
+        <details data-testid="admin-user-documents-trash">
+            <summary data-testid="admin-user-documents-trash-toggle">In the Trash (@trashed.Count)</summary>
+            @DocumentTable(trashed, "admin-user-documents-trashed")
+        </details>
+    }
 
     @if (u.RecentCompileFailures.Count > 0)
     {
@@ -224,6 +227,7 @@ else if (u is not null)
     private ConnectorUse? connector;
     private WatchRow? watch;
     private IReadOnlyList<EmailRow> emails = [];
+    private IReadOnlyList<DocumentSummary> docs = [];
 
     protected override async Task OnParametersSetAsync()
     {
@@ -236,9 +240,56 @@ else if (u is not null)
             connector = await Connector.UseAsync(Id);
             watch = await Watchlist.ForUserAsync(Id);
             emails = await Emails.ForUserAsync(Id);
+            docs = await Structure.ForUserAsync(Id);
         }
         loaded = true;
     }
+
+    private static RenderFragment DocumentTable(IReadOnlyList<DocumentSummary> list, string testId) => __builder =>
+    {
+        <table class="cards" data-testid="@testId">
+            <thead><tr><th>Document</th><th>Blocks</th><th>Structure</th><th>Settings</th><th>Origin</th><th>Last compile</th><th class="num">Red flags</th></tr></thead>
+            <tbody>
+                @foreach (var d in list)
+                {
+                    var k = d.Counts;
+                    <tr class="@(d.Deleted ? "dim" : "")" data-testid="admin-user-document" data-document-id="@d.Id">
+                        <td data-label="Document">
+                            <a href="documents/@d.Id/structure" data-testid="admin-document-structure-open"><code>@d.Id.ToString()[..8]</code></a>
+                            @if (d.Deleted) { <span class="chip">in trash</span> }
+                            @if (d.Playground) { <span class="chip">playground</span> }
+                            <br /><span class="muted">created @Fmt.Day(d.CreatedAt) · changed @Fmt.When(d.UpdatedAt)</span>
+                            <br /><a href="documents/@d.Id" data-testid="admin-document-open">blocks and errors</a>
+                        </td>
+                        <td data-label="Blocks" data-testid="admin-user-document-types">
+                            <strong>@k.Blocks</strong>@(k.Types.Count > 0 ? ": " + string.Join(", ", k.Types.Select(t => DocumentStructureAnalyzer.CountWords(t.Key, t.Value))) : "")
+                        </td>
+                        <td data-label="Structure" data-testid="admin-user-document-structure">
+                            headings @DocumentStructureAnalyzer.Levels(k.HeadingLevels) · @(k.Words == 1 ? "1 word" : $"{Fmt.Number(k.Words)} words") ·
+                            @(k.FiguresWithImage + k.FiguresWithoutImage + k.FiguresDrawn) figures (@k.FiguresWithImage with an image, @k.FiguresWithoutImage without@(k.FiguresDrawn > 0 ? $", {k.FiguresDrawn} drawn" : "")) ·
+                            @DocumentStructureAnalyzer.Count(k.Tables, "table") · @DocumentStructureAnalyzer.Count(k.BibliographyItems, "reference"),
+                            @DocumentStructureAnalyzer.Count(k.Citations, "citation") · @DocumentStructureAnalyzer.Count(k.Labels, "label")
+                        </td>
+                        <td data-label="Settings">@d.Settings</td>
+                        <td data-label="Origin" data-testid="admin-user-document-origin">
+                            @if (d.Import is { } imp) { <span>imported, @ImportReviews.FormatName(imp.Format)@(imp.Via == "connector" ? " (connector)" : "")</span> }
+                            else { <span class="muted">created in Lilia</span> }
+                            @if (d.Review is { } rv)
+                            {
+                                var chip = ImportReviews.VerdictChip(rv.Verdict);
+                                <br /><a href="import-reviews/@rv.Id" data-testid="admin-user-document-review">import review</a> <span class="chip @chip.Css">@chip.Text</span>
+                            }
+                        </td>
+                        <td data-label="Last compile">@DocumentStructurePage.LastCompile(d.LastCompile)</td>
+                        <td data-label="Red flags" class="num">
+                            @if (k.Flags > 0) { <a href="documents/@d.Id/structure" class="chip warn" data-testid="admin-user-document-flags">@k.Flags</a> }
+                            else { <span class="muted" data-testid="admin-user-document-flags">0</span> }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    };
 
     private void Arm(string key) { pending = key; result = null; }
 

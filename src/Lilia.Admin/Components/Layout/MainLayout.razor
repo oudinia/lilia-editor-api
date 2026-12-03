@@ -69,7 +69,7 @@
             "feedback" => "Feedback",
             "operations" => "Operations",
             "actions" => "Actions",
-            "documents" => "Document",
+            "documents" => relativePath.Split('?', '#')[0].TrimEnd('/').EndsWith("/structure", StringComparison.OrdinalIgnoreCase) ? "Structure" : "Document",
             _ => "",
         };
     }
