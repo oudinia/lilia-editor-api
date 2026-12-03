@@ -965,7 +965,8 @@ public sealed class EpubV2BlockRenderer
     public async Task<EpubV2Fragment> RenderAsync(string type, JsonElement content, string? contentHash)
     {
         var key = CacheKey(type, content, contentHash);
-        if (_cache.TryGet(key, out var cached))
+        // Memory first, then Redis (piece 6): a read that can't reach Redis answers "not there" and the block is written.
+        if (await _cache.GetAsync(key) is { } cached)
         {
             Hits++;
             foreach (var c in cached.Constructs) _target.Written.Add(c);
@@ -974,7 +975,7 @@ public sealed class EpubV2BlockRenderer
         Misses++;
         var fragment = await RenderUncachedAsync(type, content);
         // A picture that failed for a passing reason (busy, timeout, the export's ceiling) is tried again next time.
-        if (!fragment.Transient) _cache.Set(key, fragment);
+        if (!fragment.Transient) await _cache.SetAsync(key, fragment);
         return fragment;
     }
 
