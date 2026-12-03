@@ -57,6 +57,7 @@ public class EpubV2ValidationTests : IntegrationTestBase
             "every-block-type" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Every block type"), EpubV2Fixtures.EveryBlockType()),
             "arabic" => new InMemoryEpubSource(EpubV2Fixtures.Doc("كتاب", "auto"), EpubV2Fixtures.Arabic()),
             "pictures" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Pictures and Tables"), EpubV2Fixtures.PicturesAndTables()),
+            "known-bad" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Known bad cases"), EpubV2Fixtures.KnownBad()),
             _ => new InMemoryEpubSource(EpubV2Fixtures.Doc("A Long Book"), EpubV2Fixtures.Large(300)),
         };
         var (epub, result) = await EpubV2ExportTests.ExportAsync(catalog, source, version, pictures: pictures);
@@ -203,6 +204,34 @@ public class EpubV2ValidationTests : IntegrationTestBase
         foreach (var f in bad.Findings) _out.WriteLine($"empty link: {f.Tool} {f.Severity} {f.Id} ({f.File}:{f.Line}, block {f.Block} {f.BlockType})");
         bad.Passed.Should().BeFalse();
         bad.Findings.Should().Contain(f => f.Tool == "ace" && f.Id == "link-name" && f.Blocks && f.BlockType == "paragraph" && f.Block == 4);
+    }
+
+    /// <summary>
+    /// The tester's known-bad cases (3 Dec 2026), through the real gate: the links without text and the empty header
+    /// cells are written with a name (or as plain cells), so EPUBCheck and Ace pass the file in both versions, Ace finds
+    /// neither a "link-name" nor an "empty-table-header" (not even as a minor finding), and the export counts each case
+    /// in its warnings. Before, 3.4 was refused (Ace link-name) and 2.0.1 passed with the empty link in it.
+    /// </summary>
+    [Theory]
+    [InlineData("3.4")]
+    [InlineData("2.0.1")]
+    public async Task The_known_bad_cases_are_written_so_the_checks_pass(string version)
+    {
+        var gate = new EpubV2Gate(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+            Fixture.Factory.Services.GetRequiredService<IServiceScopeFactory>(), Microsoft.Extensions.Logging.Abstractions.NullLogger<EpubV2Gate>.Instance);
+        var (path, result, target) = await ExportSampleAsync("known-bad", version);
+        var report = await gate.CheckAsync(path, result, target);
+        foreach (var f in report.Findings) _out.WriteLine($"known-bad {version}: {f.Tool} {f.Severity} {f.Id} {f.Message} ({f.File}:{f.Line}, block {f.Block} {f.BlockType})");
+        foreach (var t in report.Tools) _out.WriteLine($"tool {t.Key}={t.Value}");
+
+        report.Unavailable.Should().BeNull();
+        report.Passed.Should().BeTrue();
+        report.Findings.Should().NotContain(f => f.Id == "link-name" || f.Id == "empty-table-header");
+        if (version == "2.0.1") report.Tools["ace"].Should().StartWith("not applicable");
+        else report.Tools["ace"].Should().StartWith("Ace");
+        result.Warnings.Count(w => w.Contains("a link without text")).Should().Be(3);
+        result.Warnings.Should().Contain(w => w.StartsWith("table \"Empty headers\": the header row is empty"))
+            .And.Contain(w => w.StartsWith("table \"Visits\": column 1 has no header"));
     }
 
     private static string Tool(string env, string fallback)
