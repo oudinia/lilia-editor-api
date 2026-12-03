@@ -13,7 +13,11 @@ public static class EpubExportV2Registration
     {
         services.AddSingleton<EpubV2CatalogProvider>();
         services.AddSingleton<IEpubV2MathConverter, EpubV2KatexMath>();
-        services.AddSingleton<IEpubV2FragmentCache, EpubV2MemoryFragmentCache>();
+        // Piece 6 (3 Dec 2026): memory in front of the per-user Redis store (UserCache.Store, set at start-up when
+        // Redis:ConnectionString is; memory only without it). A factory: made on the first export, never at start-up.
+        services.AddSingleton<IEpubV2FragmentCache>(sp => new EpubV2LayeredFragmentCache(
+            new EpubV2MemoryFragmentCache(), Lilia.Api.Services.UserCache.Store, () => Lilia.Api.Services.CacheOwner.Current,
+            sp.GetRequiredService<ILogger<EpubV2LayeredFragmentCache>>()));
         services.AddScoped<EpubV2Exporter>();
         // Piece 2 (3 Dec 2026): pictures from Lilia's own LaTeX routes, and the EPUBCheck/Ace gate. Constructing either
         // starts nothing: a compile or a checker runs only inside an export.
