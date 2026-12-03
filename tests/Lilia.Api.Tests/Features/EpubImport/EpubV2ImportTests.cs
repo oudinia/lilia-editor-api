@@ -325,6 +325,9 @@ public class EpubV2ImportTests : IntegrationTestBase
     /// the book).
     /// </summary>
     [Fact]
+    // A measure, not a behaviour (3 Dec 2026): the process's allocations include other tests' when the suite runs in
+    // parallel (1.62 against 1.5 in the full run; it passes alone), so it runs with the nightly ones, like the export's.
+    [Trait("Category", "Nightly")]
     public async Task A_2000_block_book_imports_in_linear_time_and_memory()
     {
         var catalog = await CatalogAsync();
