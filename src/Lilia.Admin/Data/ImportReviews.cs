@@ -20,6 +20,9 @@ public sealed record ImportFindingExample(string? BlockId, string Text);
 /// <summary>What the importer itself said for this import (grouped by code), as it recorded it.</summary>
 public sealed record ImporterDiagnostic(string? Category, string? Severity, string? Code, int Count, string? Message);
 
+/// <summary>A document's newest import review, for the link from its owner's page and its structure page (3 Dec 2026).</summary>
+public sealed record ImportReviewLink(long Id, string Verdict, int ProblemCount, string Via, string? SourceFormat, int? ImporterScore);
+
 /// <summary>One review in full, for its page.</summary>
 public sealed record ImportReview(
     long Id, string? SessionId, string DocumentId, string UserId, string Email, string? SourceFormat, string Via,
@@ -88,6 +91,33 @@ public sealed class ImportReviews(IConfiguration configuration)
         await using var r = await cmd.ExecuteReaderAsync(ct);
         await r.ReadAsync(ct);
         return (r.GetInt32(0), r.GetInt32(1));
+    }
+
+    /// <summary>
+    /// The newest review of each of these documents, by document id (lower-case, as the checker writes it); documents without
+    /// one are left out. Empty when the checker's file isn't there.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, ImportReviewLink>> ForDocumentsAsync(IReadOnlyCollection<Guid> documentIds, CancellationToken ct = default)
+    {
+        var found = new Dictionary<string, ImportReviewLink>(StringComparer.OrdinalIgnoreCase);
+        if (!Available || documentIds.Count == 0) return found;
+        await using var c = Open();
+        await using var cmd = c.CreateCommand();
+        var names = documentIds.Select((id, i) =>
+        {
+            cmd.Parameters.AddWithValue($"$d{i}", id.ToString());
+            return $"$d{i}";
+        }).ToList();
+        cmd.CommandText = $"""
+            select document_id, id, verdict, problem_count, via, source_format, importer_score
+              from reviews where lower(document_id) in ({string.Join(", ", names)})
+             order by reviewed_at desc, id desc
+            """;
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+            found.TryAdd(r.GetString(0).ToLowerInvariant(), new ImportReviewLink(r.GetInt64(1), r.GetString(2), r.GetInt32(3), r.GetString(4), Str(r, 5),
+                r.IsDBNull(6) ? null : r.GetInt32(6)));
+        return found;
     }
 
     /// <summary>One review with its findings and the importer's diagnostics, or null.</summary>

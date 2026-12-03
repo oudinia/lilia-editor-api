@@ -1,0 +1,110 @@
+@page "/documents/{Id:guid}/structure"
+@inject AdminDocumentStructure Structure
+
+@* 3 Dec 2026 (the owner: "the structure of each created document per user"; Lilia told a user on 2 Dec that our checks "look
+   at the structure, not at what you wrote"): a document's outline, block by block, with only its type, heading level, safe
+   facts (sizes, counts, yes/no, values picked from a list) and the import-review skill's red flags as flags. No title, no
+   block text, no heading text, no caption, no LaTeX, no file name (an image shows its extension only): Data/DocumentStructureAnalyzer. *@
+<PageTitle>Document structure · Lilia admin</PageTitle>
+@if (loaded && s is null)
+{
+    <h1>No such document</h1>
+}
+else if (s is not null)
+{
+    var d = s.Summary;
+    var k = d.Counts;
+    <p><a href="users/@Uri.EscapeDataString(s.OwnerId)" data-testid="admin-structure-owner">← @s.OwnerMasked</a></p>
+    <h1 data-testid="admin-structure-title">Structure of <code>@d.Id.ToString()[..8]</code>
+        @if (d.Deleted) { <span class="chip" data-testid="admin-structure-trashed">in trash</span> }
+        @if (d.Playground) { <span class="chip">playground</span> }</h1>
+    <p class="lede">The document's outline: each block's type, level and size, and the import checks' red flags. No title and no text: what the author wrote never reaches this page.</p>
+
+    <section class="tiles">
+        <Tile Label="Blocks" Value="@k.Blocks" Note="@($"headings: {DocumentStructureAnalyzer.Levels(k.HeadingLevels)}")" Id="structure-blocks" />
+        <Tile Label="Words" Value="@k.Words" Note="@($"{DocumentStructureAnalyzer.Count(k.Equations, "equation")} · {DocumentStructureAnalyzer.Count(k.Tables, "table")}")" Id="structure-words" />
+        <Tile Label="Figures" Value="@(k.FiguresWithImage + k.FiguresWithoutImage + k.FiguresDrawn)" Warn="@(k.FiguresWithoutImage > 0)"
+              Note="@($"{k.FiguresWithImage} with an image · {k.FiguresWithoutImage} without · {k.FiguresDrawn} drawn")" Id="structure-figures" />
+        <Tile Label="Red flags" Value="@k.Flags" Warn="@(k.Flags > 0)" Note="@($"on {k.FlaggedBlocks} block{(k.FlaggedBlocks == 1 ? "" : "s")}")" Id="structure-flags" />
+    </section>
+
+    <p class="muted" data-testid="admin-structure-facts">
+        Created @Fmt.When(d.CreatedAt) · changed @Fmt.When(d.UpdatedAt) · @d.Settings ·
+        @DocumentStructureAnalyzer.Count(k.BibliographyItems, "reference") · @DocumentStructureAnalyzer.Count(k.Citations, "citation") ·
+        @DocumentStructureAnalyzer.Count(k.CrossReferences, "cross-reference") · @DocumentStructureAnalyzer.Count(k.Labels, "label")
+    </p>
+    <p class="muted" data-testid="admin-structure-origin">
+        @if (d.Import is { } imp)
+        {
+            <span>Imported (@(imp.Via == "connector" ? "connector" : "upload"), @ImportReviews.FormatName(imp.Format)@(imp.ImporterScore is { } sc ? $", importer score {sc}/100" : ""))</span>
+        }
+        else
+        {
+            <span>Created in Lilia (no import recorded)</span>
+        }
+        @if (d.Review is { } rv)
+        {
+            var chip = ImportReviews.VerdictChip(rv.Verdict);
+            <span> · <a href="import-reviews/@rv.Id" data-testid="admin-structure-review">import review</a> <span class="chip @chip.Css">@chip.Text</span></span>
+        }
+        · @LastCompile(d.LastCompile)
+        · <a href="documents/@d.Id" data-testid="admin-structure-blocks-link">blocks and errors (lorem ipsum) →</a>
+    </p>
+
+    @if (k.Types.Count > 0)
+    {
+        <p class="block-types" data-testid="admin-structure-types">
+            @foreach (var (type, n) in k.Types)
+            {
+                <span class="chip" data-testid="admin-structure-type" data-type="@type">@DocumentStructureAnalyzer.CountWords(type, n)</span>
+            }
+        </p>
+    }
+    @if (d.DocumentFlags.Count > 0)
+    {
+        <p data-testid="admin-structure-document-flags">
+            @foreach (var f in d.DocumentFlags) { <span class="chip @(f.Severity == "high" ? "bad" : "warn")" data-testid="admin-structure-document-flag" data-flag="@f.Code">@f.Title</span> }
+        </p>
+    }
+
+    <h2>Outline</h2>
+    @if (s.Outline.Count == 0) { <p class="muted" data-testid="admin-structure-empty">No blocks.</p> }
+    else
+    {
+        <div class="filters" data-testid="admin-structure-filter">
+            <button class="@(onlyFlagged ? "" : "on")" @onclick="() => onlyFlagged = false" data-testid="admin-structure-filter-all">All blocks</button>
+            <button class="@(onlyFlagged ? "on" : "")" @onclick="() => onlyFlagged = true" data-testid="admin-structure-filter-flagged">Only blocks with a red flag</button>
+        </div>
+        <ol class="blocks" data-testid="admin-structure-outline">
+            @foreach (var b in s.Outline.Where(b => !onlyFlagged || b.Flags.Any(f => f.Severity != "info")))
+            {
+                var worst = b.Flags.Select(f => f.Severity).FirstOrDefault(v => v == "high") ?? b.Flags.Select(f => f.Severity).FirstOrDefault(v => v is "medium" or "low");
+                <li class="block @(worst == "high" ? "bad" : worst is not null ? "warn" : "")" style="--depth:@(b.Level is { } l ? l - 1 : b.Depth)"
+                    data-testid="admin-structure-block" data-block-type="@b.Type" data-level="@b.Level">
+                    <div class="block-head">
+                        <span class="idx">@b.Index.ToString("000")</span>
+                        <span class="chip">@(b.Level is { } lv ? $"H{lv}" : b.Type)</span>
+                        <span class="shape">@string.Join(" · ", b.Details)</span>
+                        @foreach (var f in b.Flags)
+                        {
+                            <span class="chip @(f.Severity == "high" ? "bad" : f.Severity == "info" ? "" : "warn")" data-testid="admin-structure-flag" data-flag="@f.Code">@f.Title</span>
+                        }
+                    </div>
+                </li>
+            }
+        </ol>
+    }
+}
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+    private DocumentStructure? s;
+    private bool loaded, onlyFlagged;
+    protected override async Task OnParametersSetAsync() { s = await Structure.DocumentAsync(Id); loaded = true; }
+
+    /// <summary>The last document-level compile in a line: <c>PDF compile 3 Dec 10:12: failed, Unknown command \foo</c>.</summary>
+    internal static string LastCompile(CompileOutcome? c) => c is null
+        ? "no compile recorded"
+        : $"{StoryText.KindLabel(c.EventType)} {Fmt.When(c.At)}: "
+          + (c.Success ? "passed" : "failed, " + string.Join(" ", new[] { StoryText.CategoryLabel(c.Category), c.Token }.Where(x => !string.IsNullOrWhiteSpace(x))));
+}

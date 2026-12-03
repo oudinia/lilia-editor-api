@@ -18,7 +18,8 @@ else if (d is not null)
         <Tile Label="With an error" Value="@d.Blocks.Count(b => b.ValidationStatus == "error" || b.CompileError is not null)" Id="doc-errors" Warn="@d.Blocks.Any(b => b.ValidationStatus == "error" || b.CompileError is not null)" />
         <Tile Label="Words" Value="@d.Blocks.Sum(b => b.Words)" Note="@($"{d.Language} · {d.PaperSize} · {d.Columns} column{(d.Columns == 1 ? "" : "s")}")" Id="doc-words" />
     </section>
-    <p class="muted">Created @Fmt.When(d.CreatedAt) · changed @Fmt.When(d.UpdatedAt) @if (d.Deleted) { <span class="chip">in trash</span> }</p>
+    <p class="muted">Created @Fmt.When(d.CreatedAt) · changed @Fmt.When(d.UpdatedAt) @if (d.Deleted) { <span class="chip">in trash</span> }
+        · <a href="documents/@d.Id/structure" data-testid="admin-document-structure-link">structure and red flags →</a></p>
 
     <div class="filters" data-testid="admin-document-filter">
         <button class="@(onlyErrors ? "" : "on")" @onclick="() => onlyErrors = false" data-testid="admin-document-filter-all">All blocks</button>
