@@ -62,3 +62,19 @@ public class EpubV2TesterFileTests : IntegrationTestBase
         all.Should().MatchRegex("<img src=\"images/img\\d+\\.svg\"[^>]*class=\"drawn\"");
     }
 }
+
+/// <summary>An Ace finding's CFI read as a line of its content document, so the gate places it on a block (3 Dec 2026).</summary>
+public class EpubV2GateCfiTests
+{
+    private const string Xhtml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<head><title>T</title></head>\n<body>\n"
+        + "<section><h1 id=\"b0\">Links</h1>\n<p>First <a href=\"https://example.com/\"> </a> here.</p>\n<p>Second <a href=\"https://example.org/\"> </a>.</p>\n</section></body>\n</html>";
+
+    [Theory]
+    [InlineData("/4/2/4/2", 6)]
+    [InlineData("/4/2/6/2", 7)]
+    [InlineData("epubcfi(/6/4!/4/2/6/2/1:3)", 7)]
+    [InlineData("/4/2/2", 5)]
+    [InlineData("/4/2/40", null)]
+    public void A_CFI_is_the_line_of_the_element_it_points_at(string cfi, int? line) =>
+        EpubV2Gate.CfiLine(Xhtml, cfi).Should().Be(line);
+}

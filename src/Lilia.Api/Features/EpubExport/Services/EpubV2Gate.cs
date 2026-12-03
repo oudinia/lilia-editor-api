@@ -2,7 +2,10 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.IO.Compression;
 using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 using Lilia.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -135,7 +138,8 @@ public sealed class EpubV2Gate
                 if (report.RootElement.TryGetProperty("earl:assertedBy", out var by) && by.TryGetProperty("doap:release", out var rel)
                     && rel.TryGetProperty("doap:revision", out var revision))
                     tools["ace"] = "Ace " + revision.GetString();
-                WalkAce(report.RootElement, null, findings, result, target);
+                using var book = ZipFile.OpenRead(epubPath);
+                WalkAce(report.RootElement, null, findings, result, target, (file, cfi) => CfiLine(book, file, cfi));
             }
             else tools["ace"] = "not applicable (Ace checks EPUB 3)";
 
@@ -150,11 +154,12 @@ public sealed class EpubV2Gate
         }
     }
 
-    private void WalkAce(JsonElement e, string? file, List<EpubV2Finding> findings, EpubV2ExportResult result, EpubV2Target target)
+    private void WalkAce(JsonElement e, string? file, List<EpubV2Finding> findings, EpubV2ExportResult result, EpubV2Target target,
+        Func<string?, string, int?> cfiLine)
     {
         if (e.ValueKind == JsonValueKind.Array)
         {
-            foreach (var x in e.EnumerateArray()) WalkAce(x, file, findings, result, target);
+            foreach (var x in e.EnumerateArray()) WalkAce(x, file, findings, result, target, cfiLine);
             return;
         }
         if (e.ValueKind != JsonValueKind.Object) return;
@@ -167,10 +172,54 @@ public sealed class EpubV2Gate
             string? cssId = null;
             if (res.TryGetProperty("earl:pointer", out var pointer) && pointer.TryGetProperty("css", out var css) && css.ValueKind == JsonValueKind.Array)
                 cssId = css.EnumerateArray().Select(x => x.GetString() ?? "").Select(x => CssId.Matches(x).LastOrDefault()?.Groups[1].Value).FirstOrDefault(x => x is not null);
-            findings.Add(Place("ace", (impact.GetString() ?? "").ToLowerInvariant(), rule, text, file, null, cssId, result, target));
+            // Ace's CSS pointer names an id only when the element or an ancestor has one, and a paragraph has none, so an
+            // Ace finding was never placed on its block ("Show in the editor" had nowhere to go; 3 Dec 2026). Its CFI
+            // gives the element: its line in the file places it, as EPUBCheck's line does.
+            int? line = null;
+            if (res.TryGetProperty("earl:pointer", out var at) && at.TryGetProperty("cfi", out var cfis) && cfis.ValueKind == JsonValueKind.Array
+                && cfis.EnumerateArray().Select(x => x.GetString()).FirstOrDefault(x => !string.IsNullOrEmpty(x)) is { } cfi)
+                line = cfiLine(file, cfi);
+            findings.Add(Place("ace", (impact.GetString() ?? "").ToLowerInvariant(), rule, text, file, line, cssId, result, target));
         }
         foreach (var p in e.EnumerateObject())
-            if (p.Name != "earl:testSubject") WalkAce(p.Value, file, findings, result, target);
+            if (p.Name != "earl:testSubject") WalkAce(p.Value, file, findings, result, target, cfiLine);
+    }
+
+    /// <summary>The line of the element an EPUB CFI path points at in a content document of the book, or null.</summary>
+    private static int? CfiLine(ZipArchive book, string? file, string cfi)
+    {
+        if (file is null) return null;
+        var name = Path.GetFileName(file);
+        var entry = book.Entries.FirstOrDefault(en => en.FullName == file || Path.GetFileName(en.FullName) == name);
+        if (entry is null) return null;
+        try
+        {
+            using var stream = entry.Open();
+            using var reader = new StreamReader(stream);
+            return CfiLine(reader.ReadToEnd(), cfi);
+        }
+        catch (Exception ex) when (ex is XmlException or IOException or InvalidDataException) { return null; }
+    }
+
+    /// <summary>
+    /// The line of the element <paramref name="cfi"/> (a path like <c>/4/2/6/2</c>, from the document's root element:
+    /// each even step is the n/2-th child element) points at in <paramref name="xhtml"/>. An odd step (text) or an
+    /// assertion ends the walk at the element reached.
+    /// </summary>
+    internal static int? CfiLine(string xhtml, string cfi)
+    {
+        var doc = XDocument.Parse(xhtml, LoadOptions.SetLineInfo);
+        XElement? at = doc.Root;
+        // epubcfi(/6/4!/4/2/1:3): the part inside the content document is after the last "!".
+        var path = cfi.Trim();
+        if (path.StartsWith("epubcfi(", StringComparison.Ordinal)) path = path[8..].TrimEnd(')');
+        if (path.LastIndexOf('!') is var bang and >= 0) path = path[(bang + 1)..];
+        foreach (var step in Regex.Replace(path, @"\[[^\]]*\]|:\d+$", "").Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (at is null || !int.TryParse(step, out var n) || n % 2 == 1) break;
+            at = at.Elements().ElementAtOrDefault(n / 2 - 1);
+        }
+        return at is IXmlLineInfo info && info.HasLineInfo() ? info.LineNumber : null;
     }
 
     /// <summary>
