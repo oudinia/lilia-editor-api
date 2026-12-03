@@ -7,7 +7,8 @@ using System.Text.RegularExpressions;
 
 namespace Lilia.Api.Services.Email;
 
-public sealed record RenderedEmail(string Subject, string Html, string Text);
+/// <param name="LogSubject">The subject as the email log may keep it (<see cref="EmailTemplates.SubjectForLog"/>).</param>
+public sealed record RenderedEmail(string Subject, string Html, string Text, string? LogSubject = null);
 
 /// <summary>
 /// The emails Olivia designed on 17 Oct (design-handoffs/2026-10-17-email-design): white, ink, one blue,
@@ -57,7 +58,23 @@ public static partial class EmailTemplates
             html = html.Replace(DesignBaseUrl, origin);
             text = text.Replace(DesignBaseUrl, origin);
         }
-        return new RenderedEmail(subject, html, text);
+        return new RenderedEmail(subject, html, text, SubjectForLog(key, lang, values));
+    }
+
+    /// <summary>The values a logged subject may show (3 Dec 2026): a number of credits, who shared or invited.</summary>
+    public static readonly IReadOnlySet<string> LoggableSubjectValues = new HashSet<string>(StringComparer.Ordinal) { "credits", "actor_name" };
+
+    /// <summary>
+    /// The subject for the email log (3 Dec 2026): the template's subject with only <see cref="LoggableSubjectValues"/>
+    /// filled in; every other value stays a placeholder, <c>[doc_title]</c>, <c>[code]</c>, <c>[team_name]</c>, so a
+    /// two-step code, a document's title or a team's name is never stored.
+    /// </summary>
+    public static string SubjectForLog(string key, string? locale, IReadOnlyDictionary<string, string?> values)
+    {
+        var template = Subjects.Value.RootElement.GetProperty(key).GetProperty(Language(locale)).GetProperty("subject").GetString()!;
+        var safe = values.Where(kv => LoggableSubjectValues.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
+        var placeholders = Variable().Replace(template, m => LoggableSubjectValues.Contains(m.Groups[1].Value) ? m.Value : $"[{m.Groups[1].Value}]");
+        return Fill(placeholders, safe, encode: false);
     }
 
     public static string Fill(string template, IReadOnlyDictionary<string, string?> values, bool encode)

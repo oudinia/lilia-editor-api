@@ -122,6 +122,9 @@ public class LiliaDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<UserStep> UserSteps => Set<UserStep>();
     public DbSet<UserStepDay> UserStepDays => Set<UserStepDay>();
 
+    // Every email sent, one row each (3 Dec 2026; Services/Email/EmailLog.cs).
+    public DbSet<EmailLogEntry> EmailLog => Set<EmailLogEntry>();
+
     public DbSet<LatexInsertionEvent> LatexInsertionEvents => Set<LatexInsertionEvent>();
     public DbSet<BlockValidation> BlockValidations => Set<BlockValidation>();
     public DbSet<BlockShape> BlockShapes => Set<BlockShape>();

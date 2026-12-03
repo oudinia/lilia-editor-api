@@ -149,6 +149,9 @@ public class AccountDeletionService
         await _db.UserStepDays.Where(d => d.UserId == userId).ExecuteDeleteAsync(ct);
         var user = await _db.Users.FirstAsync(u => u.Id == userId, ct);
         var email = user.Email;
+        // The record of the emails sent to the account goes too (3 Dec 2026, email_log): its rows and its address's.
+        var address = email.ToLower();
+        await _db.EmailLog.Where(e => e.UserId == userId || e.ToAddress.ToLower() == address).ExecuteDeleteAsync(ct);
         var locale = user.Locale;
         user.Email = $"erased-{Guid.NewGuid():N}@erased.invalid";
         user.Name = "Deleted user";

@@ -5,6 +5,7 @@
 @inject AdminSpend Spend
 @inject AdminConnector Connector
 @inject AdminWatchlist Watchlist
+@inject AdminEmails Emails
 @inject AuthenticationStateProvider Auth
 
 <PageTitle>@(u?.User.Email ?? "Account") · Lilia admin</PageTitle>
@@ -139,6 +140,31 @@ else if (u is not null)
         </table>
     }
 
+    @* 3 Dec 2026 (the owner: "saving emails sent in db might help trace better"): the emails sent to this account, from
+       email_log (Data/AdminEmails): its rows and those to its address before an account matched it. *@
+    <h2>Emails sent</h2>
+    @if (emails.Count == 0) { <p class="muted" data-testid="admin-user-emails-empty">No email recorded for this account (emails are recorded since 3 Dec 2026).</p> }
+    else
+    {
+        <table class="cards" data-testid="admin-user-emails">
+            <thead><tr><th>Sent</th><th>Kind</th><th>Subject</th><th>Provider</th><th>Status</th></tr></thead>
+            <tbody>
+                @foreach (var e in emails)
+                {
+                    var chip = AdminEmails.StatusChip(e.Status, e.Fallback);
+                    <tr data-testid="admin-user-email-row" data-status="@e.Status">
+                        <td data-label="Sent">@Fmt.When(e.At)</td>
+                        <td data-label="Kind">@AdminEmails.KindName(e.Kind, e.TemplateKey)</td>
+                        <td data-label="Subject" class="msg">@e.Subject</td>
+                        <td data-label="Provider">@(e.TriggeredBy != "system" ? $"{e.Provider} · {e.TriggeredBy}" : e.Provider)</td>
+                        <td data-label="Status"><span class="chip @chip.Css" title="@e.Error" data-testid="admin-user-email-status">@chip.Text</span></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <p class="muted"><a href="emails" data-testid="admin-user-emails-all">Every email →</a></p>
+    }
+
     <h2>Documents</h2>
     <p class="muted">No titles and no text: open a document to see its blocks and errors, with every word replaced by lorem ipsum.</p>
     <table class="cards" data-testid="admin-user-documents">
@@ -197,6 +223,7 @@ else if (u is not null)
     private KeySpend? keySpend;
     private ConnectorUse? connector;
     private WatchRow? watch;
+    private IReadOnlyList<EmailRow> emails = [];
 
     protected override async Task OnParametersSetAsync()
     {
@@ -208,6 +235,7 @@ else if (u is not null)
             keySpend = await Spend.LastDaysAsync(30, Id);
             connector = await Connector.UseAsync(Id);
             watch = await Watchlist.ForUserAsync(Id);
+            emails = await Emails.ForUserAsync(Id);
         }
         loaded = true;
     }
