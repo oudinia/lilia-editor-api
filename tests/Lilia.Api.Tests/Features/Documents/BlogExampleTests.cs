@@ -240,7 +240,7 @@ public class BlogExampleTests : IntegrationTestBase
             problems.Should().BeEmpty($"{example.Slug} reads without errors");
             read.Fallback.Should().BeNull($"{example.Slug} is read as LaTeX, not kept as one raw block");
             read.Blocks.Should().NotBeEmpty($"{example.Slug} has content");
-            read.Blocks.Select(b => b.Type).Should().Contain(t => t == "table" || t == "equation", $"{example.Slug} shows a table or an equation");
+            read.Blocks.Select(b => b.Type).Should().Contain(t => t == "table" || t == "equation" || t == "figure", $"{example.Slug} shows a table, an equation or a figure");
         }
     }
 

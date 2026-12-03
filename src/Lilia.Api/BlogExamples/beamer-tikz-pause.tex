@@ -1,0 +1,35 @@
+\documentclass{beamer}
+\usepackage{tikz}
+
+\begin{document}
+\begin{frame}{Examples}
+  \begin{center}
+    \tikzset{
+      vertex/.style={circle, draw=black, fill=white, inner sep=0pt, minimum size=4pt, thick}
+    }
+    \begin{tikzpicture}[baseline=(c.base), thick, scale=0.7]
+      \node[vertex] (a) at (0,0) {};
+      \node[vertex] (b) at (1.2,0) {};
+      \node[vertex] (c) at (0,1.2) {};
+      \node[vertex] (d) at (1.2,1.2) {};
+      \draw (a)--(b);
+      \draw (c)--(d);
+      \node[draw=none] at (0.6,-0.8) {\small $\{ 0,0,2,2\}$};
+\pause
+      \node[vertex] (p) at (4.5,0.5) {};
+      \node[vertex] (q) at (5.7,0.5) {};
+      \node[vertex] (r) at (6.9,0.5) {};
+      \node[vertex] (m) at (8.1,0.5) {};
+      \draw (p)--(q);
+      \draw (m)--(r);
+      \draw[red] (q)--(r);
+      \node[draw=none] at (6.3,-0.7) {\small $\{ 0,2-\sqrt{2},2,2+\sqrt{2}\}$};
+    \end{tikzpicture}
+  \end{center} \pause
+  \begin{itemize}
+    \item[$\blacksquare$] adding an edge may result into integral variation or may not \pause
+    \item[$\blacksquare$] sometimes the variation occurs in one place \pause
+    \item[$\blacksquare$] sometimes the variation occurs in two places
+  \end{itemize}
+\end{frame}
+\end{document}

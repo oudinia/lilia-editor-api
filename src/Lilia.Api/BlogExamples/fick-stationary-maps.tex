@@ -1,0 +1,32 @@
+\documentclass[tikz,border=4pt]{standalone}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+\begin{document}
+\begin{tikzpicture}
+\pgfplotsset{mappa/.style={view={0}{90}, width=1.8cm, height=4.5cm, scale only axis,
+  xmin=0, xmax=1, ymin=0, ymax=1, y dir=reverse, xtick=\empty,
+  ytick={0,0.5,1}, yticklabels={$0$,$L/2$,$L$}, ylabel={profondit\`a $x$},
+  colormap/jet, colorbar, domain=0:1, y domain=0:1, samples=2, samples y=40}}
+
+\begin{axis}[mappa, title={$c(x)/C_0$}, point meta min=0, point meta max=1,
+  colorbar style={ytick={0,0.5,1}}, name=A]
+  \addplot3[surf, shader=interp]{1-y};
+\end{axis}
+
+\begin{axis}[mappa, at={(A.east)}, xshift=1.7cm, anchor=west, title={$q_x/(DC_0/L)$},
+  point meta min=0, point meta max=2, colorbar style={ytick={0,1,2}},
+  ylabel={}, yticklabel=\empty, name=B]
+  \addplot3[surf, shader=interp]{1};
+\end{axis}
+
+\begin{axis}[at={(B.east)}, xshift=1.9cm, anchor=west, width=3cm, height=4.5cm,
+  scale only axis, xmin=0, xmax=1, ymin=0, ymax=1.1, xlabel={$x/L$},
+  legend style={font=\scriptsize, at={(0.5,1.04)}, anchor=south}]
+  \addplot[blue, very thick, domain=0:1] {1-x};
+  \addlegendentry{$c/C_0$}
+  \addplot[red, very thick, dashed, domain=0:1] {1};
+  \addlegendentry{$q_x/(DC_0/L)$}
+\end{axis}
+\end{tikzpicture}
+\end{document}
