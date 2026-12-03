@@ -20,7 +20,8 @@ namespace Lilia.Api.Features.EpubExport.Controllers;
 /// (<c>POST /api/lilia/epub/export</c>, untouched). Nothing answered on this path before, so no query switch is needed.</para>
 ///
 /// <para>The book is written to a temporary file as it is made (memory stays flat), then sent; the count of warnings
-/// (blocks shown as placeholders, maths kept as LaTeX, unknown references) is in <c>X-Lilia-Epub-Warnings</c>.</para>
+/// (blocks shown as placeholders, maths kept as LaTeX, unknown references, links without text given their address,
+/// empty column headers written as plain cells) is in <c>X-Lilia-Epub-Warnings</c>.</para>
 /// </summary>
 [ApiController]
 [FeatureGate("Features:EpubExportV2")]

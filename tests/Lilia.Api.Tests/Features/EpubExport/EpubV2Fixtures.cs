@@ -163,6 +163,19 @@ public static class EpubV2Fixtures
         return blocks;
     }
 
+    /// <summary>
+    /// The tester's known-bad cases (3 Dec 2026): links without text, a header row of empty cells, an empty corner
+    /// header. The writer gives each a name (or a plain cell) and a warning; the checkers then find nothing to block.
+    /// </summary>
+    public static List<(string, string)> KnownBad() => new()
+    {
+        ("heading", J(new { text = "Known bad cases", level = 1 })),
+        ("paragraph", J(new { text = @"Case 1, a link with no text: \href{https://example.com/data}{ } (should block)." })),
+        ("paragraph", J(new { text = @"Case 2, an empty link: \href{https://example.org/}{} and a long one: \href{https://data.example.org/datasets/2026/very-long-name?format=csv&download=true}{~}." })),
+        ("table", J(new { rows = new[] { new[] { "a", "b" }, new[] { "c", "d" } }, caption = "Empty headers", headers = new[] { "", "" } })),
+        ("table", J(new { headers = new[] { "", "2024", "2025" }, rows = new[] { new[] { "Paris", "1", "2" }, new[] { "Lyon", "3", "4" } }, caption = "Visits" })),
+    };
+
     public static List<(string, string)> Arabic() => new()
     {
         ("title", J(new { title = "كتاب تجريبي", author = "مؤلف" })),

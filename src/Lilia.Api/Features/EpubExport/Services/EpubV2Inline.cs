@@ -375,6 +375,22 @@ public sealed class EpubV2InlineParser
         Walk(nodes);
         return Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
     }
+
+    /// <summary>
+    /// Whether nodes give a reader nothing to read or hear: only spaces, line breaks, empty marks or empty maths
+    /// (<c>\href{…}{ }</c>, <c>\textbf{~}</c>, <c>\label{x}</c> alone). A reference or a note writes a number, so it
+    /// counts as text. Used where XHTML needs an accessible name: a link's text, a table's header cell (3 Dec 2026).
+    /// </summary>
+    public static bool IsBlank(IEnumerable<EpubV2InlineNode> nodes) => nodes.All(n => n switch
+    {
+        EpubV2InlineText t => string.IsNullOrWhiteSpace(t.Text),
+        EpubV2InlineMark m => IsBlank(m.Children),
+        EpubV2InlineLink l => IsBlank(l.Children),
+        EpubV2InlineMath x => string.IsNullOrWhiteSpace(x.Tex),
+        EpubV2InlineCite c => c.Keys.Count == 0,
+        EpubV2InlineBreak => true,
+        _ => false,
+    });
 }
 
 /// <summary>
@@ -546,9 +562,33 @@ public sealed class EpubV2InlineWriter
         sb.Append('<').Append(element).Append(" href=\"").Append(EpubV2Xml.Attr(uri!.AbsoluteUri)).Append('"');
         AppendSemantics(sb, row!.EpubTypeId, row.AriaRoleId);
         sb.Append('>');
-        if (l.Children.Count == 0) sb.Append(EpubV2Xml.Text(url));
+        if (EpubV2InlineParser.IsBlank(l.Children))
+        {
+            // A link must have a name a screen reader can say (Ace's "link-name", serious): \href{…}{ } wrote a link
+            // of one space, which EPUB 3.4's check refused and EPUB 2.0.1 (no Ace) let through (3 Dec 2026). Its
+            // address is the only name it has, so that is its text, and the author is told.
+            _ctx.Warn($"{_ctx.BlockType}: a link without text shows its address instead ({Short(url)}); give it words that say where it leads");
+            sb.Append(EpubV2Xml.Text(LinkLabel(url, uri)));
+        }
         else await WriteAsync(l.Children, sb, inNote);
         sb.Append("</").Append(element).Append('>');
+    }
+
+    /// <summary>
+    /// The text of a link that has none: its address as written (a mail link's address without "mailto:"). A long
+    /// one (over 60 characters) is shortened for reading: the host and path, without the scheme, query or fragment,
+    /// cut at 60 with an ellipsis. The link itself still goes to the full address.
+    /// </summary>
+    public static string LinkLabel(string url, Uri uri)
+    {
+        const int max = 60;
+        if (uri.Scheme == Uri.UriSchemeMailto) return url[(url.IndexOf(':') + 1)..];
+        if (url.Length <= max) return url;
+        var shown = (uri.Host + Uri.UnescapeDataString(uri.AbsolutePath)).TrimEnd('/');
+        var slashes = url.IndexOf("//", StringComparison.Ordinal);
+        var whole = (slashes < 0 ? url : url[(slashes + 2)..]).TrimEnd('/');
+        if (shown.Length <= max) return shown == whole ? shown : shown + "…";
+        return shown[..(max - 1)] + "…";
     }
 
     /// <summary>

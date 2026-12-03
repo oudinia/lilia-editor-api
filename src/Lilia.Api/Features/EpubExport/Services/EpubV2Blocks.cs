@@ -488,6 +488,17 @@ public static class EpubV2BlockWriters
     private static int Span(JsonElement cell, string name) =>
         cell.ValueKind == JsonValueKind.Object && cell.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) && n > 1 ? n : 1;
 
+    /// <summary>A cell under another's span: not written.</summary>
+    private static bool IsCovered(JsonElement cell) =>
+        cell.ValueKind == JsonValueKind.Object && (EpubV2Json.IsTrue(cell, "covered") || EpubV2Json.IsTrue(cell, "merged"));
+
+    /// <summary>How a table's warnings name it: its caption when it has one.</summary>
+    private static string TableName(EpubV2BlockContext ctx)
+    {
+        var caption = EpubV2InlineParser.Plain(ctx.Parser.Parse(ctx.Str("caption")));
+        return caption.Length == 0 ? "table" : $"table \"{Short(caption)}\"";
+    }
+
     /// <summary>
     /// A table: caption, header, body, merged cells; and (piece 2, threeparttable's parts, each where the row's slots
     /// say) group headers over the header (<c>headerGroups</c>, <c>th scope=colgroup</c>), row groups (a body per group),
@@ -498,12 +509,27 @@ public static class EpubV2BlockWriters
     {
         var content = ctx.Content;
         if (content.ValueKind != JsonValueKind.Object) return;
-        var headers = content.TryGetProperty("headers", out var h) && h.ValueKind == JsonValueKind.Array && h.GetArrayLength() > 0
-                      && h.EnumerateArray().Any(x => !string.IsNullOrWhiteSpace(TableColumnFormat.CellText(x))) ? h : (JsonElement?)null;
+        var headersArray = content.TryGetProperty("headers", out var h) && h.ValueKind == JsonValueKind.Array && h.GetArrayLength() > 0 ? h : (JsonElement?)null;
+        bool Blank(JsonElement cell) => EpubV2InlineParser.IsBlank(ctx.Parser.Parse(TableColumnFormat.CellText(cell)));
+        bool AllBlank(JsonElement row) => row.EnumerateArray().All(c => IsCovered(c) || Blank(c));
+        var name = TableName(ctx);
+        // A header row whose cells are all empty (headers: ["", ""]) is not a header: no column has a name to give. It
+        // was dropped and the first row of data promoted to headers, which the editor and the PDF don't do (they show
+        // an empty header row over the data). Now the rows are all data, under no header, and the author is told
+        // (3 Dec 2026, the tester's known-bad document).
+        var headers = headersArray is { } ha && !AllBlank(ha) ? ha : (JsonElement?)null;
+        if (headersArray is not null && headers is null)
+            ctx.Warn($"{name}: the header row is empty, so the table has no column headers; name its columns so readers can tell them apart");
         var rows = content.TryGetProperty("rows", out var r) && r.ValueKind == JsonValueKind.Array
             ? r.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Array).ToList() : new List<JsonElement>();
-        // As the Word export reads it: without a headers array, the first row is the header unless hasHeader is false.
-        var firstRowIsHeader = headers is null && !EpubV2Json.IsFalse(content, "hasHeader") && rows.Count > 1;
+        // As the Word export reads it: without a headers array, the first row is the header unless hasHeader is false
+        // (and unless it is empty: then it is a row of empty data cells, as above).
+        var firstRowIsHeader = headersArray is null && !EpubV2Json.IsFalse(content, "hasHeader") && rows.Count > 1;
+        if (firstRowIsHeader && AllBlank(rows[0]))
+        {
+            firstRowIsHeader = false;
+            ctx.Warn($"{name}: the first row, read as the header, is empty, so the table has no column headers; name its columns so readers can tell them apart");
+        }
         // Rows by their stored index (-1: the headers array), as TableLayout marks them.
         var head = headers is { } hd ? new List<(int, JsonElement)> { (-1, hd) } : firstRowIsHeader ? new List<(int, JsonElement)> { (0, rows[0]) } : new();
         var body = rows.Select((row, i) => (i, row)).Skip(firstRowIsHeader ? 1 : 0).ToList();
@@ -524,6 +550,7 @@ public static class EpubV2BlockWriters
             await ctx.InlineAsync(caption);
             ctx.Close(c);
         }
+        var emptyHeaderColumns = new List<int>();
         async Task Row((int Index, JsonElement Cells) row, bool header)
         {
             var tr = ctx.OpenNamed("tr");
@@ -531,11 +558,15 @@ public static class EpubV2BlockWriters
             foreach (var cell in row.Cells.EnumerateArray())
             {
                 var at = col++;
-                if (cell.ValueKind == JsonValueKind.Object && (EpubV2Json.IsTrue(cell, "covered") || EpubV2Json.IsTrue(cell, "merged"))) continue;
+                if (IsCovered(cell)) continue;
+                // An empty header cell (the corner above a column of row names, say) is a plain cell: a th with no
+                // text names nothing (axe's "empty-table-header"), and a td there is the usual way to write it.
+                var th = header && !Blank(cell);
+                if (header && !th) emptyHeaderColumns.Add(at + 1);
                 var spans = (Span(cell, "colspan") is var cs and > 1 ? $"colspan=\"{cs}\"" : "")
                             + (Span(cell, "rowspan") is var rs and > 1 ? $" rowspan=\"{rs}\"" : "");
-                var scope = header ? (spans.Length > 0 ? spans + " scope=\"col\"" : "scope=\"col\"") : spans;
-                var td = ctx.OpenNamed(header ? "th" : "td", extra: scope.Trim().Length > 0 ? scope.Trim() : null);
+                var scope = th ? (spans.Length > 0 ? spans + " scope=\"col\"" : "scope=\"col\"") : spans;
+                var td = ctx.OpenNamed(th ? "th" : "td", extra: scope.Trim().Length > 0 ? scope.Trim() : null);
                 await ctx.InlineAsync(TableColumnFormat.CellText(cell));
                 if (notesWritten && markSlot is { } ms && layout.MarkAt(row.Index, at) is { } mark)
                 {
@@ -559,7 +590,8 @@ public static class EpubV2BlockWriters
                 foreach (var grp in layout.Groups)
                 {
                     for (; col < grp.Start; col++) { var gap = ctx.OpenNamed("td"); ctx.Close(gap); }
-                    var th = ctx.OpenNamed("th", extra: $"colspan=\"{grp.Span}\" scope=\"colgroup\"");
+                    var named = !EpubV2InlineParser.IsBlank(ctx.Parser.Parse(grp.Label));
+                    var th = ctx.OpenNamed(named ? "th" : "td", extra: named ? $"colspan=\"{grp.Span}\" scope=\"colgroup\"" : $"colspan=\"{grp.Span}\"");
                     await ctx.InlineAsync(grp.Label);
                     ctx.Close(th);
                     col += grp.Span;
@@ -569,6 +601,9 @@ public static class EpubV2BlockWriters
             }
             foreach (var row in head) await Row(row, header: true);
             ctx.Close(g);
+            if (emptyHeaderColumns.Count > 0)
+                ctx.Warn($"{name}: {(emptyHeaderColumns.Count == 1 ? "column" : "columns")} {string.Join(", ", emptyHeaderColumns)} " +
+                         $"{(emptyHeaderColumns.Count == 1 ? "has" : "have")} no header, written as a plain cell; name {(emptyHeaderColumns.Count == 1 ? "it" : "them")} so readers can tell the columns apart");
         }
         if (body.Count > 0)
         {
@@ -909,7 +944,7 @@ public static class EpubV2BlockWriters
 public sealed class EpubV2BlockRenderer
 {
     /// <summary>Bump when a writer changes what it writes for the same block, so cached fragments are not reused.</summary>
-    public const string WriterVersion = "2026-12-03.2";
+    public const string WriterVersion = "2026-12-03.3";
 
     private readonly EpubV2Catalog _catalog;
     private readonly EpubV2Target _target;
