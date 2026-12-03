@@ -1,0 +1,54 @@
+% Synthetic fixture (Lilia, 3 Dec 2026): the shape of a short arXiv note in amsart, with maths in the title and
+% the AMS front matter commands (\address, \email, \thanks, \dedicatory, \subjclass, \keywords). No real paper's text.
+\documentclass[11pt]{amsart}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{hyperref}
+
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+\newcommand{\N}{\mathbb{N}}
+
+\title[On $abc$ triples]{A note on $abc$ triples with $c < 2^{n}$}
+\author{Ada Example}
+\address{Department of Mathematics, Example University, 1 Example Road, Exampletown}
+\email{ada@example.org}
+\thanks{The author thanks an anonymous referee.}
+\author{Ben Sample}
+\address{Institute of Samples, Sampleville}
+\curraddr{Elsewhere Institute, Elsewhere}
+\email{ben@example.org}
+\urladdr{https://example.org/~ben}
+\dedicatory{To the memory of a teacher.}
+\subjclass[2020]{Primary 11D75; Secondary 11J25}
+\keywords{abc conjecture, radicals, Diophantine inequalities}
+\date{December 3, 2026}
+
+\begin{abstract}
+We count triples $a + b = c$ with $\gcd(a,b) = 1$ and $c < 2^n$, for $n \in \N$.
+\end{abstract}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}\label{sec:intro}
+Let $a, b, c \in \N$ be coprime with $a + b = c$.
+
+\begin{theorem}\label{thm:main}
+For every $n$, the number of such triples with $c < 2^n$ is finite.
+\end{theorem}
+
+\begin{proof}
+There are finitely many $c$ below $2^n$.
+\end{proof}
+
+\begin{remark}
+See Theorem~\ref{thm:main} and Section~\ref{sec:intro}.
+\end{remark}
+
+\begin{thebibliography}{9}
+\bibitem{ex1} A. Example, \emph{Triples}, J. Examples \textbf{1} (2026), 1--2.
+\end{thebibliography}
+\end{document}

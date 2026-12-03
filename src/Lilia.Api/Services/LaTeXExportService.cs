@@ -1092,6 +1092,9 @@ public class LaTeXExportService : ILaTeXExportService
         // A character already escaped for LaTeX (an Overleaf title "Notes \#221", launch-bot #221, 22 Nov 2026) stays as it
         // is: escaped again, it printed "\#221".
         result = Regex.Replace(result, @"\\[#$%&_{}]", m => Ph(m.Value));
+        // Inline maths in a title stays maths (3 Dec 2026: an amsart note's "A note on $abc$ triples" printed the dollar
+        // signs, escaped to \$). After the escaped characters above, so a \$ price is not an opening dollar.
+        result = Regex.Replace(result, @"(?<![\\$])\$(?!\$)([^$\n]+?)(?<![\\$])\$(?!\$)|\\\((.+?)\\\)", m => Ph(m.Value));
 
         result = EscapeLatex(result);
         result = Regex.Replace(result, @"\x00TM(\d+)\x00",

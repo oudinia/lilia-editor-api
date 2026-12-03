@@ -44,7 +44,24 @@ public static class LatexDefinitions
         ["def"] = "cpm", ["gdef"] = "cpm", ["edef"] = "cpm", ["xdef"] = "cpm",
         // array's column types
         ["newcolumntype"] = "mom",
+        // ifthen's booleans (3 Dec 2026: a Project Gutenberg book's \newboolean{ForPrinting} was lost, so its
+        // \ifthenelse{\boolean{ForPrinting}} switch broke the preamble)
+        ["newboolean"] = "m", ["provideboolean"] = "m", ["setboolean"] = "mm",
     };
+
+    /// <summary>
+    /// Switches a preamble makes (3 Dec 2026, a Project Gutenberg book): <c>\ifthenelse{…}{…}{…}</c>,
+    /// <c>\IfFileExists{…}{…}{…}</c> and TeX's own <c>\if… … \else … \fi</c>, kept whole as one statement. Their
+    /// definitions were lifted out one by one, both branches, so <c>\newcommand{\HLinkColor}</c> came twice ("already
+    /// defined") and an <c>\iftrue</c> lost its <c>\fi</c> ("Incomplete \iftrue"). Only before <c>\begin{document}</c>
+    /// and at the top level (not inside a macro's body); in the body such a switch is the text's.
+    /// </summary>
+    private static readonly Dictionary<string, string> Switches = new(StringComparer.Ordinal)
+    {
+        ["ifthenelse"] = "mmm", ["IfFileExists"] = "mmm", ["IfPackageLoadedTF"] = "mmm", ["@ifpackageloaded"] = "mmm",
+    };
+
+    private static readonly Regex TexIf = new(@"\\(if[A-Za-z@]*|fi)(?![A-Za-z@])", RegexOptions.Compiled);
 
     private static readonly (string Open, string Close)[] Blocks =
     [
@@ -83,13 +100,38 @@ public static class LatexDefinitions
         }
         bool Inside(int pos) => found.Any(f => pos >= f.Start && pos < f.Start + f.Length);
 
+        // Switches in the preamble, at the top level: kept whole, with what they define.
+        var preambleEnd = source.IndexOf(@"\begin{document}", StringComparison.Ordinal);
+        if (preambleEnd > 0)
+        {
+            var depth = Depths(source, preambleEnd);
+            foreach (Match m in CommandName.Matches(source[..preambleEnd]))
+            {
+                if (depth[m.Index] != 0 || Inside(m.Index) || InComment(source, m.Index) || Kept(m.Index)) continue;
+                var name = m.Groups[1].Value;
+                int? end = null;
+                if (Switches.TryGetValue(name, out var switchShape)) end = ReadArguments(source, m.Index + m.Length, switchShape);
+                else if (IsTexIf(name, source, preambleEnd) && !AfterNewif(source, m.Index)) end = MatchingFi(source, m.Index, preambleEnd);
+                if (end is int e && e <= preambleEnd) found.Add((m.Index, e - m.Index));
+            }
+        }
+
         foreach (Match m in CommandName.Matches(source))
         {
             if (!Shapes.TryGetValue(m.Groups[1].Value, out var shape)) continue;
             // \foo inside \foobar is not \foo (the regex already takes the whole name); skip nested and commented.
             if (Inside(m.Index) || InComment(source, m.Index) || Kept(m.Index)) continue;
             var end = ReadArguments(source, m.Index + m.Length, shape);
-            if (end is int e) found.Add((m.Index, e - m.Index));
+            if (end is int e)
+            {
+                // \expandafter\def\csname name\endcsname{…} is one statement: without \expandafter, \def defines
+                // \csname itself ("Use of \csname doesn't match its definition"; 3 Dec 2026).
+                var start = m.Index;
+                if (m.Groups[1].Value is "def" or "gdef" or "edef" or "xdef" or "let"
+                    && Regex.Match(source[..start], @"\\expandafter\s*$") is { Success: true } ex)
+                    start = ex.Index;
+                found.Add((start, e - start));
+            }
         }
 
         // \let\a\b and \let\a=\b
@@ -183,8 +225,17 @@ public static class LatexDefinitions
 
     private static int SkipSpace(string s, int i)
     {
-        while (i < s.Length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n'))
+        while (i < s.Length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n' || s[i] == '%'))
         {
+            // A comment and its line end are nothing to TeX: {begin}%⏎{end} is two arguments (3 Dec 2026, a
+            // \newenvironment whose end part was on the next line lost it, and its \begin{alltt} ran in the preamble).
+            if (s[i] == '%')
+            {
+                var nl = s.IndexOf('\n', i);
+                if (nl < 0) return s.Length;
+                i = nl + 1;
+                continue;
+            }
             // A blank line ends a statement's arguments.
             if (s[i] == '\n' && s.IndexOf('\n', i + 1) is var next && next > i && string.IsNullOrWhiteSpace(s[(i + 1)..next])) return i;
             i++;
@@ -203,6 +254,54 @@ public static class LatexDefinitions
             if (ch == '%') { var nl = s.IndexOf('\n', i); if (nl < 0) return null; i = nl; continue; }
             if (ch == o) depth++;
             else if (ch == c && --depth == 0) return i;
+        }
+        return null;
+    }
+
+    /// <summary>The brace depth at every position up to <paramref name="end"/> (escapes and comments skipped).</summary>
+    private static int[] Depths(string s, int end)
+    {
+        var depth = new int[end + 1];
+        var d = 0;
+        for (var i = 0; i < end; i++)
+        {
+            depth[i] = d;
+            var ch = s[i];
+            if (ch == '\\' && i + 1 < end) { depth[++i] = d; continue; }
+            if (ch == '%') { var nl = s.IndexOf('\n', i); if (nl < 0 || nl >= end) { for (var k = i; k < end; k++) depth[k] = d; break; } for (var k = i; k <= nl; k++) depth[k] = d; i = nl; continue; }
+            if (ch == '{') d++;
+            else if (ch == '}' && d > 0) d--;
+        }
+        depth[end] = d;
+        return depth;
+    }
+
+    /// <summary>TeX's own conditionals, and the switches the source declares with \newif (not \iflanguage-like macros, which take arguments and have no \fi).</summary>
+    private static readonly HashSet<string> TexConditionals = new(StringComparer.Ordinal)
+    {
+        "if", "ifx", "ifnum", "ifdim", "ifodd", "ifvoid", "ifcat", "ifcase", "iftrue", "iffalse", "ifdefined", "ifcsname",
+        "ifmmode", "ifhmode", "ifvmode", "ifinner", "ifeof", "ifhbox", "ifvbox", "ifincsname", "ifpdf", "ifluatex", "ifxetex",
+        "ifPDFTeX", "ifLuaTeX", "ifXeTeX",
+    };
+
+    private static bool IsTexIf(string name, string source, int preambleEnd) =>
+        TexConditionals.Contains(name) || source.AsSpan(0, preambleEnd).Contains(@"\newif\" + name, StringComparison.Ordinal);
+
+    /// <summary>\newif\ifName declares the switch; it doesn't open one.</summary>
+    private static bool AfterNewif(string s, int at) => Regex.IsMatch(s[..at], @"\\newif\s*$");
+
+    /// <summary>Where the \fi closing the \if… at <paramref name="at"/> ends, nested ones counted; null when there is none before <paramref name="limit"/>.</summary>
+    private static int? MatchingFi(string s, int at, int limit)
+    {
+        var depth = 0;
+        foreach (Match m in TexIf.Matches(s[..limit], at))
+        {
+            if (InComment(s, m.Index)) continue;
+            if (m.Groups[1].Value == "fi")
+            {
+                if (--depth == 0) return m.Index + m.Length;
+            }
+            else if (!AfterNewif(s, m.Index) && IsTexIf(m.Groups[1].Value, s, limit)) depth++;
         }
         return null;
     }

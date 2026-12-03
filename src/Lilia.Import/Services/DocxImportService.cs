@@ -105,9 +105,9 @@ public class DocxImportService : IDocxImportService
         {
             SafeZip.VerifyFile(filePath);
         }
-        catch (UnsafeZipException)
+        catch (UnsafeZipException ex)
         {
-            return ImportResult.Failed(UnsafeZipException.UserMessage);
+            return ImportResult.Failed(ex.ForFile);
         }
 
         try

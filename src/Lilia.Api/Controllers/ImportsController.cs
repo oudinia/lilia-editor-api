@@ -139,7 +139,7 @@ public class ImportsController : ControllerBase
             catch (Lilia.Core.Security.UnsafeZipException ex)
             {
                 _logger.LogWarning("[ImportsController] Zip project {Filename} refused by zip limits: {Detail}", file.FileName, ex.Message);
-                return BadRequest(new { message = Lilia.Core.Security.UnsafeZipException.UserMessage });
+                return BadRequest(new { message = ex.ForFile });
             }
             catch (Exception ex)
             {

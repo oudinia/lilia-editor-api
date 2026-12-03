@@ -108,6 +108,18 @@ public class EpubV2ImportTests : IntegrationTestBase
         result.Diagnostics.Should().Contain(d => d.Code == "EPUB.MATHML_CONVERTED", "no annotation: the conversion is reported, not silent");
     }
 
+    /// <summary>The tester's 12.6 MB book with 2,273 SVG formulas (3 Dec 2026), refused before: its shape reads in the v2 importer.</summary>
+    [Fact]
+    public async Task A_maths_book_with_2300_svg_pictures_reads_with_every_picture()
+    {
+        var result = Import(await CatalogAsync(), Lilia.Api.Tests.Shared.SafeZipTests.MathsBook(2_300));
+        result.NotABook.Should().BeNull();
+        result.Chapters.Should().Be(30);
+        result.Blocks.Count(b => b.Type == "paragraph").Should().Be(2_300);
+        result.Blocks.First(b => b.Type == "paragraph").Content["text"].Should().Be("Since $y = x^0$ we have the next step.",
+            "a formula's picture inside a line reads as maths from its alt text");
+    }
+
     [Fact]
     public async Task Inline_marks_links_and_nested_marks_come_back_as_marks()
     {

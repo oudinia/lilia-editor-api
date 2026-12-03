@@ -119,7 +119,7 @@ public static class ReferenceIndex
             var root = block.Content?.RootElement ?? default;
             if (root.ValueKind != JsonValueKind.Object) continue;
 
-            foreach (var (label, caption) in LabelsIn(root))
+            foreach (var (label, caption) in LabelsIn(root, block.Type))
             {
                 // The key the compiled document defines, by the same rule the
                 // exporter writes it with — so a bare "main" on an equation is
@@ -157,11 +157,19 @@ public static class ReferenceIndex
     /// Every block type keeps its label in the same place — <c>content.label</c>
     /// — which is why this needs no per-type knowledge.
     /// </summary>
-    private static IEnumerable<(string Key, string? Caption)> LabelsIn(JsonElement content)
+    private static IEnumerable<(string Key, string? Caption)> LabelsIn(JsonElement content, string? type = null)
     {
         var caption = content.TryGetProperty("caption", out var c) && c.ValueKind == JsonValueKind.String
             ? c.GetString()
             : null;
+        // A heading's caption is its text, a theorem's its title (3 Dec 2026): what \nameref prints, and what the editor
+        // shows for a reference to a chapter before any compile has numbered it (it showed ▯ after a LaTeX import).
+        if (string.IsNullOrWhiteSpace(caption))
+        {
+            var field = type switch { "heading" => "text", "theorem" => "title", _ => null };
+            if (field is not null && content.TryGetProperty(field, out var t) && t.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(t.GetString()))
+                caption = t.GetString()!.Trim();
+        }
 
         if (content.TryGetProperty("label", out var l)
             && l.ValueKind == JsonValueKind.String

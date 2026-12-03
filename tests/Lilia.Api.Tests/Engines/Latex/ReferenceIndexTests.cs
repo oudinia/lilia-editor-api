@@ -32,6 +32,23 @@ public class ReferenceIndexTests
     private static Block Prose(string text) =>
         Block(BlockTypes.Paragraph, JsonSerializer.Serialize(new { text }));
 
+    /// <summary>
+    /// A chapter referred to before any compile (3 Dec 2026: after a LaTeX import the editor showed ▯): the target
+    /// carries the heading's text, which the editor shows until a number is measured; a theorem its title.
+    /// </summary>
+    [Fact]
+    public void A_heading_target_carries_its_text_and_a_theorem_its_title_as_caption()
+    {
+        var report = ReferenceIndex.Build([
+            Block(BlockTypes.Heading, """{"text":"On Small Quantities","level":1,"label":"chap:small"}"""),
+            Block(BlockTypes.Theorem, """{"theoremType":"theorem","title":"Main","text":"x","label":"thm:main"}"""),
+            Prose(@"See Chapter~\ref{chap:small} and \ref{thm:main}."),
+        ]);
+        report.Targets.Single(t => t.Key == "chap:small").Caption.Should().Be("On Small Quantities");
+        report.Targets.Single(t => t.Key == "thm:main").Caption.Should().Be("Main");
+        report.Targets.Should().OnlyContain(t => t.Number == null, "no compile yet: no number is invented");
+    }
+
     [Fact]
     public void Finds_a_label_and_the_thing_that_points_at_it()
     {

@@ -1010,6 +1010,12 @@ public class LatexParser : ILatexParser
                 document.Metadata.Keywords = Regex.Replace(keywords, @"\s+", " ");
         }
         // \flushbottom and \raggedbottom are page layout; the template's \flushbottom printed as a paragraph (launch-bot #232).
+        // The source's own heading macros (\Chapter[short]{long} built on \chapter*) read as the heading they make, and a
+        // Project Gutenberg book's header, credits and licence (PGtext) moved to one section at the end (3 Dec 2026).
+        documentContent = GutenbergBook.ExpandHeadingMacros(documentContent, content);
+        if (GutenbergBook.Is(documentContent))
+            documentContent = GutenbergBook.Prepare(documentContent, document,
+                Lilia.Core.Models.HeadingCommands.HasChapters(document.Metadata.DocumentClass) || Regex.IsMatch(documentContent, @"\\chapter\*?\s*[\[{]"));
         documentContent = Regex.Replace(documentContent, @"\\(?:flushbottom|raggedbottom)(?![A-Za-z@])\s*", "");
 
         // P0-8: strip preamble/metadata commands from the body so they don't leak into
@@ -2534,7 +2540,9 @@ public class LatexParser : ILatexParser
                 if (displayMathMatch.Success)
                     matches.Add((displayMathMatch, "displaymath_dollar"));
 
-                var bracketMathMatch = Regex.Match(remaining, @"\\\[([\s\S]*?)\\\]", RegexOptions.Singleline);
+                // A line break with a skip, \\[2ex], is not display maths (3 Dec 2026: a book's title page,
+                // "{\Large TITLE}\\[2ex] BY …", opened a formula that swallowed half the book up to the next \]).
+                var bracketMathMatch = Regex.Match(remaining, NotEscaped + @"\\\[([\s\S]*?)" + NotEscaped + @"\\\]", RegexOptions.Singleline);
                 if (bracketMathMatch.Success)
                     matches.Add((bracketMathMatch, "displaymath_bracket"));
 
