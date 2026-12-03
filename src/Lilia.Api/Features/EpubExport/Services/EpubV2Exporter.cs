@@ -69,7 +69,7 @@ public sealed class EpubV2Exporter
         var renderer = new EpubV2BlockRenderer(catalog, target, _math, _cache, macros, names, DocumentLanguage.TheoremNames(language));
 
         var bibliography = await BibliographyAsync(source, outline, ct);
-        var state = new WriteState(target, outline, doc, names, language, bibliography, source);
+        var state = new EpubV2WriteState(target, outline, doc, names, language, bibliography, source);
         if (bibliography.Count > 0 && outline.BibliographyBlock is null)
         {
             // Cited references and no bibliography block: the references get a file of their own, at the end.
@@ -84,7 +84,7 @@ public sealed class EpubV2Exporter
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">" +
             "<rootfiles><rootfile full-path=\"EPUB/package.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>\n");
         WriteEntry(zip, "EPUB/lilia.css", Css);
-        state.Manifest.Add(new ManifestItem("css", "lilia.css", "text/css", null));
+        state.Manifest.Add(new EpubV2ManifestItem("css", "lilia.css", "text/css", null));
 
         var index = -1;
         await foreach (var block in source.BlocksAsync(ct))
@@ -158,20 +158,20 @@ public sealed class EpubV2Exporter
 
     // ── Bibliography ─────────────────────────────────────────────────
 
-    public sealed record BibItem(string Key, string Anchor, int Number, string Html);
+    public sealed record EpubV2BibItem(string Key, string Anchor, int Number, string Html);
 
     /// <summary>
     /// The references, as the Word export lists them (MCP-98): the document's entries and the bibliography block's own
     /// lines, the cited ones, ordered as BibTeX's plain style prints them, numbered.
     /// </summary>
-    private static async Task<List<BibItem>> BibliographyAsync(IEpubV2DocumentSource source, EpubV2Outline outline, CancellationToken ct)
+    private static async Task<List<EpubV2BibItem>> BibliographyAsync(IEpubV2DocumentSource source, EpubV2Outline outline, CancellationToken ct)
     {
         var stored = (await source.BibliographyAsync(ct)).ToList();
         var all = Lilia.Api.Services.LaTeXExportService.WithTextEntries(outline.BibliographyBlocks, stored);
         foreach (var b in outline.BibliographyBlocks) b.Content.Dispose();
         var cited = outline.CitedKeys;
         var firstCited = cited.Select((k, i) => (k, i)).GroupBy(x => x.k).ToDictionary(g => g.Key, g => g.First().i, StringComparer.Ordinal);
-        if (outline.BibliographyBlock is null && cited.Count == 0) return new List<BibItem>();
+        if (outline.BibliographyBlock is null && cited.Count == 0) return new List<EpubV2BibItem>();
         var listed = all
             .Where(e => cited.Count == 0 || cited.Contains("*") || firstCited.ContainsKey(e.CiteKey))
             .Select(e => (Entry: e, Fields: Fields(e)))
@@ -181,12 +181,12 @@ public sealed class EpubV2Exporter
             .ThenBy(e => firstCited.GetValueOrDefault(e.Entry.CiteKey, int.MaxValue))
             .ToList();
         var used = new HashSet<string>(StringComparer.Ordinal);
-        var items = new List<BibItem>();
+        var items = new List<EpubV2BibItem>();
         foreach (var (entry, fields) in listed)
         {
             var anchor = EpubV2Xml.Id("bib-" + entry.CiteKey);
             for (var k = 2; !used.Add(anchor); k++) anchor = EpubV2Xml.Id($"bib-{entry.CiteKey}-{k}");
-            items.Add(new BibItem(entry.CiteKey, anchor, items.Count + 1, FormatEntry(fields)));
+            items.Add(new EpubV2BibItem(entry.CiteKey, anchor, items.Count + 1, FormatEntry(fields)));
         }
         return items;
     }
@@ -231,18 +231,18 @@ public sealed class EpubV2Exporter
 
     // ── Writing state: the open chapter, the manifest, tokens ────────
 
-    private sealed record ManifestItem(string Id, string Href, string MediaType, string? Properties);
+    private sealed record EpubV2ManifestItem(string Id, string Href, string MediaType, string? Properties);
 
-    private sealed class WriteState
+    private sealed class EpubV2WriteState
     {
         public EpubV2Target Target { get; }
         public EpubV2Outline Outline { get; }
         public EpubV2SourceDocument Doc { get; }
         public LanguageNames Names { get; }
         public LanguageSpec Language { get; }
-        public List<BibItem> Bibliography { get; }
+        public List<EpubV2BibItem> Bibliography { get; }
         public IEpubV2DocumentSource Source { get; }
-        public List<ManifestItem> Manifest { get; } = new();
+        public List<EpubV2ManifestItem> Manifest { get; } = new();
         public List<string> Spine { get; } = new();
         public List<string> Warnings { get; } = new();
         public int? BibliographyFile { get; set; }
@@ -254,7 +254,7 @@ public sealed class EpubV2Exporter
         public bool HasPageList => Outline.PageBefore.Count > 0;
 
         private readonly Dictionary<string, string> _bibAnchors;
-        private readonly Dictionary<string, BibItem> _bibByKey;
+        private readonly Dictionary<string, EpubV2BibItem> _bibByKey;
         private readonly Stack<(int Level, string Close)> _sections = new();
         private readonly HashSet<string> _fileProperties = new(StringComparer.Ordinal);
         private readonly List<(int Block, string Notes)> _notes = new();
@@ -265,8 +265,8 @@ public sealed class EpubV2Exporter
         private readonly HashSet<int> _writtenFiles = new();
         private Stream? _entryStream;
 
-        public WriteState(EpubV2Target target, EpubV2Outline outline, EpubV2SourceDocument doc, LanguageNames names, LanguageSpec language,
-            List<BibItem> bibliography, IEpubV2DocumentSource source)
+        public EpubV2WriteState(EpubV2Target target, EpubV2Outline outline, EpubV2SourceDocument doc, LanguageNames names, LanguageSpec language,
+            List<EpubV2BibItem> bibliography, IEpubV2DocumentSource source)
         {
             Target = target; Outline = outline; Doc = doc; Names = names; Language = language; Bibliography = bibliography; Source = source;
             _bibByKey = bibliography.GroupBy(b => b.Key).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
@@ -349,7 +349,7 @@ public sealed class EpubV2Exporter
             var name = Outline.FileName(CurrentFile);
             var id = Path.GetFileNameWithoutExtension(name);
             var props = _fileProperties.Count > 0 ? string.Join(' ', _fileProperties.OrderBy(p => p, StringComparer.Ordinal)) : null;
-            Manifest.Add(new ManifestItem(id, name, "application/xhtml+xml", props));
+            Manifest.Add(new EpubV2ManifestItem(id, name, "application/xhtml+xml", props));
             Spine.Add(id);
             _fileProperties.Clear();
             _notes.Clear();
@@ -360,7 +360,7 @@ public sealed class EpubV2Exporter
                 var entry = zip.CreateEntry("EPUB/" + href, mime is "image/png" or "image/jpeg" or "image/gif" or "image/webp" ? CompressionLevel.NoCompression : CompressionLevel.Optimal);
                 await using var s = entry.Open();
                 await s.WriteAsync(data, ct);
-                Manifest.Add(new ManifestItem(Path.GetFileNameWithoutExtension(href), href, mime, p));
+                Manifest.Add(new EpubV2ManifestItem(Path.GetFileNameWithoutExtension(href), href, mime, p));
             }
             _pendingImages.Clear();
         }
@@ -557,7 +557,7 @@ public sealed class EpubV2Exporter
 
     // ── Navigation, NCX, package ─────────────────────────────────────
 
-    private static void WriteNav(ZipArchive zip, WriteState st)
+    private static void WriteNav(ZipArchive zip, EpubV2WriteState st)
     {
         var t = st.Target;
         var o = st.Outline;
@@ -603,7 +603,7 @@ public sealed class EpubV2Exporter
         }
         sb.Append("</body>\n</html>\n");
         WriteEntry(zip, "EPUB/nav.xhtml", sb.ToString());
-        st.Manifest.Add(new ManifestItem("nav", "nav.xhtml", "application/xhtml+xml", t.ManifestProperty("nav") ? "nav" : null));
+        st.Manifest.Add(new EpubV2ManifestItem("nav", "nav.xhtml", "application/xhtml+xml", t.ManifestProperty("nav") ? "nav" : null));
     }
 
     private static string NestedList(List<(int Level, string Href, string Text)> entries)
@@ -629,7 +629,7 @@ public sealed class EpubV2Exporter
         return sb.Append("</ol>\n").ToString();
     }
 
-    private static void WriteNcx(ZipArchive zip, WriteState st)
+    private static void WriteNcx(ZipArchive zip, EpubV2WriteState st)
     {
         var o = st.Outline;
         var sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">\n<head>\n")
@@ -650,7 +650,7 @@ public sealed class EpubV2Exporter
         while (depth.Count > 0) { depth.Pop(); sb.Append("</navPoint>\n"); }
         sb.Append("</navMap>\n</ncx>\n");
         WriteEntry(zip, "EPUB/toc.ncx", sb.ToString());
-        st.Manifest.Add(new ManifestItem("ncx", "toc.ncx", "application/x-dtbncx+xml", null));
+        st.Manifest.Add(new EpubV2ManifestItem("ncx", "toc.ncx", "application/x-dtbncx+xml", null));
     }
 
     /// <summary>A stable identifier per document (a name-based UUID of its id), so a re-export updates the same book.</summary>
@@ -664,7 +664,7 @@ public sealed class EpubV2Exporter
         return "urn:uuid:" + new Guid(hash.AsSpan(0, 16), bigEndian: true).ToString("D");
     }
 
-    private static void WritePackage(ZipArchive zip, WriteState st)
+    private static void WritePackage(ZipArchive zip, EpubV2WriteState st)
     {
         var t = st.Target;
         var doc = st.Doc;
@@ -737,7 +737,7 @@ public sealed class EpubV2Exporter
     }
 
     /// <summary>The values a metadata rule's <c>source</c> names. A source with no value writes nothing.</summary>
-    private static List<string> Source(string source, WriteState st)
+    private static List<string> Source(string source, EpubV2WriteState st)
     {
         var o = st.Outline;
         var doc = st.Doc;
@@ -769,7 +769,7 @@ public sealed class EpubV2Exporter
         };
     }
 
-    private static string Summary(WriteState st)
+    private static string Summary(EpubV2WriteState st)
     {
         var parts = new List<string> { "This publication has a navigable table of contents and headings in reading order." };
         if (st.Images > 0)

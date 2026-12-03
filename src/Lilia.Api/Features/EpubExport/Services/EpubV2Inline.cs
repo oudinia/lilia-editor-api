@@ -29,7 +29,7 @@ public sealed record EpubV2InlineBreak : EpubV2InlineNode;
 /// </summary>
 public sealed class EpubV2InlineParser
 {
-    private sealed record Delim(string Open, string Close, string Key, bool Literal);
+    private sealed record EpubV2Delim(string Open, string Close, string Key, bool Literal);
 
     private static readonly Dictionary<string, string> LatexMarks = new(StringComparer.Ordinal)
     {
@@ -54,11 +54,11 @@ public sealed class EpubV2InlineParser
     private static readonly HashSet<string> RefForms = new(StringComparer.Ordinal) { "ref", "cref", "Cref", "autoref", "nameref", "pageref", "vref" };
     private static readonly Regex CiteCommand = new(@"^(?:no)?cite[a-zA-Z]*$|^(?:paren|text|auto|foot)cite$", RegexOptions.Compiled);
 
-    private readonly List<Delim> _delims;
+    private readonly List<EpubV2Delim> _delims;
 
     public EpubV2InlineParser(EpubV2Catalog catalog)
     {
-        _delims = new List<Delim>();
+        _delims = new List<EpubV2Delim>();
         foreach (var row in catalog.Inlines.Values.Where(r => r.TemplateKey == "inline-mark" && r.Direction != "import"))
         {
             var syntax = row.LmlSyntax ?? "";
@@ -69,7 +69,7 @@ public sealed class EpubV2InlineParser
                 var open = syntax[..at];
                 var close = syntax[(at + placeholder.Length)..];
                 if (open.Length > 0 && close.Length > 0 && !open.Any(char.IsLetterOrDigit))
-                    _delims.Add(new Delim(open, close, row.MarkKey, placeholder == "code"));
+                    _delims.Add(new EpubV2Delim(open, close, row.MarkKey, placeholder == "code"));
                 break;
             }
         }
