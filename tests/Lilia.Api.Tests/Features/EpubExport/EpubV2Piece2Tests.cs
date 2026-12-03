@@ -22,15 +22,27 @@ public sealed class FakeEpubPictures : IEpubV2PictureRenderer
 
     public Task<EpubV2PictureResult> MathAsync(string tex, bool display, IReadOnlyDictionary<string, string> macros, bool png, CancellationToken ct = default)
     {
-        Formulas.Add((tex, png));
+        lock (Formulas) Formulas.Add((tex, png));
         if (Busy) return Task.FromResult(EpubV2PictureResult.Failed("busy", transient: true));
         var data = png ? Convert.FromBase64String(EpubV2Fixtures.Png().Split(',')[1]) : Encoding.UTF8.GetBytes(Svg.Replace("20pt", $"{20 + Formulas.Count}pt"));
         return Task.FromResult(new EpubV2PictureResult(new EpubV2Picture(data, png ? "image/png" : "image/svg+xml", 1.2)));
     }
 
+    /// <summary>How many times the export asked for several formulas at once, and how many in all.</summary>
+    public List<int> Batches { get; } = new();
+
+    public async Task<IReadOnlyList<EpubV2PictureResult>> MathManyAsync(IReadOnlyList<(string Tex, bool Display)> formulas,
+        IReadOnlyDictionary<string, string> macros, bool png, CancellationToken ct = default)
+    {
+        lock (Batches) Batches.Add(formulas.Count);
+        var results = new List<EpubV2PictureResult>();
+        foreach (var (tex, display) in formulas) results.Add(await MathAsync(tex, display, macros, png, ct));
+        return results;
+    }
+
     public Task<EpubV2PictureResult> LatexAsync(EpubV2SourceDocument doc, string source, CancellationToken ct = default)
     {
-        Sources.Add(source);
+        lock (Sources) Sources.Add(source);
         if (Busy) return Task.FromResult(EpubV2PictureResult.Failed("busy", transient: true));
         return Task.FromResult(new EpubV2PictureResult(new EpubV2Picture(Encoding.UTF8.GetBytes(Svg.Replace("10pt", $"{10 + Sources.Count}pt")), "image/svg+xml")));
     }
@@ -90,6 +102,63 @@ public class EpubV2Piece2Tests : IntegrationTestBase
         var second = await EpubV2ExportTests.ExportAsync(catalog, Pictures(), "3.4", cache, pictures: ok);
         ok.Formulas.Should().Contain(f => f.Tex == @"\badmacro{x}", "the fragment with the failed picture wasn't cached");
         second.Result.FragmentsFromCache.Should().BeGreaterThan(0, "every other block was");
+    }
+
+    /// <summary>
+    /// The big-book timeout (3 Dec 2026): the formulas KaTeX refuses are gathered across the book by the pre-pass and
+    /// asked for together, once, not one compile per formula as the blocks are written; each formula once, even when it
+    /// appears twice.
+    /// </summary>
+    [Fact]
+    public async Task The_formulas_KaTeX_refuses_are_drawn_together_once_for_the_whole_book()
+    {
+        var pictures = new FakeEpubPictures();
+        var blocks = new List<(string, string)> { ("heading", """{"text":"Pictures","level":1}""") };
+        for (var i = 0; i < 40; i++)
+            blocks.Add(("paragraph", JsonSerializer.Serialize(new { text = $"Text {i} with $x^{i}$ and $\\badmacro{{{i % 10}}}$." })));
+        var (epub, result) = await EpubV2ExportTests.ExportAsync(await CatalogAsync(), new InMemoryEpubSource(EpubV2Fixtures.Doc("Many"), blocks), "3.4", pictures: pictures);
+
+        pictures.Batches.Should().Equal(new[] { 10 }, "one request for the ten distinct formulas of forty paragraphs");
+        pictures.Formulas.Should().HaveCount(10);
+        result.Pictures.Should().Be(40, "each paragraph shows its picture");
+        result.Warnings.Should().NotContain(w => w.Contains("badmacro"));
+        All(epub).Should().NotContain("gathered for drawing");
+        result.Timings.Keys.Should().Contain(new[] { "outline", "prepass", "write", "package", "maths", "formulas", "pictures" });
+        result.FragmentsWritten.Should().Be(41, "the pre-pass counts every block once");
+    }
+
+    /// <summary>
+    /// Lilia's renderer draws a batch in one compile; a compile that fails (one formula LaTeX refuses too) is split in two
+    /// until the bad formula is alone, which takes the single route and keeps its reason; the others are still drawn.
+    /// </summary>
+    [Fact]
+    public async Task A_batch_with_one_formula_LaTeX_refuses_still_draws_the_others()
+    {
+        var tag = Guid.NewGuid().ToString("N")[..8];
+        var latex = new Moq.Mock<Lilia.Api.Services.ILaTeXRenderService>();
+        var batches = new List<int>();
+        latex.Setup(l => l.RenderFormulasToSvgAsync(Moq.It.IsAny<IReadOnlyList<string>>(), Moq.It.IsAny<string?>()))
+            .Returns((IReadOnlyList<string> f, string? _) =>
+            {
+                batches.Add(f.Count);
+                if (f.Any(x => x.Contains("bad"))) throw new InvalidOperationException("LaTeX compilation failed");
+                return Task.FromResult(f.Select(_ => "<svg xmlns=\"http://www.w3.org/2000/svg\" height='14pt'/>").ToArray());
+            });
+        latex.Setup(l => l.RenderToSvgAsync(Moq.It.IsAny<string>(), Moq.It.IsAny<bool>()))
+            .Returns((string tex, bool _) => tex.Contains("bad")
+                ? Task.FromException<string>(new InvalidOperationException("LaTeX compilation failed"))
+                : Task.FromResult("<svg xmlns=\"http://www.w3.org/2000/svg\" height='14pt'/>"));
+        var renderer = new EpubV2LatexPictures(latex.Object, new Moq.Mock<Lilia.Api.Services.ITikzFigureService>().Object,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<EpubV2LatexPictures>.Instance);
+        var formulas = Enumerable.Range(0, 8).Select(i => (Tex: i == 5 ? $@"\bad{tag}" : $@"x_{{{i}}}^{tag.Length}{tag}", Display: i % 2 == 0)).ToList();
+
+        var results = await renderer.MathManyAsync(formulas, new Dictionary<string, string>(), png: false);
+
+        results.Where((r, i) => i != 5).Should().OnlyContain(r => r.Picture != null && r.Picture.HeightEm == 1.0);
+        results[5].Picture.Should().BeNull();
+        results[5].Error.Should().Be("the formula did not compile with LaTeX either");
+        batches.First().Should().Be(8, "all in one compile first");
+        batches.Count.Should().BeLessThan(8, "split in halves, not one compile per formula");
     }
 
     // ── TikZ and raw LaTeX ──

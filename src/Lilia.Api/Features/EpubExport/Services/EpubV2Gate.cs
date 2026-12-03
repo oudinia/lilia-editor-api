@@ -26,6 +26,9 @@ public sealed record EpubV2GateReport(
 {
     public int Errors => Findings.Count(f => f.Blocks);
     public int Warnings => Findings.Count(f => !f.Blocks);
+
+    /// <summary>Milliseconds per step (<c>wait</c> for the machine's check slot, <c>epubcheck</c>, <c>ace</c>), 3 Dec 2026.</summary>
+    public IReadOnlyDictionary<string, long> Timings { get; init; } = new Dictionary<string, long>();
 }
 
 /// <summary>
@@ -77,6 +80,16 @@ public sealed class EpubV2Gate
     /// <summary>Checks the file at <paramref name="epubPath"/>, written by <paramref name="result"/>'s export.</summary>
     public async Task<EpubV2GateReport> CheckAsync(string epubPath, EpubV2ExportResult result, EpubV2Target target, CancellationToken ct = default)
     {
+        var timings = new Dictionary<string, long>(StringComparer.Ordinal);
+        var report = await CheckCoreAsync(epubPath, result, target, timings, ct);
+        _logger.LogInformation("[EpubV2] check of {Blocks} blocks ({Target}): {Verdict} ({Timings})", result.Blocks, target.Slug,
+            report.Unavailable ?? (report.Passed ? "passed" : "failed"), string.Join(", ", timings.Select(t => $"{t.Key} {t.Value} ms")));
+        return report with { Timings = timings };
+    }
+
+    private async Task<EpubV2GateReport> CheckCoreAsync(string epubPath, EpubV2ExportResult result, EpubV2Target target,
+        Dictionary<string, long> timings, CancellationToken ct)
+    {
         var tools = new Dictionary<string, string>(StringComparer.Ordinal);
         var missing = new List<string>();
         if (!File.Exists(JavaPath)) missing.Add("Java (EpubExport:JavaPath)");
@@ -86,16 +99,34 @@ public sealed class EpubV2Gate
         if (missing.Count > 0)
             return new EpubV2GateReport(false, target.Slug, Array.Empty<EpubV2Finding>(), tools, "Not checked: " + string.Join(", ", missing) + " not found on this server.");
 
-        if (!await OneAtATime.WaitAsync(TimeSpan.FromMinutes(2), ct))
+        var clock = Stopwatch.StartNew();
+        var free = await OneAtATime.WaitAsync(TimeSpan.FromMinutes(2), ct);
+        timings["wait"] = clock.ElapsedMilliseconds;
+        if (!free)
             return new EpubV2GateReport(false, target.Slug, Array.Empty<EpubV2Finding>(), tools, "Not checked: another EPUB check is running; try again in a minute.");
         var work = Path.Combine(Path.GetTempPath(), $"lilia-epub-check-{Guid.NewGuid():N}");
+        Task<(int Code, string Output, bool TimedOut, long Ms)>? aceRun = null;
         try
         {
             Directory.CreateDirectory(work);
             var findings = new List<EpubV2Finding>();
 
             var json = Path.Combine(work, "epubcheck.json");
+            // The two checkers side by side (3 Dec 2026): EPUBCheck about 13 s and Ace about 25 s on a 1,800-block book,
+            // one after the other they passed 80 s with the export. Ace reads a copy whose formulas are reduced to their
+            // outer <math> (see AceCopy); EPUBCheck reads the file itself.
+            var dir = Path.Combine(work, "ace");
+            var aceClock = Stopwatch.StartNew();
+            if (aceApplies)
+            {
+                var copy = Path.Combine(work, "ace-copy.epub");
+                await Task.Run(() => AceCopy(epubPath, copy), ct);
+                timings["ace-copy"] = aceClock.ElapsedMilliseconds;
+                aceRun = Timed(RunAsync(AcePath, ct, "-f", "-s", "-o", dir, copy), aceClock);
+            }
+            clock.Restart();
             var (code, output, timedOut) = await RunAsync(JavaPath, ct, "-Xmx512m", "-Xss4m", "-jar", EpubCheckJar, epubPath, "--json", json);
+            timings["epubcheck"] = clock.ElapsedMilliseconds;
             if (timedOut || !File.Exists(json))
                 return new EpubV2GateReport(false, target.Slug, findings, tools,
                     timedOut ? "Not checked: EPUBCheck took too long and was stopped." : $"Not checked: EPUBCheck wrote no report (exit {code}).");
@@ -125,10 +156,10 @@ public sealed class EpubV2Gate
                 }
             }
 
-            if (aceApplies)
+            if (aceRun is not null)
             {
-                var dir = Path.Combine(work, "ace");
-                var (aceCode, aceOut, aceTimedOut) = await RunAsync(AcePath, ct, "-f", "-s", "-o", dir, epubPath);
+                var (aceCode, aceOut, aceTimedOut, aceMs) = await aceRun;
+                timings["ace"] = aceMs;
                 var aceReport = Path.Combine(dir, "report.json");
                 if (aceTimedOut || !File.Exists(aceReport))
                     return new EpubV2GateReport(false, target.Slug, findings, tools,
@@ -149,8 +180,57 @@ public sealed class EpubV2Gate
         }
         finally
         {
+            // A checker still running (the other failed, or an error above) finishes before its folder goes.
+            await Settle(aceRun);
             OneAtATime.Release();
             try { Directory.Delete(work, true); } catch { /* a temp folder */ }
+        }
+    }
+
+    private static async Task<(int Code, string Output, bool TimedOut, long Ms)> Timed(Task<(int Code, string Output, bool TimedOut)> run, Stopwatch clock)
+    {
+        var (code, output, timedOut) = await run;
+        return (code, output, timedOut, clock.ElapsedMilliseconds);
+    }
+
+    /// <summary>Waits for a checker whose report won't be read (the other one failed), so its folder can be removed.</summary>
+    private static async Task Settle(Task? run)
+    {
+        if (run is null) return;
+        try { await run; } catch { /* its result isn't used */ }
+    }
+
+    private static readonly Regex MathElement = new(@"(<math\b[^>]*>)(.*?)(</math>)", RegexOptions.Compiled | RegexOptions.Singleline);
+
+    /// <summary>
+    /// The book as Ace reads it (3 Dec 2026, the big-book timeout): every <c>&lt;math&gt;</c> keeps its own tag (its
+    /// <c>alttext</c>, <c>display</c>, any role or label) and its line, but its inside becomes one <c>&lt;mtext&gt;</c>.
+    /// Ace's rules look at the <c>math</c> element (its name and role), not at KaTeX's layout inside it, and axe walking
+    /// 7,000 formulas' layout cost 45 s of a 70 s check; EPUBCheck still validates the MathML itself, in the real file.
+    /// Lines and element paths outside the formulas stay the same, so a finding's file, line and CFI still place it.
+    /// </summary>
+    internal static void AceCopy(string from, string to)
+    {
+        using var input = ZipFile.OpenRead(from);
+        using var output = ZipFile.Open(to, ZipArchiveMode.Create);
+        foreach (var entry in input.Entries)
+        {
+            var e = output.CreateEntry(entry.FullName, entry.FullName == "mimetype" ? CompressionLevel.NoCompression : CompressionLevel.Fastest);
+            using var source = entry.Open();
+            using var target = e.Open();
+            if (!entry.FullName.EndsWith(".xhtml", StringComparison.OrdinalIgnoreCase) && !entry.FullName.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+            {
+                source.CopyTo(target);
+                continue;
+            }
+            using var reader = new StreamReader(source, Encoding.UTF8);
+            var text = MathElement.Replace(reader.ReadToEnd(), m =>
+            {
+                var lines = m.Groups[2].Value.Count(c => c == '\n');
+                return m.Groups[1].Value + "<mtext>math</mtext>" + new string('\n', lines) + m.Groups[3].Value;
+            });
+            using var writer = new StreamWriter(target, new UTF8Encoding(false));
+            writer.Write(text);
         }
     }
 

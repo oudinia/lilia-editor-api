@@ -32,6 +32,18 @@ public interface IEpubV2PictureRenderer
 
     /// <summary>A TikZ picture or a piece of raw LaTeX, drawn as SVG in its document's setup (packages, preamble, engine).</summary>
     Task<EpubV2PictureResult> LatexAsync(EpubV2SourceDocument doc, string source, CancellationToken ct = default);
+
+    /// <summary>
+    /// Many formulas at once, in order (3 Dec 2026: the export's pre-pass collects a book's formulas KaTeX refuses and
+    /// asks for them together). By default one after the other; Lilia's LaTeX renderer draws them in a few compiles.
+    /// </summary>
+    async Task<IReadOnlyList<EpubV2PictureResult>> MathManyAsync(IReadOnlyList<(string Tex, bool Display)> formulas,
+        IReadOnlyDictionary<string, string> macros, bool png, CancellationToken ct = default)
+    {
+        var results = new List<EpubV2PictureResult>(formulas.Count);
+        foreach (var (tex, display) in formulas) results.Add(await MathAsync(tex, display, macros, png, ct));
+        return results;
+    }
 }
 
 /// <summary>
@@ -72,7 +84,7 @@ public sealed class EpubV2LatexPictures : IEpubV2PictureRenderer
         tex = tex.Trim();
         if (tex.Length == 0) return EpubV2PictureResult.Failed("empty formula");
         var definitions = MacroDefinitions(tex, macros);
-        var key = "f:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{tex}\u0000{display}\u0000{definitions}\u0000{png}")));
+        var key = Key(tex, display, definitions, png);
         if (Formulas.TryGetValue(key, out EpubV2Picture? cached) && cached is not null) return new EpubV2PictureResult(cached);
         try
         {
@@ -90,10 +102,7 @@ public sealed class EpubV2LatexPictures : IEpubV2PictureRenderer
                 // The SVG route wraps the formula itself; the macros it uses are defined inside the formula's group.
                 var svg = await _latex.RenderToSvgAsync(definitions + tex, display);
                 if (string.IsNullOrWhiteSpace(svg)) return EpubV2PictureResult.Failed("the formula did not compile");
-                // dvisvgm ran with --zoom=1.4 on 10 pt text.
-                double? em = SvgHeight.Match(svg) is { Success: true } m && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture, out var pt) ? Math.Round(pt / 1.4 / 10, 2) : null;
-                picture = new EpubV2Picture(Encoding.UTF8.GetBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + svg), "image/svg+xml", em);
+                picture = SvgPicture(svg);
             }
             Formulas.Set(key, picture, new MemoryCacheEntryOptions { Size = picture.Data.Length, SlidingExpiration = TimeSpan.FromHours(12) });
             return new EpubV2PictureResult(picture);
@@ -112,6 +121,92 @@ public sealed class EpubV2LatexPictures : IEpubV2PictureRenderer
             _logger.LogInformation("[EpubV2] a formula picture failed: {Error}", ex.GetType().Name);
             return EpubV2PictureResult.Failed("the formula did not compile with LaTeX either");
         }
+    }
+
+    /// <summary>Formulas per compile in <see cref="MathManyAsync"/>: one compile of 60 formulas takes about 2 s.</summary>
+    internal const int BatchSize = 60;
+
+    private static string Key(string tex, bool display, string definitions, bool png) =>
+        "f:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{tex}\u0000{display}\u0000{definitions}\u0000{png}")));
+
+    /// <summary>
+    /// The formulas in compiles of up to <see cref="BatchSize"/>, one page each (3 Dec 2026). A compile that fails is
+    /// split in two and each half tried again, down to one formula, which takes the single-formula route (and its
+    /// reason when LaTeX refuses it too): one bad formula costs a few compiles, not a picture less for the others.
+    /// </summary>
+    public async Task<IReadOnlyList<EpubV2PictureResult>> MathManyAsync(IReadOnlyList<(string Tex, bool Display)> formulas,
+        IReadOnlyDictionary<string, string> macros, bool png, CancellationToken ct = default)
+    {
+        var results = new EpubV2PictureResult?[formulas.Count];
+        var todo = new List<int>();
+        for (var i = 0; i < formulas.Count; i++)
+        {
+            var tex = formulas[i].Tex.Trim();
+            if (tex.Length == 0) { results[i] = EpubV2PictureResult.Failed("empty formula"); continue; }
+            if (Formulas.TryGetValue(Key(tex, formulas[i].Display, MacroDefinitions(tex, macros), png), out EpubV2Picture? cached) && cached is not null)
+                results[i] = new EpubV2PictureResult(cached);
+            else todo.Add(i);
+        }
+        foreach (var chunk in todo.Chunk(BatchSize))
+            await DrawAsync(chunk, formulas, macros, png, results, ct);
+        return results.Select(r => r ?? EpubV2PictureResult.Failed("the formula did not compile")).ToList();
+    }
+
+    private async Task DrawAsync(IReadOnlyList<int> indexes, IReadOnlyList<(string Tex, bool Display)> formulas,
+        IReadOnlyDictionary<string, string> macros, bool png, EpubV2PictureResult?[] results, CancellationToken ct)
+    {
+        if (indexes.Count == 1)
+        {
+            var (tex, display) = formulas[indexes[0]];
+            results[indexes[0]] = await MathAsync(tex, display, macros, png, ct);
+            return;
+        }
+        var texts = indexes.Select(i => formulas[i].Tex.Trim()).ToList();
+        var definitions = MacroDefinitions(string.Join(" ", texts), macros);
+        var source = indexes.Select(i => formulas[i].Display ? $"$\\displaystyle {formulas[i].Tex.Trim()}$" : $"${formulas[i].Tex.Trim()}$").ToList();
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (png)
+            {
+                var pngs = await _latex.RenderFormulasToPngAsync(source, definitions.Length > 0 ? definitions : null, dpi: 200);
+                for (var k = 0; k < indexes.Count; k++)
+                    results[indexes[k]] = Keep(texts[k], formulas[indexes[k]].Display, macros, png,
+                        new EpubV2Picture(pngs[k], "image/png", PngHeight(pngs[k]) is { } h ? Math.Round(h / 27.78, 2) : null));
+            }
+            else
+            {
+                var svgs = await _latex.RenderFormulasToSvgAsync(source, definitions.Length > 0 ? definitions : null);
+                for (var k = 0; k < indexes.Count; k++)
+                    results[indexes[k]] = Keep(texts[k], formulas[indexes[k]].Display, macros, png, SvgPicture(svgs[k]));
+            }
+        }
+        catch (Lilia.Engines.CompileBusyException ex)
+        {
+            foreach (var i in indexes) results[i] = EpubV2PictureResult.Failed(ex.Message, transient: true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogInformation("[EpubV2] a compile of {Count} formulas failed ({Error}): split in two", indexes.Count, ex.GetType().Name);
+            var half = indexes.Count / 2;
+            await DrawAsync(indexes.Take(half).ToList(), formulas, macros, png, results, ct);
+            await DrawAsync(indexes.Skip(half).ToList(), formulas, macros, png, results, ct);
+        }
+    }
+
+    private static EpubV2PictureResult Keep(string tex, bool display, IReadOnlyDictionary<string, string> macros, bool png, EpubV2Picture picture)
+    {
+        Formulas.Set(Key(tex, display, MacroDefinitions(tex, macros), png), picture,
+            new MemoryCacheEntryOptions { Size = picture.Data.Length, SlidingExpiration = TimeSpan.FromHours(12) });
+        return new EpubV2PictureResult(picture);
+    }
+
+    /// <summary>dvisvgm's SVG (it ran with --zoom=1.4 on 10 pt text) with its height in em.</summary>
+    private static EpubV2Picture SvgPicture(string svg)
+    {
+        double? em = SvgHeight.Match(svg) is { Success: true } m && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var pt) ? Math.Round(pt / 1.4 / 10, 2) : null;
+        return new EpubV2Picture(Encoding.UTF8.GetBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + svg), "image/svg+xml", em);
     }
 
     public async Task<EpubV2PictureResult> LatexAsync(EpubV2SourceDocument doc, string source, CancellationToken ct = default)
@@ -182,11 +277,24 @@ public sealed class EpubV2LatexPictures : IEpubV2PictureRenderer
 /// One export's pictures: the renderer, with a ceiling on how many compiles one export may start
 /// (<c>EpubExport:MaxPictures</c>, 300 by default), so a book of 2,000 formulas in EPUB 2 can't hold the person's
 /// compile slots for minutes. Past it, a formula stays as text with a warning.
+///
+/// <para><b>Gathered first</b> (3 Dec 2026, the big-book timeout: 20 formulas drawn one by one took 31 s). While
+/// <see cref="Gathering"/> is on (the export's parallel pre-pass), a formula asked for is only noted and a TikZ or raw
+/// LaTeX drawing is started in the background (two at a time); both answer "not yet" (a passing failure, so the
+/// pre-pass's fragment isn't cached). <see cref="DrawGatheredAsync"/> then draws the noted formulas together
+/// (<see cref="IEpubV2PictureRenderer.MathManyAsync"/>, a few compiles in all), and the writing pass finds every answer
+/// here.</para>
 /// </summary>
 public sealed class EpubV2PictureBudget
 {
     private readonly IEpubV2PictureRenderer _renderer;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Tex, bool Display, bool Png), EpubV2PictureResult> _formulas = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Tex, bool Display, bool Png), byte> _wanted = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<EpubV2PictureResult>> _drawings = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _drawingSlots = new(2, 2);
     private int _left;
+    private int _made;
+    private long _ticks;
 
     public EpubV2PictureBudget(IEpubV2PictureRenderer renderer, int max)
     {
@@ -194,21 +302,84 @@ public sealed class EpubV2PictureBudget
         _left = max;
     }
 
-    public int Made { get; private set; }
+    public int Made => Volatile.Read(ref _made);
+
+    /// <summary>The time spent in the pictures' compiles, summed (3 Dec 2026, the big-book timings).</summary>
+    public long Milliseconds => (long)TimeSpan.FromTicks(Interlocked.Read(ref _ticks)).TotalMilliseconds;
+
+    /// <summary>On during the export's pre-pass: requests are noted, not drawn (see the class summary).</summary>
+    public bool Gathering { get; set; }
+
+    private static EpubV2PictureResult NotYet => EpubV2PictureResult.Failed("gathered for drawing", transient: true);
+    private static EpubV2PictureResult Spent => EpubV2PictureResult.Failed("this export has drawn as many pictures as it may (EpubExport:MaxPictures)", transient: true);
 
     public async Task<EpubV2PictureResult> MathAsync(string tex, bool display, IReadOnlyDictionary<string, string> macros, bool png)
     {
-        if (Interlocked.Decrement(ref _left) < 0) return EpubV2PictureResult.Failed("this export has drawn as many pictures as it may (EpubExport:MaxPictures)", transient: true);
+        if (_formulas.TryGetValue((tex, display, png), out var known)) return Count(known);
+        if (Gathering)
+        {
+            _wanted.TryAdd((tex, display, png), 0);
+            return NotYet;
+        }
+        if (Interlocked.Decrement(ref _left) < 0) return Spent;
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
         var r = await _renderer.MathAsync(tex, display, macros, png);
-        if (r.Picture is not null) Made++;
-        return r;
+        Interlocked.Add(ref _ticks, System.Diagnostics.Stopwatch.GetElapsedTime(start).Ticks);
+        _formulas.TryAdd((tex, display, png), r);
+        return Count(r);
+    }
+
+    /// <summary>Draws every formula noted while gathering, together, within the ceiling.</summary>
+    public async Task DrawGatheredAsync(IReadOnlyDictionary<string, string> macros, CancellationToken ct = default)
+    {
+        Gathering = false;
+        var wanted = _wanted.Keys.Where(k => !_formulas.ContainsKey(k)).ToList();
+        _wanted.Clear();
+        foreach (var group in wanted.GroupBy(w => w.Png))
+        {
+            var list = group.ToList();
+            var allowed = Math.Max(0, Math.Min(list.Count, Interlocked.Add(ref _left, -list.Count) + list.Count));
+            foreach (var over in list.Skip(allowed)) _formulas.TryAdd(over, Spent);
+            if (allowed == 0) continue;
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            var results = await _renderer.MathManyAsync(list.Take(allowed).Select(w => (w.Tex, w.Display)).ToList(), macros, group.Key, ct);
+            Interlocked.Add(ref _ticks, System.Diagnostics.Stopwatch.GetElapsedTime(start).Ticks);
+            for (var i = 0; i < allowed && i < results.Count; i++) _formulas.TryAdd(list[i], results[i]);
+        }
     }
 
     public async Task<EpubV2PictureResult> LatexAsync(EpubV2SourceDocument doc, string source)
     {
-        if (Interlocked.Decrement(ref _left) < 0) return EpubV2PictureResult.Failed("this export has drawn as many pictures as it may (EpubExport:MaxPictures)", transient: true);
-        var r = await _renderer.LatexAsync(doc, source);
-        if (r.Picture is not null) Made++;
+        if (_drawings.TryGetValue(source, out var started)) return Count(await started);
+        if (Interlocked.Decrement(ref _left) < 0) return Spent;
+        var task = _drawings.GetOrAdd(source, s => DrawAsync(doc, s, background: Gathering));
+        if (Gathering) return NotYet;
+        return Count(await task);
+    }
+
+    private async Task<EpubV2PictureResult> DrawAsync(EpubV2SourceDocument doc, string source, bool background)
+    {
+        if (background) await _drawingSlots.WaitAsync();
+        try
+        {
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            var r = await _renderer.LatexAsync(doc, source);
+            Interlocked.Add(ref _ticks, System.Diagnostics.Stopwatch.GetElapsedTime(start).Ticks);
+            return r;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return EpubV2PictureResult.Failed($"the picture did not draw ({ex.GetType().Name})", transient: true);
+        }
+        finally
+        {
+            if (background) _drawingSlots.Release();
+        }
+    }
+
+    private EpubV2PictureResult Count(EpubV2PictureResult r)
+    {
+        if (r.Picture is not null) Interlocked.Increment(ref _made);
         return r;
     }
 }
