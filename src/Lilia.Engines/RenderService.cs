@@ -2155,14 +2155,14 @@ public partial class RenderService : IRenderService
     /// unstriped. They depend only on the table, so its LaTeX is the same under every paper.
     /// Without headers the first row is printed as the header (followed by \midrule).
     /// </summary>
-    private static void AppendThemeMarkers(StringBuilder sb, bool hasHeaders, List<JsonElement> rowList)
+    private static void AppendThemeMarkers(StringBuilder sb, bool hasHeaders, List<JsonElement> rowList, bool firstRowIsHead)
     {
         if (hasHeaders)
         {
             sb.AppendLine(LatexText.HeadRowFallback);
             sb.AppendLine(LatexText.TableHeadFallback);
         }
-        var bodyRows = rowList.Count(r => r.ValueKind == JsonValueKind.Array) - (hasHeaders ? 0 : 1);
+        var bodyRows = rowList.Count(r => r.ValueKind == JsonValueKind.Array) - (firstRowIsHead ? 1 : 0);
         if (bodyRows < LatexText.BandMinBodyRows) sb.AppendLine(LatexText.FewRows);
     }
 
@@ -2198,6 +2198,12 @@ public partial class RenderService : IRenderService
         var caption = content.TryGetProperty("caption", out var cap) ? cap.GetString() ?? "" : "";
         var label = content.TryGetProperty("label", out var lbl) ? lbl.GetString() ?? "" : "";
         var hasHeaders = content.TryGetProperty("headers", out var headers) && headers.ValueKind == JsonValueKind.Array && headers.GetArrayLength() > 0;
+        // A header row whose cells are all empty (headers: ["", ""]) printed as a blank row between two rules (3 Dec 2026,
+        // the tester's table; the editor already hides it). It is dropped: no head row and no head rule, the top rule
+        // kept, and the rows are all data (the first one is not promoted to a header either). A row with some empty
+        // cells, a unit for its column or group headers above it is still a header.
+        var noHead = hasHeaders && IsEmptyHeaderRow(content, headers);
+        if (noHead) hasHeaders = false;
 
         if (content.TryGetProperty("rows", out var rows) && rows.ValueKind == JsonValueKind.Array)
         {
@@ -2348,7 +2354,7 @@ public partial class RenderService : IRenderService
                 // \arraystretch goes OUTSIDE: inside longtable it would sit in
                 // the alignment body, where a declaration is not a row.
                 sb.AppendLine(@"{\renewcommand{\arraystretch}{1.3}");
-                AppendThemeMarkers(sb, hasHeaders, rowList);
+                AppendThemeMarkers(sb, hasHeaders, rowList, firstRowIsHead: !hasHeaders && !noHead);
                 if (RowColoursLatex(content) is { } rowColours) sb.AppendLine(rowColours);
                 // Notes under a longtable: threeparttablex collects them first and prints
                 // them in the last foot.
@@ -2398,7 +2404,7 @@ public partial class RenderService : IRenderService
                 // fits as it is. To have it span both columns instead, the author sets Full width (table*).
                 // Opened before the theme's markers, which must stay right before the tabular.
                 sb.AppendLine(FitToLine.Open);
-                AppendThemeMarkers(sb, hasHeaders, rowList);
+                AppendThemeMarkers(sb, hasHeaders, rowList, firstRowIsHead: !hasHeaders && !noHead);
                 if (RowColoursLatex(content) is { } rowColours) sb.AppendLine(rowColours);
                 // Notes print under the table, not at the page foot: threeparttable.
                 if (layout.HasNotes) sb.AppendLine(@"\begin{threeparttable}");
@@ -2422,7 +2428,7 @@ public partial class RenderService : IRenderService
                     // A row group starts here: a rule before it, and a Banded paper restarts
                     // its stripes after the rule (lilia-theme.sty). Not under a first row that
                     // stands as the header, which has its rule already.
-                    if (layout.StartsGroup(ri) && (hasHeaders || ri > 1)) sb.AppendLine(@"\midrule");
+                    if (layout.StartsGroup(ri) && (hasHeaders || ri > (noHead ? 0 : 1))) sb.AppendLine(@"\midrule");
                     var cells = new List<string>();
                     var colIdx = 0;
                     var stored = 0;
@@ -2471,8 +2477,8 @@ public partial class RenderService : IRenderService
 
                     sb.AppendLine(string.Join(" & ", cells) + @" \\");
 
-                    // If no explicit headers, treat first row as header
-                    if (isFirst && !hasHeaders)
+                    // If no explicit headers, treat first row as header (not when an empty header row was dropped)
+                    if (isFirst && !hasHeaders && !noHead)
                     {
                         sb.AppendLine(@"\midrule");
                         isFirst = false;
@@ -2518,6 +2524,19 @@ public partial class RenderService : IRenderService
     /// </summary>
     private static string GuardLeadingBracket(string s)
         => s.TrimStart().StartsWith("[", StringComparison.Ordinal) ? "{}" + s : s;
+
+    /// <summary>
+    /// Whether a table's stored header row prints nothing: every cell's text blank, no note on one, no column unit
+    /// (which the header would carry) and no group headers above it (3 Dec 2026).
+    /// </summary>
+    internal static bool IsEmptyHeaderRow(JsonElement content, JsonElement headers)
+    {
+        static bool Filled(JsonElement e, string name) =>
+            e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array && v.EnumerateArray().Any(x => x.ValueKind == JsonValueKind.String ? !string.IsNullOrWhiteSpace(x.GetString()) : x.ValueKind == JsonValueKind.Object);
+        if (Filled(content, "columnUnit") || Filled(content, "headerGroups")) return false;
+        return headers.EnumerateArray().All(h => string.IsNullOrWhiteSpace(GetCellText(h))
+            && !(h.ValueKind == JsonValueKind.Object && h.TryGetProperty("note", out var n) && n.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(n.GetString())));
+    }
 
     private static string GetCellText(JsonElement cell)
     {
