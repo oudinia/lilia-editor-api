@@ -10,7 +10,18 @@ namespace Lilia.Api.Features.EpubExport.Services;
 /// <summary>The document's own settings the export needs (never its blocks: those are streamed).</summary>
 public sealed record EpubV2SourceDocument(
     Guid Id, string Title, string? Language, string? CustomPreamble, string? LabelNumbers, int? HeadingNumbering,
-    bool ChapterClass, DateTime UpdatedAt);
+    bool ChapterClass, DateTime UpdatedAt)
+{
+    // Piece 2 (3 Dec 2026): what a TikZ or raw-LaTeX picture is compiled with, as the TikZ figures' own compile reads it.
+    public string? OwnerId { get; init; }
+    public string? LatexEngine { get; init; }
+    public string? LatexPackages { get; init; }
+    public string? LatexDocumentClass { get; init; }
+    public string? Look { get; init; }
+
+    /// <summary>Who pays for the pictures' compiles (the TikZ drafts' per-person budget): the person exporting.</summary>
+    public string BudgetKey { get; init; } = "epub-export";
+}
 
 /// <summary>One block as read from the database; the reader disposes <see cref="Content"/> once it is written.</summary>
 public sealed record EpubV2SourceBlock(Guid Id, string Type, JsonDocument Content, string? ContentHash);
@@ -52,7 +63,8 @@ public sealed class EpubV2DbDocumentSource : IEpubV2DocumentSource
     }
 
     /// <summary>Null when the document doesn't exist.</summary>
-    public static async Task<EpubV2DbDocumentSource?> OpenAsync(LiliaDbContext db, IStorageService storage, Guid documentId, CancellationToken ct = default)
+    public static async Task<EpubV2DbDocumentSource?> OpenAsync(LiliaDbContext db, IStorageService storage, Guid documentId, CancellationToken ct = default,
+        string? requestedBy = null)
     {
         var doc = await db.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == documentId, ct);
         if (doc is null) return null;
@@ -61,7 +73,12 @@ public sealed class EpubV2DbDocumentSource : IEpubV2DocumentSource
                 .Select(a => new { a.Url, a.StorageKey, a.FileType, a.FileSize }).ToListAsync(ct))
             .Select(a => (a.Url, a.StorageKey, a.FileType, a.FileSize)).ToList();
         var source = new EpubV2SourceDocument(doc.Id, string.IsNullOrWhiteSpace(doc.Title) ? "Untitled" : doc.Title, doc.Language,
-            doc.CustomPreamble, doc.LabelNumbers, doc.HeadingNumbering, Lilia.Api.Services.DocumentExportService.IsChapterClass(doc), doc.UpdatedAt);
+            doc.CustomPreamble, doc.LabelNumbers, doc.HeadingNumbering, Lilia.Api.Services.DocumentExportService.IsChapterClass(doc), doc.UpdatedAt)
+        {
+            OwnerId = doc.OwnerId, LatexEngine = doc.LatexEngine, LatexPackages = doc.LatexPackages,
+            LatexDocumentClass = doc.LatexDocumentClass, Look = doc.Look,
+            BudgetKey = string.IsNullOrEmpty(requestedBy) ? "epub-export" : requestedBy,
+        };
         return new EpubV2DbDocumentSource(db, storage, source, assets);
     }
 

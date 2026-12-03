@@ -9,7 +9,8 @@ namespace Lilia.Api.Features.EpubExport.Services;
 
 public sealed record EpubV2OutlineHeading(int Block, int Level, string Text, string? Number, int File);
 
-public sealed record EpubV2OutlineTarget(int Block, string Kind, string? Number, string? Text);
+/// <summary>A label's target. <see cref="Anchor"/>: an id inside the block (a sub-figure), else the block's own.</summary>
+public sealed record EpubV2OutlineTarget(int Block, string Kind, string? Number, string? Text, string? Anchor = null);
 
 public sealed class EpubV2OutlineFile
 {
@@ -84,11 +85,10 @@ public sealed class EpubV2Outline
             var type = block.Type;
             var row = renderer.RowFor(type, content);
             var template = row?.TemplateKey;
-            var produces = row is null || row.Disposition != "drop" && template is not ("file-break" or "toc")
-                           && !(template == "page-marker" && EpubV2Json.Str(content, "number").Trim().Length == 0);
+            var produces = row is null || !renderer.Target.Drops(row) && template is not ("file-break" or "toc");
 
             // Which file the block goes to: a row that starts a file closes the current one if it has content.
-            if (template == "toc")
+            if (template == "toc" && !renderer.Target.Drops(row!))
             {
                 if (o.NavBeforeFile is null) o.NavBeforeFile = currentHasContent ? o.Files.Count : Math.Max(o.Files.Count - (o.Files.Count > 0 && !currentHasContent ? 1 : 0), 0);
                 if (currentHasContent) needNewFile = true;
@@ -180,7 +180,8 @@ public sealed class EpubV2Outline
                 if (compiled.TryGetValue(key, out var aux))
                 {
                     if (!string.IsNullOrEmpty(aux.Number) && !aux.Number.Contains('\\')) number = aux.Number;
-                    if (type == BlockTypes.Heading && aux.Page is int page && page > lastPage)
+                    // EPUB 2 has no page list in this export (no nav document; its pages carry no page markers).
+                    if (type == BlockTypes.Heading && aux.Page is int page && page > lastPage && !renderer.Target.IsEpub2)
                     {
                         o.PageBefore[index] = page;
                         lastPage = page;
@@ -194,6 +195,24 @@ public sealed class EpubV2Outline
                     type == BlockTypes.Heading ? EpubV2InlineParser.Plain(parser.Parse(HeadingAnchor.WithoutTypedNumber(EpubV2Json.Str(content, "text")))) : null));
             }
             if (number is not null) o.Numbers[index] = number;
+
+            // Sub-figures' labels (piece 2): "1a", "1b"… (the compile's number when it has one), each linking to its own
+            // figure inside the block (the writer's id token "sub{k}" resolves to b{index}-sub{k}).
+            if (type is BlockTypes.Figure or BlockTypes.Image && content.TryGetProperty("subfigures", out var subs) && subs.ValueKind == JsonValueKind.Array)
+            {
+                var k = 0;
+                foreach (var sub in subs.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object))
+                {
+                    var letter = TableLayout.MarkFor(k);
+                    k++;
+                    var subLabel = EpubV2Json.Str(sub, "label").Trim();
+                    if (subLabel.Length == 0) continue;
+                    var subKey = LabelKey.Effective(BlockTypes.Figure, subLabel);
+                    var subNumber = compiled.TryGetValue(subKey, out var subAux) && !string.IsNullOrEmpty(subAux.Number) && !subAux.Number.Contains('\\')
+                        ? subAux.Number : number is null ? letter : number + letter;
+                    o.Labels.TryAdd(subKey, new EpubV2OutlineTarget(index, BlockTypes.Figure, subNumber, null, $"b{index}-sub{k}"));
+                }
+            }
 
             if (type == BlockTypes.Heading)
             {

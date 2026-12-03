@@ -36,10 +36,10 @@ public class EpubV2ExportTests : IntegrationTestBase
     }
 
     internal static async Task<(byte[] Epub, EpubV2ExportResult Result)> ExportAsync(EpubV2Catalog catalog, IEpubV2DocumentSource source,
-        string? version = null, IEpubV2FragmentCache? cache = null, IEpubV2MathConverter? math = null)
+        string? version = null, IEpubV2FragmentCache? cache = null, IEpubV2MathConverter? math = null, IEpubV2PictureRenderer? pictures = null)
     {
         var target = EpubV2Target.Resolve(catalog, version, out var error) ?? throw new InvalidOperationException(error);
-        var exporter = new EpubV2Exporter(null!, math ?? SharedMath, cache ?? new EpubV2MemoryFragmentCache(), NullLogger<EpubV2Exporter>.Instance);
+        var exporter = new EpubV2Exporter(null!, math ?? SharedMath, cache ?? new EpubV2MemoryFragmentCache(), NullLogger<EpubV2Exporter>.Instance, pictures);
         using var ms = new MemoryStream();
         var result = await exporter.ExportAsync(source, target, ms);
         return (ms.ToArray(), result);
@@ -89,7 +89,11 @@ public class EpubV2ExportTests : IntegrationTestBase
         EpubV2Fixtures.Entry(bytes, "mimetype").Should().Be("application/epub+zip");
         EpubV2Fixtures.Entry(bytes, "EPUB/ch001.xhtml").Should().Contain("<strong>bold</strong>").And.Contain("<math");
 
-        (await client.GetAsync($"/api/documents/{doc.Id}/export/epub?version=2.0.1")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        response.Headers.GetValues("X-Lilia-Epub-Check").Single().Should().Be("not-run", "a file sent unchecked says so");
+        (await client.GetAsync($"/api/documents/{doc.Id}/export/epub?version=9.9")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var epub2 = await client.GetAsync($"/api/documents/{doc.Id}/export/epub?version=2.0.1");
+        epub2.StatusCode.Should().Be(HttpStatusCode.OK, "piece 2 writes EPUB 2.0.1");
+        epub2.Headers.GetValues("X-Lilia-Epub-Version").Single().Should().Be("epub-2.0.1");
         var stranger = on.CreateClient();
         stranger.DefaultRequestHeaders.Add("X-Test-UserId", $"stranger-{Guid.NewGuid():N}");
         (await stranger.GetAsync($"/api/documents/{doc.Id}/export/epub")).StatusCode.Should().BeOneOf(HttpStatusCode.Forbidden, HttpStatusCode.NotFound);
@@ -115,6 +119,7 @@ public class EpubV2ExportTests : IntegrationTestBase
     [InlineData("3.4")]
     [InlineData("3.3")]
     [InlineData("3.0")]
+    [InlineData("2.0.1")]
     public async Task Every_construct_the_exporter_writes_exists_and_is_supported_in_the_target(string version)
     {
         var catalog = await CatalogAsync();
@@ -236,7 +241,8 @@ public class EpubV2ExportTests : IntegrationTestBase
             .And.Contain("Equation\u00A0(1)").And.Contain("href=\"ch003.xhtml#fig-plot\">1</a>");
         all.Should().MatchRegex("<a href=\"ch005.xhtml#bib-knuth84\" role=\"doc-biblioref\">1</a>");
         all.Should().Contain("epub:type=\"noteref\"").And.Contain("<aside class=\"footnote\" id=\"b4-fn1\" epub:type=\"footnote\" role=\"doc-footnote\">");
-        all.Should().Contain("epub:type=\"bibliography\"").And.Contain("<li id=\"bib-lamport94\" epub:type=\"biblioentry\">")
+        all.Should().Contain("epub:type=\"bibliography\"").And.Contain("<li id=\"bib-lamport94\">").And.NotContain("biblioentry",
+                "epub:type biblioentry is deprecated in 3.3/3.4 (the catalog, piece 2): the entry is a list item")
             .And.NotContain("Never cited").And.Contain("https://doi.org/10.5555/123");
 
         // Tables, figures, theorems, verse, code.

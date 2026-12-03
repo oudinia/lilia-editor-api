@@ -240,3 +240,78 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
         _process?.Dispose();
     }
 }
+
+/// <summary>
+/// A simple formula as XHTML text, for a target without MathML (EPUB 2.0.1; the catalog's EPUB 2 form of <c>math</c>:
+/// "a PNG of the formula with alt text, or Unicode text"). Simple means KaTeX's MathML holds only identifiers, numbers,
+/// operators, text, spaces and super- or subscripts of those (<c>x^2</c>, <c>\alpha_i + 1</c>, <c>E = mc^2</c>);
+/// anything else (a fraction, a root, a matrix, an accent…) is null, and the formula becomes a picture. Most inline
+/// maths in prose is simple, so an EPUB 2 file needs a compile only for the formulas that need one.
+/// </summary>
+public static class EpubV2MathText
+{
+    private static readonly System.Xml.Linq.XNamespace M = "http://www.w3.org/1998/Math/MathML";
+    private const string Spaced = "=+−-<>≤≥≠≈≡×÷→←↔⇒⇔∈∉⊂⊆⊃∪∩±∓∼≃≅∝";
+
+    public static string? TryXhtml(string? mathml)
+    {
+        if (string.IsNullOrEmpty(mathml)) return null;
+        System.Xml.Linq.XElement root;
+        try { root = System.Xml.Linq.XElement.Parse(mathml); }
+        catch (System.Xml.XmlException) { return null; }
+        var body = root.Element(M + "semantics") is { } sem ? sem.Elements().FirstOrDefault(e => e.Name.LocalName != "annotation") : root;
+        if (body is null) return null;
+        var sb = new StringBuilder();
+        if (!Write(body, sb, 0)) return null;
+        var text = sb.ToString().Trim();
+        return text.Length == 0 ? null : $"<span class=\"math\">{text}</span>";
+    }
+
+    private static bool Write(System.Xml.Linq.XElement e, StringBuilder sb, int depth)
+    {
+        if (depth > 6 || e.Name.Namespace != M) return false;
+        switch (e.Name.LocalName)
+        {
+            case "math" or "mrow" or "mstyle" when e.Attributes().All(a => a.Name.LocalName is not "mathcolor" and not "mathbackground"):
+                foreach (var c in e.Elements()) if (!Write(c, sb, depth + 1)) return false;
+                return true;
+            case "mi":
+            {
+                var t = e.Value;
+                var italic = t.Length == 1 && (string?)e.Attribute("mathvariant") is null or "italic";
+                if ((string?)e.Attribute("mathvariant") is { } v && v is not "normal" and not "italic") return false;
+                sb.Append(italic ? $"<i>{EpubV2Xml.Text(t)}</i>" : EpubV2Xml.Text(t));
+                return true;
+            }
+            case "mn" or "mtext":
+                if ((string?)e.Attribute("mathvariant") is { } mv && mv != "normal") return false;
+                sb.Append(EpubV2Xml.Text(e.Value));
+                return true;
+            case "mo":
+            {
+                var t = e.Value.Trim();
+                if (t.Length == 1 && Spaced.Contains(t[0])) sb.Append(' ').Append(EpubV2Xml.Text(t == "-" ? "−" : t)).Append(' ');
+                else if (t is "," or ";") sb.Append(t).Append(' ');
+                else sb.Append(EpubV2Xml.Text(t));
+                return true;
+            }
+            case "mspace":
+                sb.Append(' ');
+                return true;
+            case "msup" or "msub" or "msubsup":
+            {
+                var parts = e.Elements().ToList();
+                if (parts.Count != (e.Name.LocalName == "msubsup" ? 3 : 2)) return false;
+                // A script of a script (x^{y^z}) reads badly as text: a picture.
+                if (parts.Skip(1).Any(p => p.Descendants().Any(d => d.Name.LocalName is "msup" or "msub" or "msubsup"))) return false;
+                if (!Write(parts[0], sb, depth + 1)) return false;
+                var (sub, sup) = e.Name.LocalName switch { "msub" => (parts[1], null), "msup" => (null, parts[1]), _ => (parts[1], parts[2]) };
+                if (sub is not null) { sb.Append("<sub>"); if (!Write(sub, sb, depth + 1)) return false; sb.Append("</sub>"); }
+                if (sup is not null) { sb.Append("<sup>"); if (!Write(sup, sb, depth + 1)) return false; sb.Append("</sup>"); }
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+}

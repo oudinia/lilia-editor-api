@@ -193,3 +193,37 @@ public class EpubMetadataRuleConfiguration : IEntityTypeConfiguration<EpubMetada
         b.HasIndex(x => new { x.ConstructId, x.VersionSlug }).IsUnique().HasDatabaseName("ux_epub_metadata_rule_construct_version");
     }
 }
+
+/// <summary>EPUB v2 export, piece 2 (3 Dec 2026): the checkers' findings against the catalog (additive table).</summary>
+public class EpubConstructFindingConfiguration : IEntityTypeConfiguration<EpubConstructFinding>
+{
+    public void Configure(EntityTypeBuilder<EpubConstructFinding> b)
+    {
+        b.ToTable("epub_construct_findings", t =>
+        {
+            t.HasCheckConstraint("ck_epub_construct_finding_tool", "tool IN ('epubcheck','ace')");
+            t.HasCheckConstraint("ck_epub_construct_finding_status", "status IN ('open','avoid','accepted')");
+        });
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).HasColumnName("id").HasDefaultValueSql("gen_random_uuid()");
+        b.Property(x => x.Fingerprint).HasColumnName("fingerprint").HasMaxLength(64).IsRequired();
+        b.Property(x => x.ConstructId).HasColumnName("construct_id");
+        b.Property(x => x.BlockType).HasColumnName("block_type").HasMaxLength(60);
+        b.Property(x => x.Variant).HasColumnName("variant").HasMaxLength(40);
+        b.Property(x => x.VersionSlug).HasColumnName("version_slug").HasMaxLength(40).IsRequired();
+        b.Property(x => x.Tool).HasColumnName("tool").HasMaxLength(20).IsRequired();
+        b.Property(x => x.MessageId).HasColumnName("message_id").HasMaxLength(80).IsRequired();
+        b.Property(x => x.Severity).HasColumnName("severity").HasMaxLength(20).IsRequired();
+        b.Property(x => x.Message).HasColumnName("message").HasMaxLength(1000).IsRequired();
+        b.Property(x => x.Location).HasColumnName("location").HasMaxLength(300);
+        b.Property(x => x.Count).HasColumnName("count").HasDefaultValue(1);
+        b.Property(x => x.Status).HasColumnName("status").HasMaxLength(20).HasDefaultValue("open").IsRequired();
+        b.Property(x => x.Notes).HasColumnName("notes");
+        b.Property(x => x.FirstSeenAt).HasColumnName("first_seen_at").HasDefaultValueSql("NOW()");
+        b.Property(x => x.LastSeenAt).HasColumnName("last_seen_at").HasDefaultValueSql("NOW()");
+        b.HasOne(x => x.Construct).WithMany().HasForeignKey(x => x.ConstructId).OnDelete(DeleteBehavior.SetNull);
+        b.HasOne(x => x.Version).WithMany().HasForeignKey(x => x.VersionSlug).OnDelete(DeleteBehavior.Restrict);
+        b.HasIndex(x => x.Fingerprint).IsUnique().HasDatabaseName("ux_epub_construct_finding_fingerprint");
+        b.HasIndex(x => new { x.VersionSlug, x.Status }).HasDatabaseName("ix_epub_construct_finding_version_status");
+    }
+}

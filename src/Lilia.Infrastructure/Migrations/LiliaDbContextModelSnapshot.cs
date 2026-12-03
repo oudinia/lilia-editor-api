@@ -4721,6 +4721,118 @@ namespace Lilia.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Lilia.Core.Entities.Epub.EpubConstructFinding", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("BlockType")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("block_type");
+
+                    b.Property<Guid?>("ConstructId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("construct_id");
+
+                    b.Property<int>("Count")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("count");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("fingerprint");
+
+                    b.Property<DateTime>("FirstSeenAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("first_seen_at")
+                        .HasDefaultValueSql("NOW()");
+
+                    b.Property<DateTime>("LastSeenAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_seen_at")
+                        .HasDefaultValueSql("NOW()");
+
+                    b.Property<string>("Location")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("location");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("message");
+
+                    b.Property<string>("MessageId")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
+                        .HasColumnName("message_id");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("text")
+                        .HasColumnName("notes");
+
+                    b.Property<string>("Severity")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("severity");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("open")
+                        .HasColumnName("status");
+
+                    b.Property<string>("Tool")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("tool");
+
+                    b.Property<string>("Variant")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("variant");
+
+                    b.Property<string>("VersionSlug")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("version_slug");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConstructId");
+
+                    b.HasIndex("Fingerprint")
+                        .IsUnique()
+                        .HasDatabaseName("ux_epub_construct_finding_fingerprint");
+
+                    b.HasIndex("VersionSlug", "Status")
+                        .HasDatabaseName("ix_epub_construct_finding_version_status");
+
+                    b.ToTable("epub_construct_findings", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_epub_construct_finding_status", "status IN ('open','avoid','accepted')");
+
+                            t.HasCheckConstraint("ck_epub_construct_finding_tool", "tool IN ('epubcheck','ace')");
+                        });
+                });
+
             modelBuilder.Entity("Lilia.Core.Entities.Epub.EpubConstructSupport", b =>
                 {
                     b.Property<Guid>("ConstructId")
@@ -10385,6 +10497,24 @@ namespace Lilia.Infrastructure.Migrations
                     b.Navigation("InnerElement");
 
                     b.Navigation("MinVersion");
+                });
+
+            modelBuilder.Entity("Lilia.Core.Entities.Epub.EpubConstructFinding", b =>
+                {
+                    b.HasOne("Lilia.Core.Entities.Epub.EpubConstruct", "Construct")
+                        .WithMany()
+                        .HasForeignKey("ConstructId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Lilia.Core.Entities.Epub.EpubSpecVersion", "Version")
+                        .WithMany()
+                        .HasForeignKey("VersionSlug")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Construct");
+
+                    b.Navigation("Version");
                 });
 
             modelBuilder.Entity("Lilia.Core.Entities.Epub.EpubConstructSupport", b =>

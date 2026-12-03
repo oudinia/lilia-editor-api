@@ -3,6 +3,8 @@ using System.Text.Json;
 using FluentAssertions;
 using Lilia.Api.Features.EpubExport.Services;
 using Lilia.Api.Tests.Integration.Infrastructure;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
 
 namespace Lilia.Api.Tests.Features.EpubExport;
@@ -13,7 +15,7 @@ namespace Lilia.Api.Tests.Features.EpubExport;
 /// <list type="bullet">
 /// <item>Java: <c>~/.local/opt/jre</c> (Temurin 21 JRE), or <c>LILIA_JAVA</c>;</item>
 /// <item>EPUBCheck: <c>~/.local/opt/epubcheck-5.4.0/epubcheck.jar</c>, or <c>LILIA_EPUBCHECK_JAR</c>;</item>
-/// <item>Ace: <c>~/.local/bin/ace</c> (<c>npm i -g @daisy/ace --prefix ~/.local</c>), or <c>LILIA_ACE</c>.</item>
+/// <item>Ace: <c>~/.local/bin/ace-puppeteer</c>, its headless runner (<c>npm i -g @daisy/ace --prefix ~/.local</c>), or <c>LILIA_ACE</c>.</item>
 /// </list>
 /// Category RequiresEpubCheck (and Nightly, so ci-local.sh's run leaves them out, as it does the TeX tests); a missing
 /// tool fails the test by name rather than passing silently. Run them with
@@ -34,25 +36,38 @@ public class EpubV2ValidationTests : IntegrationTestBase
     {
         { "academic", "3.4" }, { "academic", "3.3" }, { "academic", "3.0" },
         { "every-block-type", "3.4" }, { "arabic", "3.4" }, { "large-300", "3.4" },
+        // Piece 2 (3 Dec 2026): EPUB 2.0.1, and the pictures sample (maths KaTeX refuses, TikZ, raw LaTeX, sub-figures,
+        // table notes and groups) drawn by the real LaTeX routes.
+        { "academic", "2.0.1" }, { "every-block-type", "2.0.1" }, { "arabic", "2.0.1" }, { "large-300", "2.0.1" },
+        { "pictures", "3.4" }, { "pictures", "3.3" }, { "pictures", "3.0" }, { "pictures", "2.0.1" },
     };
 
-    private async Task<string> WriteSampleAsync(string sample, string version)
+    private async Task<string> WriteSampleAsync(string sample, string version) => (await ExportSampleAsync(sample, version)).Path;
+
+    private async Task<(string Path, EpubV2ExportResult Result, EpubV2Target Target)> ExportSampleAsync(string sample, string version)
     {
         await using var db = CreateDbContext();
         var catalog = await EpubV2CatalogProvider.LoadAsync(db);
+        // The real pictures: Lilia's LaTeX routes (TeX, dvisvgm, pdftocairo), as the API wires them.
+        using var scope = Fixture.Factory.Services.CreateScope();
+        var pictures = scope.ServiceProvider.GetRequiredService<IEpubV2PictureRenderer>();
         var source = sample switch
         {
             "academic" => new InMemoryEpubSource(EpubV2Fixtures.Doc(labelNumbers: EpubV2Fixtures.LabelNumbersJson), EpubV2Fixtures.Academic(), EpubV2Fixtures.Entries()),
             "every-block-type" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Every block type"), EpubV2Fixtures.EveryBlockType()),
             "arabic" => new InMemoryEpubSource(EpubV2Fixtures.Doc("كتاب", "auto"), EpubV2Fixtures.Arabic()),
+            "pictures" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Pictures and Tables"), EpubV2Fixtures.PicturesAndTables()),
             _ => new InMemoryEpubSource(EpubV2Fixtures.Doc("A Long Book"), EpubV2Fixtures.Large(300)),
         };
-        var (epub, result) = await EpubV2ExportTests.ExportAsync(catalog, source, version);
+        var (epub, result) = await EpubV2ExportTests.ExportAsync(catalog, source, version, pictures: pictures);
         Directory.CreateDirectory(OutDir);
         var path = Path.Combine(OutDir, $"{sample}-epub-{version}.epub");
         await File.WriteAllBytesAsync(path, epub);
         foreach (var w in result.Warnings) _out.WriteLine("export warning: " + w);
-        return path;
+        _out.WriteLine($"{result.Pictures} pictures drawn");
+        if (sample == "pictures")
+            result.Pictures.Should().BeGreaterThanOrEqualTo(4, "TeX draws the two formulas KaTeX refuses (\\sideset, \\idotsint), the TikZ figure and the raw LaTeX: the checkers see real pictures");
+        return (path, result, EpubV2Target.Resolve(catalog, version, out _)!);
     }
 
     [Theory]
@@ -85,9 +100,11 @@ public class EpubV2ValidationTests : IntegrationTestBase
     [InlineData("academic", "3.4")]
     [InlineData("arabic", "3.4")]
     [InlineData("every-block-type", "3.4")]
+    [InlineData("pictures", "3.4")]
     public async Task Ace_finds_no_serious_or_critical_violation(string sample, string version)
     {
-        var ace = Tool("LILIA_ACE", Path.Combine(Home, ".local/bin/ace"));
+        // Ace's headless runner (piece 2): the Electron one ("ace") needs an X display, which a service or CI run hasn't.
+        var ace = Tool("LILIA_ACE", Path.Combine(Home, ".local/bin/ace-puppeteer"));
         var epub = await WriteSampleAsync(sample, version);
         var dir = Path.Combine(OutDir, $"ace-{sample}-{version}");
         var (code, output) = await RunAsync(ace, "-f", "-s", "-o", dir, epub);
@@ -116,6 +133,47 @@ public class EpubV2ValidationTests : IntegrationTestBase
 
         violations.Where(v => v.Impact is "serious" or "critical").Select(v => $"{v.Impact} {v.Rule} ({v.Where})")
             .Should().BeEmpty($"Ace reports no serious or critical violation on the {sample} sample");
+    }
+
+    /// <summary>
+    /// The gate (piece 2) on real files: a good file passes both checkers; the same file with an element XHTML doesn't
+    /// have, put inside one paragraph, is refused, and the finding names that paragraph's block and is recorded.
+    /// </summary>
+    [Fact]
+    public async Task The_gate_passes_a_good_file_and_refuses_a_broken_one_naming_its_block()
+    {
+        var gate = new EpubV2Gate(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+            Fixture.Factory.Services.GetRequiredService<IServiceScopeFactory>(), Microsoft.Extensions.Logging.Abstractions.NullLogger<EpubV2Gate>.Instance);
+        var (path, result, target) = await ExportSampleAsync("academic", "3.4");
+        var good = await gate.CheckAsync(path, result, target);
+        foreach (var f in good.Findings) _out.WriteLine($"good: {f.Tool} {f.Severity} {f.Id} {f.Message} ({f.File}:{f.Line}, block {f.Block} {f.BlockType})");
+        good.Unavailable.Should().BeNull();
+        good.Passed.Should().BeTrue();
+        good.Tools.Keys.Should().BeEquivalentTo(new[] { "epubcheck", "ace" });
+
+        // Break one paragraph: rewrite the file with an unknown element inside it.
+        var broken = Path.Combine(OutDir, "academic-broken-epub-3.4.epub");
+        File.Delete(broken);
+        using (var input = System.IO.Compression.ZipFile.OpenRead(path))
+        using (var output = System.IO.Compression.ZipFile.Open(broken, System.IO.Compression.ZipArchiveMode.Create))
+            foreach (var entry in input.Entries)
+            {
+                using var r = new StreamReader(entry.Open());
+                var text = await r.ReadToEndAsync();
+                if (entry.FullName == "EPUB/ch002.xhtml") text = text.Replace("<strong>bold</strong>", "<strong><blink>bold</blink></strong>");
+                var e = output.CreateEntry(entry.FullName, entry.FullName == "mimetype" ? System.IO.Compression.CompressionLevel.NoCompression : System.IO.Compression.CompressionLevel.Optimal);
+                await using var w = new StreamWriter(e.Open(), new System.Text.UTF8Encoding(false));
+                await w.WriteAsync(text);
+            }
+        var bad = await gate.CheckAsync(broken, result, target);
+        foreach (var f in bad.Findings) _out.WriteLine($"broken: {f.Tool} {f.Severity} {f.Id} {f.Message} ({f.File}:{f.Line}, block {f.Block} {f.BlockType} {f.Construct})");
+        bad.Passed.Should().BeFalse();
+        bad.Findings.Should().Contain(f => f.Tool == "epubcheck" && f.Blocks && f.BlockType == "paragraph" && f.Block == 4,
+            "the error is placed on the paragraph that holds it");
+
+        await using var db = CreateDbContext();
+        (await db.EpubConstructFindings.AsNoTracking().AnyAsync(f => f.Tool == "epubcheck" && f.BlockType == "paragraph" && f.VersionSlug == "epub-3.4"))
+            .Should().BeTrue("findings are recorded against the catalog");
     }
 
     private static string Tool(string env, string fallback)

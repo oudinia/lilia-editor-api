@@ -403,24 +403,34 @@ public sealed class EpubV2InlineWriter
         }
     }
 
-    private EpubInlineMapping? Row(string key)
+    private EpubInlineMapping? Row(string key, bool properties = true)
     {
         if (!_ctx.Catalog.Inlines.TryGetValue(key, out var row)) return null;
         _ctx.InlineMarksUsed.Add(key);
-        foreach (var p in row.ManifestProperties) if (_ctx.Target.ManifestProperty(p)) _ctx.Properties.Add(p);
+        if (properties) AddProperties(row);
         return row;
     }
+
+    private void AddProperties(EpubInlineMapping row)
+    {
+        foreach (var p in row.ManifestProperties) if (_ctx.Target.ManifestProperty(p)) _ctx.Properties.Add(p);
+    }
+
+    /// <summary>The element an inline row writes for the target (its EPUB 2 element in EPUB 2), or null.</summary>
+    private string? ElementOf(EpubInlineMapping row) => _ctx.Target.Element(_ctx.Target.InlineElementId(row));
 
     private async Task WriteMarkAsync(EpubV2InlineMark m, StringBuilder sb, bool inNote)
     {
         var row = Row(m.MarkKey);
-        var element = row is null ? null : _ctx.Target.Element(row.ElementId);
+        var element = row is null ? null : ElementOf(row);
         if (element is null)
         {
             await WriteAsync(m.Children, sb, inNote);
             return;
         }
         sb.Append('<').Append(element);
+        // A mark whose older-readers element is a plain span keeps its meaning as a class (EPUB 2: span class=underline).
+        if (element == "span" && _ctx.Catalog.Construct(row!.ElementId)?.Name != "span") sb.Append(" class=\"").Append(EpubV2Xml.Attr(m.MarkKey)).Append('"');
         AppendSemantics(sb, row!.EpubTypeId, row.AriaRoleId);
         if (m.MarkKey == "code" && _ctx.Target.Attribute("translate")) sb.Append(" translate=\"no\"");
         sb.Append('>');
@@ -434,29 +444,63 @@ public sealed class EpubV2InlineWriter
         if (_ctx.Target.Semantic(role) is { } r) sb.Append(" role=\"").Append(r).Append('"');
     }
 
+    /// <summary>
+    /// A formula. MathML from KaTeX when the target has MathML (its <c>alttext</c> the LaTeX). Otherwise, or when KaTeX
+    /// can't write it, the <c>math</c> construct's fallback from the catalog: <c>altimg</c> is a picture of the formula
+    /// from Lilia's LaTeX (SVG in EPUB 3, PNG in EPUB 2, whose catalog form is "a PNG of the formula") with the LaTeX as
+    /// alt text, or for EPUB 2 a simple formula as text (<see cref="EpubV2MathText"/>); <c>alttext</c> (or no picture)
+    /// is the LaTeX as text, with a warning (piece 2, 3 Dec 2026; piece 1 had only the text).
+    /// </summary>
     public async Task WriteMathAsync(string tex, bool display, StringBuilder sb)
     {
-        var row = Row("math");
+        var row = Row("math", properties: false);
+        var construct = row is null ? null : _ctx.Catalog.Construct(row.ElementId);
         var element = row is null ? null : _ctx.Target.Element(row.ElementId);
         tex = tex.Trim();
+        var mathml = await _ctx.Math.ToMathMLAsync(tex, display, _ctx.Macros);
+        if (element is not null && mathml is not null)
+        {
+            _ctx.HasMath = true;
+            AddProperties(row!);
+            if (!_ctx.Target.Attribute("alttext")) mathml = Regex.Replace(mathml, @"\salttext=""[^""]*""", "");
+            sb.Append(mathml);
+            return;
+        }
+
+        if (construct?.Fallback == "altimg")
+        {
+            // EPUB 2: a simple formula reads as text; a formula with structure becomes a picture.
+            if (element is null && EpubV2MathText.TryXhtml(mathml) is { } text)
+            {
+                sb.Append(text);
+                return;
+            }
+            if (await _ctx.PictureAsync(tex, display) is { } picture)
+            {
+                _ctx.Images++;
+                var style = picture.HeightEm is { } em && !display
+                    ? $"height:{em.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}em;vertical-align:middle" : null;
+                sb.Append(EpubV2Tokens.T("img", System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    src = picture.DataUri, alt = tex, cls = display ? "math-image display" : "math-image", style,
+                })));
+                return;
+            }
+        }
+
         if (element is null)
         {
-            // The target has no MathML: the construct's fallback is its alt text, the LaTeX.
+            // No MathML and no picture: the LaTeX as text.
+            _ctx.Warn($"maths kept as LaTeX text (no picture could be made): {Short(tex)}");
             sb.Append("<code class=\"tex\">").Append(EpubV2Xml.Text(tex)).Append("</code>");
             return;
         }
         _ctx.HasMath = true;
-        var mathml = await _ctx.Math.ToMathMLAsync(tex, display, _ctx.Macros);
-        if (!_ctx.Target.Attribute("alttext") && mathml is not null)
-            mathml = Regex.Replace(mathml, @"\salttext=""[^""]*""", "");
-        if (mathml is null)
-        {
-            _ctx.Warn($"maths kept as LaTeX text (MathML conversion failed): {Short(tex)}");
-            var alt = _ctx.Target.Attribute("alttext") ? $" alttext=\"{EpubV2Xml.Attr(tex)}\"" : "";
-            mathml = $"<math xmlns=\"http://www.w3.org/1998/Math/MathML\"{alt}{(display ? " display=\"block\"" : "")}>" +
-                     $"<semantics><mtext>{EpubV2Xml.Text(tex)}</mtext><annotation encoding=\"application/x-tex\">{EpubV2Xml.Text(tex)}</annotation></semantics></math>";
-        }
-        sb.Append(mathml);
+        AddProperties(row!);
+        _ctx.Warn($"maths kept as LaTeX text (MathML conversion failed): {Short(tex)}");
+        var alt = _ctx.Target.Attribute("alttext") ? $" alttext=\"{EpubV2Xml.Attr(tex)}\"" : "";
+        sb.Append($"<math xmlns=\"http://www.w3.org/1998/Math/MathML\"{alt}{(display ? " display=\"block\"" : "")}>" +
+                  $"<semantics><mtext>{EpubV2Xml.Text(tex)}</mtext><annotation encoding=\"application/x-tex\">{EpubV2Xml.Text(tex)}</annotation></semantics></math>");
     }
 
     private static string Short(string s) => s.Length <= 60 ? s : s[..57] + "...";
@@ -464,7 +508,7 @@ public sealed class EpubV2InlineWriter
     private async Task WriteLinkAsync(EpubV2InlineLink l, StringBuilder sb, bool inNote)
     {
         var row = Row("href");
-        var element = row is null ? null : _ctx.Target.Element(row.ElementId);
+        var element = row is null ? null : ElementOf(row);
         var url = l.Url.Trim();
         var safe = Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto";
         if (element is null || !safe)
@@ -491,7 +535,7 @@ public sealed class EpubV2InlineWriter
     {
         var n = ++_ctx.NoteCount;
         var refRow = Row("footnote");
-        var a = refRow is null ? null : _ctx.Target.Element(refRow.ElementId);
+        var a = refRow is null ? null : ElementOf(refRow);
         var id = EpubV2Tokens.T("id", $"fn{n}");
         var refId = EpubV2Tokens.T("id", $"fnref{n}");
         var number = EpubV2Tokens.T("fn", n.ToString());
@@ -503,7 +547,8 @@ public sealed class EpubV2InlineWriter
         }
 
         var noteRow = _ctx.Catalog.Mapping("footnote", "");
-        var aside = noteRow is null ? null : _ctx.Target.Element(noteRow.ElementId);
+        // EPUB 2: the row's EPUB 2 element (a div), a linked endnote (its epub2 writer, "endnote": no epub:type there).
+        var aside = noteRow is null ? null : _ctx.Target.Element(_ctx.Target.RowElementId(noteRow));
         var notes = _ctx.Notes;
         var wrapper = aside ?? "div";
         notes.Append('<').Append(wrapper).Append(" class=\"footnote\" id=\"").Append(id).Append('"');

@@ -28,14 +28,18 @@ public sealed class EpubV2Target
         Spec = spec;
     }
 
+    /// <summary>EPUB 2.0.1 (an OPF 2.0 package, XHTML 1.1 pages, an NCX, no MathML or epub:type): the older-readers file.</summary>
+    public bool IsEpub2 => Spec.PackageVersion == "2.0";
+
     /// <summary>
-    /// The target named by <paramref name="requested"/> ("3.4", "epub-3.3", "3.0"), or the catalog's default. Piece 1
-    /// writes EPUB 3 packages only (package version 3.0, which every 3.x writes); EPUB 2.0.1 is refused with a reason.
+    /// The target named by <paramref name="requested"/> ("3.4", "epub-3.3", "3.0", "2.0.1"), or the catalog's default:
+    /// the newest EPUB 3 version marked as an export target. Piece 2 (3 Dec 2026) writes EPUB 2.0.1 too.
     /// </summary>
     public static EpubV2Target? Resolve(EpubV2Catalog catalog, string? requested, out string? error)
     {
         error = null;
-        var epub3 = catalog.Versions.Values.Where(v => v.Family == "epub" && v.PackageVersion == "3.0").ToList();
+        var packages = catalog.Versions.Values.Where(v => v.Family == "epub" && v.PackageVersion is "3.0" or "2.0").ToList();
+        var epub3 = packages.Where(v => v.PackageVersion == "3.0").ToList();
         EpubSpecVersion? spec;
         if (string.IsNullOrWhiteSpace(requested))
         {
@@ -46,20 +50,26 @@ public sealed class EpubV2Target
         {
             var slug = requested.Trim().ToLowerInvariant();
             if (!slug.StartsWith("epub-", StringComparison.Ordinal)) slug = "epub-" + slug;
-            if (!catalog.Versions.TryGetValue(slug, out spec))
+            if (!catalog.Versions.TryGetValue(slug, out spec) || !packages.Contains(spec))
             {
-                error = $"Unknown EPUB version '{requested}'. Known: {string.Join(", ", epub3.OrderBy(v => v.SortOrder).Select(v => v.Slug[5..]))}.";
-                return null;
-            }
-            if (spec.Family != "epub" || spec.PackageVersion != "3.0")
-            {
-                error = $"{spec.Title} isn't written yet: this export writes EPUB 3 ({string.Join(", ", epub3.OrderBy(v => v.SortOrder).Select(v => v.Slug[5..]))}).";
+                error = $"Unknown EPUB version '{requested}'. Known: {string.Join(", ", packages.OrderBy(v => v.SortOrder).Select(v => v.Slug[5..]))}.";
                 return null;
             }
         }
         if (spec is null) { error = "The EPUB catalog has no EPUB 3 version."; return null; }
         return new EpubV2Target(catalog, spec);
     }
+
+    /// <summary>The outer element construct a block row writes for this target: the row's EPUB 2 element in EPUB 2
+    /// (<c>section</c> → <c>div</c>), its own otherwise.</summary>
+    public Guid? RowElementId(EpubBlockMapping row) => IsEpub2 && row.Epub2ElementId is { } e2 ? e2 : row.ElementId;
+
+    /// <summary>The element construct an inline mark writes for this target (its EPUB 2 element in EPUB 2).</summary>
+    public Guid? InlineElementId(EpubInlineMapping row) => IsEpub2 && row.Epub2ElementId is { } e2 ? e2 : row.ElementId;
+
+    /// <summary>A row this target writes nothing for: dropped, or dropped in EPUB 2 by its EPUB 2 writer
+    /// (<c>epub2_template_key = drop</c>: the contents block, whose job the NCX does).</summary>
+    public bool Drops(EpubBlockMapping row) => row.Disposition == "drop" || IsEpub2 && row.Epub2TemplateKey == "drop";
 
     public string? Status(EpubConstruct? c) => c is null ? null : Catalog.Status(c.Id, Slug);
 

@@ -33,6 +33,8 @@ public class EpubCatalogIntegrityTests : IntegrationTestBase
         "heading", "paragraph", "equation", "figure", "table", "code", "list", "blockquote", "verse", "theorem",
         "abstract", "title-page", "bibliography", "toc", "page-marker", "note", "algorithm", "callout",
         "section-wrapper", "aside", "cover", "file-break", "rule",
+        // EPUB v2 export, piece 2 (3 Dec 2026): the embed block's writer (raw LaTeX drawn as a picture), registered.
+        "latex-picture",
     };
 
     /// <summary>EPUB 2 writers that replace the EPUB 3 one: no MathML, no pop-up notes, or nothing at all.</summary>

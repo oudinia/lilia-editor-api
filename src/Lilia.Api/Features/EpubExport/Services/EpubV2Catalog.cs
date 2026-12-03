@@ -32,12 +32,18 @@ public sealed class EpubV2Catalog
 
     public EpubV2Catalog(
         IEnumerable<EpubSpecVersion> versions, IEnumerable<EpubConstruct> constructs, IEnumerable<EpubConstructSupport> support,
-        IEnumerable<EpubBlockMapping> blocks, IEnumerable<EpubInlineMapping> inlines, IEnumerable<EpubMetadataRule> rules)
+        IEnumerable<EpubBlockMapping> blocks, IEnumerable<EpubInlineMapping> inlines, IEnumerable<EpubMetadataRule> rules,
+        IEnumerable<EpubConstructFinding>? avoided = null)
     {
         Versions = versions.ToDictionary(v => v.Slug, StringComparer.Ordinal);
         Constructs = constructs.ToDictionary(c => c.Id);
         _byName = Constructs.Values.ToDictionary(c => (c.Kind, c.Name));
         _support = support.ToDictionary(s => (s.ConstructId, s.VersionSlug), s => s.Status);
+        // Piece 2: a construct a checker's finding marks "avoid" for a version is absent from it, so its fallback is
+        // written instead (the owner's "findings stop them being offered"). It changes the hash, so no cached
+        // fragment written with it is served again.
+        foreach (var f in avoided ?? Enumerable.Empty<EpubConstructFinding>())
+            if (f.Status == "avoid" && f.ConstructId is { } id) _support.Remove((id, f.VersionSlug));
         BlockMappings = blocks.OrderBy(b => b.BlockType, StringComparer.Ordinal).ThenBy(b => b.Variant, StringComparer.Ordinal).ToList();
         _blocks = BlockMappings.ToDictionary(b => (b.BlockType, b.Variant));
         Inlines = inlines.ToDictionary(i => i.MarkKey, StringComparer.Ordinal);
@@ -126,6 +132,7 @@ public sealed class EpubV2CatalogProvider
         var blocks = await db.EpubBlockMappings.AsNoTracking().ToListAsync(ct);
         var inlines = await db.EpubInlineMappings.AsNoTracking().ToListAsync(ct);
         var rules = await db.EpubMetadataRules.AsNoTracking().ToListAsync(ct);
-        return new EpubV2Catalog(versions, constructs, support, blocks, inlines, rules);
+        var avoided = await db.EpubConstructFindings.AsNoTracking().Where(f => f.Status == "avoid" && f.ConstructId != null).ToListAsync(ct);
+        return new EpubV2Catalog(versions, constructs, support, blocks, inlines, rules, avoided);
     }
 }
