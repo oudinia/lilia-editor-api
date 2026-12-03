@@ -23,6 +23,8 @@ public static class EpubExportV2Registration
         // starts nothing: a compile or a checker runs only inside an export.
         services.AddScoped<IEpubV2PictureRenderer, EpubV2LatexPictures>();
         services.AddSingleton<EpubV2Gate>();
+        // 3 Dec 2026: exports that outlive their request (202 + Retry-After while a long book is made and checked).
+        services.AddSingleton<EpubV2ExportJobs>();
         return services;
     }
 }

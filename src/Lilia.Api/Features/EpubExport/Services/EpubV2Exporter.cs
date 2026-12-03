@@ -17,6 +17,13 @@ public sealed record EpubV2ExportResult(
 
     /// <summary>Pictures drawn by Lilia's LaTeX for this export (maths fallback, TikZ, raw LaTeX).</summary>
     public int Pictures { get; init; }
+
+    /// <summary>
+    /// Where the time went, in milliseconds (3 Dec 2026, the big-book timeout): the passes by wall clock
+    /// (<c>outline</c>, <c>write</c>, <c>package</c>), and inside them the summed time of the maths conversions
+    /// (<c>maths</c>, with <c>formulas</c> their count) and the pictures' compiles (<c>pictures</c>).
+    /// </summary>
+    public IReadOnlyDictionary<string, long> Timings { get; init; } = new Dictionary<string, long>();
 }
 
 /// <summary>One block's place in the book: its file, its first and last line there (1-based), its row and what it wrote.</summary>
@@ -45,6 +52,7 @@ public sealed class EpubV2Exporter
     private readonly ILogger<EpubV2Exporter> _logger;
     private readonly IEpubV2PictureRenderer? _pictures;
     private readonly int _maxPictures;
+    private readonly int _prepassWorkers;
 
     public EpubV2Exporter(EpubV2CatalogProvider catalogs, IEpubV2MathConverter math, IEpubV2FragmentCache cache, ILogger<EpubV2Exporter> logger,
         IEpubV2PictureRenderer? pictures = null, IConfiguration? configuration = null)
@@ -55,6 +63,8 @@ public sealed class EpubV2Exporter
         _logger = logger;
         _pictures = pictures;
         _maxPictures = Math.Max(0, configuration?.GetValue<int?>("EpubExport:MaxPictures") ?? 300);
+        // As many as the maths converter can serve at once (its pool), at least one.
+        _prepassWorkers = Math.Clamp(configuration?.GetValue<int?>("EpubExport:PrepassWorkers") ?? (math as EpubV2KatexMath)?.Workers ?? 2, 1, 8);
     }
 
     /// <summary>The target named by <paramref name="version"/>, or why it can't be written.</summary>
@@ -70,11 +80,15 @@ public sealed class EpubV2Exporter
         var catalog = target.Catalog;
         var doc = source.Document;
 
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var timings = new Dictionary<string, long>(StringComparer.Ordinal);
+        var math = new EpubV2TimedMath(_math);
         var macros = MathMacros.ForEditor(doc.CustomPreamble);
         var parser = new EpubV2InlineParser(catalog);
         // A first renderer only routes blocks to rows for the outline (no fragment is written by it).
-        var router = new EpubV2BlockRenderer(catalog, target, _math, _cache, macros, LanguageNames.English, null);
+        var router = new EpubV2BlockRenderer(catalog, target, math, _cache, macros, LanguageNames.English, null);
         var outline = await EpubV2Outline.BuildAsync(source, router, parser, ct);
+        timings["outline"] = clock.ElapsedMilliseconds;
 
         var language = DocumentLanguage.For(new Document
         {
@@ -83,7 +97,13 @@ public sealed class EpubV2Exporter
         });
         var names = DocumentLanguage.Names(language);
         var pictures = _pictures is null ? null : new EpubV2PictureBudget(_pictures, _maxPictures);
-        var renderer = new EpubV2BlockRenderer(catalog, target, _math, _cache, macros, names, DocumentLanguage.TheoremNames(language), pictures, doc);
+        var theoremNames = DocumentLanguage.TheoremNames(language);
+        var renderer = new EpubV2BlockRenderer(catalog, target, math, _cache, macros, names, theoremNames, pictures, doc);
+        // The pre-pass (3 Dec 2026): every block written in parallel into the fragment cache, the formulas KaTeX refuses
+        // gathered and drawn together; the writing pass below then reads fragments and answers it already has.
+        var mark = clock.ElapsedMilliseconds;
+        var (prepassHits, prepassMisses) = await PrepassAsync(source, catalog, target, math, macros, names, theoremNames, pictures, doc, ct);
+        timings["prepass"] = clock.ElapsedMilliseconds - mark;
 
         var bibliography = await BibliographyAsync(source, outline, ct);
         var state = new EpubV2WriteState(target, outline, doc, names, language, bibliography, source);
@@ -146,19 +166,81 @@ public sealed class EpubV2Exporter
             await state.CloseFileAsync(zip, ct);
         }
 
+        timings["write"] = clock.ElapsedMilliseconds - timings["outline"] - timings["prepass"];
         // EPUB 2 has no navigation document: its NCX (and guide) do that job.
         if (!target.IsEpub2) WriteNav(zip, state);
         if (target.Supports("nav-type", "ncx")) WriteNcx(zip, state);
         if (target.IsEpub2) WritePackage2(zip, state);
         else WritePackage(zip, state);
 
-        _logger.LogInformation("[EpubV2] {Doc}: {Blocks} blocks, {Files} files, {Hits} fragments from cache, {Misses} written, {Warnings} warnings ({Target})",
-            doc.Id, index + 1, outline.Files.Count, renderer.Hits, renderer.Misses, state.Warnings.Count, target.Slug);
-        return new EpubV2ExportResult(target.Slug, index + 1, outline.Files.Count, renderer.Hits, renderer.Misses,
+        timings["package"] = clock.ElapsedMilliseconds - timings["outline"] - timings["prepass"] - timings["write"];
+        timings["maths"] = math.Milliseconds;
+        timings["formulas"] = math.Count;
+        timings["pictures"] = pictures?.Milliseconds ?? 0;
+        // Counted in the pre-pass, which met every block first: from the cache, or written (and cached) there.
+        _logger.LogInformation("[EpubV2] {Doc}: {Blocks} blocks, {Files} files, {Hits} fragments from cache, {Misses} written, {Warnings} warnings ({Target}) in {Ms} ms ({Timings})",
+            doc.Id, index + 1, outline.Files.Count, prepassHits, prepassMisses, state.Warnings.Count, target.Slug, clock.ElapsedMilliseconds,
+            string.Join(", ", timings.Select(t => $"{t.Key} {t.Value}")));
+        return new EpubV2ExportResult(target.Slug, index + 1, outline.Files.Count, prepassHits, prepassMisses,
             state.Warnings.Distinct().ToList(), target.Written.ToList())
         {
-            Spans = state.Spans, Pictures = pictures?.Made ?? 0,
+            Spans = state.Spans, Pictures = pictures?.Made ?? 0, Timings = timings,
         };
+    }
+
+    /// <summary>
+    /// The pre-pass (3 Dec 2026, the big-book timeout): the blocks go to <see cref="_prepassWorkers"/> renderers side by
+    /// side (one each, with its own target: a renderer isn't shared between threads), which put every fragment in the
+    /// cache and every formula's MathML in the export's memo (<see cref="EpubV2TimedMath"/>). Meanwhile the pictures
+    /// are only gathered (<see cref="EpubV2PictureBudget.Gathering"/>); a fragment waiting for one isn't cached, and is
+    /// written again by the writing pass once the pictures are drawn, together, at the end of this pass.
+    /// Returns how many blocks came from the cache and how many were written.
+    /// </summary>
+    private async Task<(int Hits, int Misses)> PrepassAsync(IEpubV2DocumentSource source, EpubV2Catalog catalog, EpubV2Target target,
+        IEpubV2MathConverter math, IReadOnlyDictionary<string, string> macros, LanguageNames names, IReadOnlyDictionary<string, string>? theoremNames,
+        EpubV2PictureBudget? pictures, EpubV2SourceDocument doc, CancellationToken ct)
+    {
+        if (pictures is not null) pictures.Gathering = true;
+        var hits = 0;
+        var misses = 0;
+        var channel = System.Threading.Channels.Channel.CreateBounded<EpubV2SourceBlock>(
+            new System.Threading.Channels.BoundedChannelOptions(_prepassWorkers * 8) { SingleWriter = true });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var workers = Enumerable.Range(0, _prepassWorkers).Select(n => Task.Run(async () =>
+        {
+            var own = EpubV2Target.Resolve(catalog, target.Slug, out _)!;
+            var r = new EpubV2BlockRenderer(catalog, own, math, _cache, macros, names, theoremNames, pictures, doc);
+            try
+            {
+                await foreach (var block in channel.Reader.ReadAllAsync(stop.Token))
+                    using (block.Content) await r.RenderAsync(block.Type, block.Content.RootElement, block.ContentHash);
+            }
+            catch
+            {
+                stop.Cancel();
+                throw;
+            }
+            finally
+            {
+                Interlocked.Add(ref hits, r.Hits);
+                Interlocked.Add(ref misses, r.Misses);
+            }
+        }, stop.Token)).ToList();
+        try
+        {
+            await foreach (var block in source.BlocksAsync(stop.Token))
+                await channel.Writer.WriteAsync(block, stop.Token);
+        }
+        finally
+        {
+            channel.Writer.TryComplete();
+            // Blocks left in the channel by a stopped pass are disposed here.
+            await Task.WhenAll(workers.Select(w => w.ContinueWith(_ => { }, TaskScheduler.Default)));
+            while (channel.Reader.TryRead(out var left)) left.Content.Dispose();
+        }
+        await Task.WhenAll(workers);
+        if (pictures is not null) await pictures.DrawGatheredAsync(macros, ct);
+        return (hits, misses);
     }
 
     private static (string Open, string Close)? OpenTagFor(EpubV2Target target, Core.Entities.Epub.EpubBlockMapping row, string id)

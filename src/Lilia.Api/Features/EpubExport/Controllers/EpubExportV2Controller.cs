@@ -7,6 +7,7 @@ using Lilia.Core.Interfaces;
 using Lilia.Infrastructure.Data;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace Lilia.Api.Features.EpubExport.Controllers;
 
@@ -22,6 +23,10 @@ namespace Lilia.Api.Features.EpubExport.Controllers;
 /// <para>The book is written to a temporary file as it is made (memory stays flat), then sent; the count of warnings
 /// (blocks shown as placeholders, maths kept as LaTeX, unknown references, links without text given their address,
 /// empty column headers written as plain cells) is in <c>X-Lilia-Epub-Warnings</c>.</para>
+///
+/// <para>Since 3 Dec 2026 the export is a job (<see cref="EpubV2ExportJobs"/>): a book not ready within
+/// <c>EpubExport:WaitSeconds</c> (60 s) is answered 202 with <c>Retry-After</c>, and the same URL asked again gives it
+/// once it is ready, so a long book with its check never meets Cloudflare's 100 s cut.</para>
 /// </summary>
 [ApiController]
 [FeatureGate("Features:EpubExportV2")]
@@ -34,9 +39,12 @@ public sealed class EpubExportV2Controller : ControllerBase
     private readonly IStorageService _storage;
     private readonly EpubV2Gate _gate;
     private readonly IConfiguration _config;
+    private readonly EpubV2ExportJobs _jobs;
 
-    public EpubExportV2Controller(EpubV2Exporter exporter, LiliaDbContext db, IStorageService storage, EpubV2Gate gate, IConfiguration config)
+    public EpubExportV2Controller(EpubV2Exporter exporter, LiliaDbContext db, IStorageService storage, EpubV2Gate gate, IConfiguration config,
+        EpubV2ExportJobs jobs)
     {
+        _jobs = jobs;
         _exporter = exporter;
         _db = db;
         _storage = storage;
@@ -63,54 +71,113 @@ public sealed class EpubExportV2Controller : ControllerBase
         if (target is null) return BadRequest(new { error = "epub_version", message = error });
 
         var user = User.FindFirst("sub")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        var source = await EpubV2DbDocumentSource.OpenAsync(_db, _storage, docId, ct, user);
-        if (source is null) return NotFound();
+        if (!await _db.Documents.AnyAsync(d => d.Id == docId, ct)) return NotFound();
         var runCheck = check ?? _config.GetValue<bool?>("EpubExport:CheckByDefault") ?? false;
 
-        var path = Path.Combine(Path.GetTempPath(), $"lilia-epub-{Guid.NewGuid():N}.epub");
-        // Shared for reading: the checkers read the file by its path while it is open.
-        var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, 64 * 1024,
+        // The export as a job (3 Dec 2026, the big-book 524): keyed by the document's version, so an edit starts a new
+        // one and asking again while it runs joins it.
+        var documentVersion = HttpContext.RequestServices.GetService<Lilia.Api.Services.DocumentVersions>() is { } versions
+            ? await versions.OfAsync(docId, ct) : null;
+        var key = $"{user}|{docId}|{documentVersion ?? DateTime.UtcNow.Ticks.ToString()}|{target.Slug}|{runCheck}";
+        var scopes = HttpContext.RequestServices.GetRequiredService<IServiceScopeFactory>();
+        var slug = target.Slug;
+        var job = _jobs.GetOrStart(key, () => RunAsync(scopes, docId, user, slug, runCheck));
+
+        var wait = TimeSpan.FromSeconds(Math.Clamp(_config.GetValue<double?>("EpubExport:WaitSeconds") ?? 60, 0, 90));
+        if (!job.IsCompleted && (wait <= TimeSpan.Zero || await Task.WhenAny(job, Task.Delay(wait, ct)) != job))
+        {
+            Response.Headers.RetryAfter = EpubV2ExportJobs.RetryAfterSeconds.ToString();
+            Response.Headers.CacheControl = "no-store";
+            return StatusCode(StatusCodes.Status202Accepted, new
+            {
+                status = "preparing",
+                message = runCheck ? "Your EPUB is still being made and checked. A long book takes a minute or two." : "Your EPUB is still being made.",
+                retryAfterSeconds = EpubV2ExportJobs.RetryAfterSeconds,
+            });
+        }
+        var outcome = await job;
+        // Exactly one caller takes a finished book; another arriving at the same moment starts the export again.
+        if (!_jobs.Take(key, job)) return await Export(docId, version, check, ct);
+        outcome.Error?.Throw();
+        foreach (var (name, value) in outcome.Headers) Response.Headers[name] = value;
+        if (outcome.Status is { } status)
+        {
+            outcome.Discard();
+            return StatusCode(status, outcome.Body);
+        }
+        var file = new FileStream(outcome.Path!, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 64 * 1024,
             FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+        return File(file, "application/epub+zip", outcome.FileName);
+    }
+
+    /// <summary>One export (and its check) in a scope of its own, outside the request: the book in a temp file, or the answer to give.</summary>
+    private static async Task<EpubV2JobOutcome> RunAsync(IServiceScopeFactory scopes, Guid docId, string? user, string slug, bool runCheck)
+    {
+        Lilia.Engines.CompileSlots.Detach();
+        await using var scope = scopes.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var exporter = sp.GetRequiredService<EpubV2Exporter>();
+        var (target, error) = await exporter.ResolveTargetAsync(slug);
+        if (target is null) return new EpubV2JobOutcome { Status = StatusCodes.Status400BadRequest, Body = new { error = "epub_version", message = error } };
+        var source = await EpubV2DbDocumentSource.OpenAsync(sp.GetRequiredService<LiliaDbContext>(), sp.GetRequiredService<IStorageService>(), docId, default, user);
+        if (source is null) return new EpubV2JobOutcome { Status = StatusCodes.Status404NotFound, Body = new { error = "not_found" } };
+
+        var path = Path.Combine(Path.GetTempPath(), $"lilia-epub-{Guid.NewGuid():N}.epub");
+        var headers = new Dictionary<string, string>(StringComparer.Ordinal);
         try
         {
-            var result = await _exporter.ExportAsync(source, target, file, ct);
-            await file.FlushAsync(ct);
-            Response.Headers["X-Lilia-Epub-Version"] = result.Target;
-            Response.Headers["X-Lilia-Epub-Warnings"] = result.Warnings.Count.ToString();
+            EpubV2ExportResult result;
+            // Shared for reading: the checkers read the file by its path while it is open.
+            await using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, 64 * 1024, FileOptions.Asynchronous))
+            {
+                result = await exporter.ExportAsync(source, target, file);
+                await file.FlushAsync();
+            }
+            headers["X-Lilia-Epub-Version"] = result.Target;
+            headers["X-Lilia-Epub-Warnings"] = result.Warnings.Count.ToString();
+            headers["X-Lilia-Epub-Seconds"] = (result.Timings.Where(t => t.Key is "outline" or "prepass" or "write" or "package").Sum(t => t.Value) / 1000.0)
+                .ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
             if (runCheck)
             {
-                var report = await _gate.CheckAsync(path, result, target, ct);
+                var report = await sp.GetRequiredService<EpubV2Gate>().CheckAsync(path, result, target);
                 if (report.Unavailable is { } why)
                 {
-                    await file.DisposeAsync();
-                    return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "epub_check_unavailable", message = why, version = result.Target });
+                    System.IO.File.Delete(path);
+                    return new EpubV2JobOutcome
+                    {
+                        Headers = headers, Status = StatusCodes.Status503ServiceUnavailable,
+                        Body = new { error = "epub_check_unavailable", message = why, version = result.Target },
+                    };
                 }
                 if (!report.Passed)
                 {
-                    await file.DisposeAsync();
-                    return UnprocessableEntity(new
+                    System.IO.File.Delete(path);
+                    return new EpubV2JobOutcome
                     {
-                        error = "epub_check_failed",
-                        message = $"The EPUB was made but didn't pass the checks ({report.Errors} blocking, {report.Warnings} other): it isn't offered.",
-                        version = result.Target, tools = report.Tools, errors = report.Errors, warnings = report.Warnings,
-                        findings = report.Findings.Select(f => new
+                        Headers = headers, Status = StatusCodes.Status422UnprocessableEntity,
+                        Body = new
                         {
-                            f.Tool, f.Severity, f.Id, f.Message, f.File, f.Line, f.Block, f.BlockId, f.BlockType, f.Variant, f.Construct, blocking = f.Blocks,
-                        }),
-                    });
+                            error = "epub_check_failed",
+                            message = $"The EPUB was made but didn't pass the checks ({report.Errors} blocking, {report.Warnings} other): it isn't offered.",
+                            version = result.Target, tools = report.Tools, errors = report.Errors, warnings = report.Warnings,
+                            findings = report.Findings.Select(f => new
+                            {
+                                f.Tool, f.Severity, f.Id, f.Message, f.File, f.Line, f.Block, f.BlockId, f.BlockType, f.Variant, f.Construct, blocking = f.Blocks,
+                            }),
+                        },
+                    };
                 }
-                Response.Headers["X-Lilia-Epub-Check"] = "passed";
-                Response.Headers["X-Lilia-Epub-Check-Warnings"] = report.Warnings.ToString();
-                Response.Headers["X-Lilia-Epub-Check-Tools"] = string.Join("; ", report.Tools.Select(t => $"{t.Key}={t.Value}"));
+                headers["X-Lilia-Epub-Check"] = "passed";
+                headers["X-Lilia-Epub-Check-Warnings"] = report.Warnings.ToString();
+                headers["X-Lilia-Epub-Check-Tools"] = string.Join("; ", report.Tools.Select(t => $"{t.Key}={t.Value}"));
             }
-            else Response.Headers["X-Lilia-Epub-Check"] = "not-run";
-            file.Position = 0;
+            else headers["X-Lilia-Epub-Check"] = "not-run";
             var name = Regex.Replace(source.Document.Title, @"[\\/:*?""<>|\x00-\x1F]", "_").Trim();
-            return File(file, "application/epub+zip", (name.Length == 0 ? "document" : name) + ".epub");
+            return new EpubV2JobOutcome { Path = path, Headers = headers, FileName = (name.Length == 0 ? "document" : name) + ".epub" };
         }
         catch
         {
-            await file.DisposeAsync();
+            try { System.IO.File.Delete(path); } catch { /* a temp file */ }
             throw;
         }
     }

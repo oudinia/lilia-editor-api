@@ -201,6 +201,54 @@ public static class EpubV2Fixtures
         return blocks;
     }
 
+    /// <summary>The calculus book's maths macros (as a LaTeX import keeps them in the preamble).</summary>
+    public const string CalculusPreamble = """
+        \newcommand{\Dx}{\dfrac{d}{dx}}
+        \newcommand{\dd}{\,d}
+        \newcommand{\half}{\tfrac{1}{2}}
+        \newcommand{\deriv}[2]{\frac{d#1}{d#2}}
+        """;
+
+    /// <summary>
+    /// A synthetic book shaped like the tester's calculus primer (3 Dec 2026): n blocks, a chapter every 80, a section
+    /// every 16, paragraphs with three inline formulas, display equations about one block in four, a table with maths
+    /// every 70, a list now and then, and every 90th equation one KaTeX refuses (LaTeX draws it). Every formula holds its
+    /// block's number, so neither KaTeX's nor the fragment cache helps: a cold export.
+    /// </summary>
+    public static List<(string, string)> CalculusBook(int n)
+    {
+        var blocks = new List<(string, string)> { ("title", J(new { title = "A Calculus Primer", author = "Tester" })), ("tableOfContents", J(new { })) };
+        for (var i = 1; blocks.Count < n; i++)
+        {
+            if (i % 80 == 1) blocks.Add(("heading", J(new { text = $"Chapter {i / 80 + 1}: on growing $x^{{{i}}}$", level = 1, label = $"chap:c{i / 80 + 1}" })));
+            else if (i % 16 == 0) blocks.Add(("heading", J(new { text = $"Section {i}", level = 2 })));
+            else if (i % 90 == 45) blocks.Add(("equation", J(new { latex = $@"\sideset{{}}{{'}}\sum_{{n<{i}}} a_n", equationMode = "display" })));
+            else if (i % 70 == 35) blocks.Add(("table", J(new
+            {
+                headers = new[] { "$x$", "$y$", $"$\\deriv{{y}}{{x}}$" },
+                rows = new[] { new[] { $"${i}$", $"${i}^2$", $"$2\\cdot {i}$" }, new[] { $"$\\sqrt{{{i}}}$", "$x^{1/2}$", $"$\\frac{{1}}{{2\\sqrt{{{i}}}}}$" } },
+                caption = $"Growth at {i}",
+            })));
+            else if (i % 4 == 0) blocks.Add(("equation", J(new
+            {
+                latex = (i % 3) switch
+                {
+                    0 => $@"\Dx \left( x^{{{i}}} \right) = {i} x^{{{i - 1}}}",
+                    1 => $@"\int_0^{{{i}}} x^2 \dd x = \frac{{{i}^3}}{{3}}",
+                    _ => $@"y + dy = (x + dx)^{{{i}}} = x^{{{i}}} + {i} x^{{{i - 1}}} \cdot dx + \frac{{{i}({i}-1)}}{{1 \cdot 2}} x^{{{i - 2}}} (dx)^2 + \cdots",
+                },
+                equationMode = "display",
+            })));
+            else if (i % 23 == 0) blocks.Add(("list", J(new { items = new[] { $"if $y = x^{{{i}}}$, then $\\deriv{{y}}{{x}} = {i}x^{{{i - 1}}}$", $"and $\\half a t^{{{i}}}$ grows" } })));
+            else blocks.Add(("paragraph", J(new
+            {
+                text = $"Let us take $y = x^{{{i}}}$ and let $x$ grow a little, to $x + dx$; then $\\frac{{dy}}{{dx}} = {i} x^{{{i - 1}}}$, " +
+                       $"which, for small things like $(dx)^2 = \\half \\cdot 10^{{-{i % 9 + 2}}}$, we may neglect. See Chapter~(chap:c{i / 80 + 1}).",
+            })));
+        }
+        return blocks;
+    }
+
     /// <summary>Every XHTML file of an EPUB, by name, parsed (throws on malformed XML).</summary>
     public static Dictionary<string, XDocument> Xhtml(byte[] epub)
     {

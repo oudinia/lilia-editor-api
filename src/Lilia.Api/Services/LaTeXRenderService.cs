@@ -66,6 +66,18 @@ public interface ILaTeXRenderService
     Task<byte[]> RenderToPngAsync(string latex, int dpi = 150, int timeout = 30);
     Task<byte[]> RenderBlockToPngAsync(string latexFragment, string? preamble = null, int dpi = 150);
     Task<string> RenderToSvgAsync(string latexFragment, bool displayMode = true);
+
+    /// <summary>
+    /// Many formulas in one compile (EPUB v2 export, 3 Dec 2026: a picture each cost a compile of about 1.5 s, so a
+    /// book's 20 formulas KaTeX refuses took 30 s). Each entry is maths-mode source as written to the page
+    /// (<c>$x$</c>, <c>$\displaystyle x$</c>); <paramref name="preamble"/> holds the macros they use. One SVG per
+    /// formula, in order. Throws when the compile fails (one bad formula fails the run: the caller splits the list).
+    /// </summary>
+    Task<string[]> RenderFormulasToSvgAsync(IReadOnlyList<string> formulas, string? preamble = null);
+
+    /// <summary>The same as <see cref="RenderFormulasToSvgAsync"/>, as PNGs at <paramref name="dpi"/> (pdflatex, then pdftoppm).</summary>
+    Task<byte[][]> RenderFormulasToPngAsync(IReadOnlyList<string> formulas, string? preamble = null, int dpi = 200);
+
     Task<LatexValidationResult> ValidateAsync(string latex);
     Task<LatexValidationResult> ValidateAsync(string latex, string engine);
 
@@ -361,6 +373,84 @@ public class LaTeXRenderService : ILaTeXRenderService
         fullSource += "\\begin{document}\n" + latexFragment + "\n\\end{document}\n";
 
         return await RenderToPngAsync(fullSource, dpi, 15);
+    }
+
+    /// <summary>One page per formula: standalone's <c>multi</c> makes each <c>liliaformula</c> a page cropped to it.</summary>
+    internal static string FormulasSource(IReadOnlyList<string> formulas, string? preamble)
+    {
+        var sb = new StringBuilder(MinimalPreamble.Replace("[preview,border=2pt]", "[preview,border=2pt,multi=liliaformula]"));
+        if (!string.IsNullOrEmpty(preamble)) sb.Append(preamble).Append('\n');
+        sb.Append("\\newenvironment{liliaformula}{}{}\n\\begin{document}\n");
+        foreach (var f in formulas) sb.Append("\\begin{liliaformula}").Append(f).Append("\\end{liliaformula}\n");
+        sb.Append("\\end{document}\n");
+        return sb.ToString();
+    }
+
+    public async Task<string[]> RenderFormulasToSvgAsync(IReadOnlyList<string> formulas, string? preamble = null)
+    {
+        if (formulas.Count == 0) return Array.Empty<string>();
+        using var slot = await Lilia.Engines.CompileSlots.EnterAsync();
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"lilia-svgs-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var fullSource = FormulasSource(formulas, preamble);
+            Lilia.Engines.TexSafety.TexSourceGuard.ThrowIfUnsafe(fullSource);
+            var texPath = Path.Combine(tmpDir, "formulas.tex");
+            var dviPath = Path.Combine(tmpDir, "formulas.dvi");
+            await File.WriteAllTextAsync(texPath, fullSource);
+            var timeout = Math.Clamp(10 + formulas.Count / 10, 10, 60);
+            var (exitCode, _, stderr) = await RunProcessAsync("latex",
+                $"-interaction=nonstopmode -halt-on-error --no-shell-escape -output-directory {tmpDir} {texPath}", tmpDir, timeout);
+            if (exitCode != 0 || !File.Exists(dviPath))
+                throw new InvalidOperationException($"LaTeX compilation failed: {(stderr.Length > 300 ? stderr[..300] : stderr)}");
+            var (svgExit, _, svgStderr) = await RunProcessAsync("dvisvgm",
+                $"--no-fonts --exact-bbox --zoom=1.4 --page=1- -o {Path.Combine(tmpDir, "f-%p.svg")} {dviPath}", tmpDir, timeout);
+            var files = Directory.GetFiles(tmpDir, "f-*.svg")
+                .Select(f => (Page: int.Parse(Path.GetFileNameWithoutExtension(f)[2..], System.Globalization.CultureInfo.InvariantCulture), Path: f))
+                .OrderBy(f => f.Page).ToList();
+            if (svgExit != 0 || files.Count != formulas.Count || files.Select(f => f.Page).SequenceEqual(Enumerable.Range(1, formulas.Count)) is false)
+                throw new InvalidOperationException($"SVG conversion gave {files.Count} pages for {formulas.Count} formulas: {(svgStderr.Length > 300 ? svgStderr[..300] : svgStderr)}");
+            var result = new string[files.Count];
+            for (var i = 0; i < files.Count; i++)
+            {
+                var svg = await File.ReadAllTextAsync(files[i].Path);
+                if (svg.StartsWith("<?xml") && svg.IndexOf("?>", StringComparison.Ordinal) is var idx and > 0) svg = svg[(idx + 2)..].TrimStart();
+                result[i] = svg;
+            }
+            return result;
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+    }
+
+    public async Task<byte[][]> RenderFormulasToPngAsync(IReadOnlyList<string> formulas, string? preamble = null, int dpi = 200)
+    {
+        if (formulas.Count == 0) return Array.Empty<byte[]>();
+        var (pdf, _, _) = await CompileLatexAsync(FormulasSource(formulas, preamble), Math.Clamp(15 + formulas.Count / 10, 15, 60));
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"lilia-pngs-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var pdfPath = Path.Combine(tmpDir, "input.pdf");
+            await File.WriteAllBytesAsync(pdfPath, pdf);
+            await RunProcessAsync("pdftoppm", $"-png -r {dpi} {pdfPath} {Path.Combine(tmpDir, "p")}", tmpDir, Math.Clamp(10 + formulas.Count / 10, 10, 60));
+            // pdftoppm pads the page number to the page count's digits: p-1.png, or p-01.png …
+            var files = Directory.GetFiles(tmpDir, "p-*.png")
+                .Select(f => (Page: int.Parse(Path.GetFileNameWithoutExtension(f)[2..], System.Globalization.CultureInfo.InvariantCulture), Path: f))
+                .OrderBy(f => f.Page).ToList();
+            if (files.Count != formulas.Count)
+                throw new InvalidOperationException($"PNG conversion gave {files.Count} pages for {formulas.Count} formulas");
+            var result = new byte[files.Count][];
+            for (var i = 0; i < files.Count; i++) result[i] = await File.ReadAllBytesAsync(files[i].Path);
+            return result;
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
     }
 
     public async Task<string> RenderToSvgAsync(string latexFragment, bool displayMode = true)

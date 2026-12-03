@@ -13,57 +13,221 @@ public interface IEpubV2MathConverter
 }
 
 /// <summary>
+/// One export's maths converter (3 Dec 2026, the big-book timeout): it counts the formulas and the time spent converting
+/// them (summed over parallel calls), and keeps each answer for the rest of the export, so a formula the parallel
+/// pre-pass converted is not converted again when the book is written. One instance per export: the macros are the
+/// document's and don't change within it, so the key is the formula and its mode.
+/// </summary>
+public sealed class EpubV2TimedMath : IEpubV2MathConverter
+{
+    private readonly IEpubV2MathConverter _inner;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Tex, bool Display), Task<string?>> _answers = new();
+    private long _ticks;
+    private int _count;
+
+    public EpubV2TimedMath(IEpubV2MathConverter inner) => _inner = inner;
+
+    public long Milliseconds => (long)TimeSpan.FromTicks(Interlocked.Read(ref _ticks)).TotalMilliseconds;
+    /// <summary>Formulas actually converted (an answer reused counts once).</summary>
+    public int Count => Volatile.Read(ref _count);
+
+    public async Task<string?> ToMathMLAsync(string tex, bool display, IReadOnlyDictionary<string, string> macros, CancellationToken ct = default)
+    {
+        var task = _answers.GetOrAdd((tex, display), k => ConvertAsync(k.Tex, k.Display, macros, ct));
+        var answer = await task;
+        // A cancelled conversion isn't an answer: the next asker tries again.
+        if (task.IsCanceled) _answers.TryRemove(new KeyValuePair<(string, bool), Task<string?>>((tex, display), task));
+        return answer;
+    }
+
+    private async Task<string?> ConvertAsync(string tex, bool display, IReadOnlyDictionary<string, string> macros, CancellationToken ct)
+    {
+        await Task.Yield();
+        var start = Stopwatch.GetTimestamp();
+        try { return await _inner.ToMathMLAsync(tex, display, macros, ct); }
+        finally
+        {
+            Interlocked.Add(ref _ticks, Stopwatch.GetElapsedTime(start).Ticks);
+            Interlocked.Increment(ref _count);
+        }
+    }
+}
+
+/// <summary>
 /// MathML from KaTeX, the engine the editor shows maths with, run in Node (the audit's choice, 20 Nov 2026: correct
 /// MathML for sums, fractions, matrices, <c>\mathbb</c>, <c>cases</c>, <c>aligned</c>, 0.7–8 ms a formula; the C#
 /// MathMLGenerator loses brackets and prints <c>\lim</c> raw). The KaTeX used is the one the HTML export already
 /// ships (<c>Lilia.Engines.KatexBundle</c>, 0.16.38), so no package is installed for it; the document's macros
 /// (<c>MathMacros.ForEditor</c>) are the editor's.
 ///
-/// <para>The Node process starts on the first formula of the first export, never at start-up, and stays for the
-/// next ones (one JSON line in, one out). A formula KaTeX refuses, a missing Node or a process that stops answering
-/// gives null; the exporter then writes the LaTeX as text inside MathML and warns (the picture fallback is piece 2).
-/// KaTeX runs with <c>trust: false</c> and expansion limits, as for untrusted input.</para>
+/// <para>A small pool of Node processes (3 Dec 2026; one before): <c>EpubExport:MathWorkers</c>, by default half the
+/// cores, at most 4. Each starts on the first formula it is given, never at start-up, and stays for the next ones (one
+/// JSON line in, one out). A 1,800-block book has about 7,000 formulas at about 1.8 ms each: 12 s through one process,
+/// a quarter of that through four. The macros are sent to a process once per macro set (keyed by their hash, worked
+/// out once per set rather than per formula). A formula KaTeX refuses, a missing Node or a process that stops
+/// answering gives null; the exporter then draws the formula with LaTeX or writes it as text and warns. KaTeX runs with
+/// <c>trust: false</c> and expansion limits, as for untrusted input.</para>
 /// </summary>
 public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
 {
     private const int TimeoutMs = 10_000;
     private readonly ILogger<EpubV2KatexMath> _logger;
     private readonly string? _configuredNode;
-    private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly HashSet<string> _macroKeys = new(StringComparer.Ordinal);
-    private Process? _process;
-    private bool _unavailable;
-    private long _next;
+    private readonly SemaphoreSlim _free;
+    private readonly System.Collections.Concurrent.ConcurrentBag<Worker> _idle = new();
+    private readonly List<Worker> _all = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyDictionary<string, string>, MacroSet> _macroSets = new();
+    private volatile bool _unavailable;
 
     public EpubV2KatexMath(ILogger<EpubV2KatexMath> logger, IConfiguration config)
     {
         _logger = logger;
         _configuredNode = config["EpubExport:NodePath"];
+        Workers = Math.Clamp(config.GetValue<int?>("EpubExport:MathWorkers") ?? Environment.ProcessorCount / 2, 1, 8);
+        if (config.GetValue<int?>("EpubExport:MathWorkers") is null) Workers = Math.Min(Workers, 4);
+        _free = new SemaphoreSlim(Workers, Workers);
+        for (var i = 0; i < Workers; i++)
+        {
+            var w = new Worker(this);
+            _all.Add(w);
+            _idle.Add(w);
+        }
     }
+
+    /// <summary>How many formulas can be converted at once (the pool's size).</summary>
+    public int Workers { get; }
+
+    private sealed record MacroSet(string Key, JsonElement Macros);
 
     public async Task<string?> ToMathMLAsync(string tex, bool display, IReadOnlyDictionary<string, string> macros, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(tex) || _unavailable) return null;
-        await _gate.WaitAsync(ct);
+        var set = _macroSets.GetValue(macros, m =>
+        {
+            var json = JsonSerializer.Serialize(m.OrderBy(x => x.Key, StringComparer.Ordinal).ToDictionary(x => x.Key, x => x.Value));
+            return new MacroSet(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)))[..16], JsonSerializer.Deserialize<JsonElement>(json));
+        });
+        await _free.WaitAsync(ct);
+        _idle.TryTake(out var worker);
         try
         {
+            return worker is null ? null : await worker.RenderAsync(tex, display, set, ct);
+        }
+        finally
+        {
+            if (worker is not null) _idle.Add(worker);
+            _free.Release();
+        }
+    }
+
+    /// <summary>One Node process; used by one formula at a time (the pool hands it out).</summary>
+    private sealed class Worker(EpubV2KatexMath pool)
+    {
+        private readonly HashSet<string> _macroKeys = new(StringComparer.Ordinal);
+        private Process? _process;
+        private long _next;
+
+        public async Task<string?> RenderAsync(string tex, bool display, MacroSet set, CancellationToken ct)
+        {
             if (!EnsureStarted()) return null;
-            var macroJson = JsonSerializer.Serialize(macros.OrderBy(m => m.Key, StringComparer.Ordinal).ToDictionary(m => m.Key, m => m.Value));
-            var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(macroJson)))[..16];
-            if (!_macroKeys.Contains(key))
+            if (!_macroKeys.Contains(set.Key))
             {
-                var set = await AskAsync(new { op = "macros", key, macros = JsonSerializer.Deserialize<JsonElement>(macroJson) }, ct);
-                if (set is null) return null;
-                _macroKeys.Add(key);
+                if (await AskAsync(new { op = "macros", key = set.Key, macros = set.Macros }, ct) is null) return null;
+                _macroKeys.Add(set.Key);
             }
-            var answer = await AskAsync(new { op = "render", key, tex, display }, ct);
+            var answer = await AskAsync(new { op = "render", key = set.Key, tex, display }, ct);
             if (answer is not { } a || !a.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True) return null;
             var html = a.TryGetProperty("mathml", out var m) ? m.GetString() : null;
             return html is null ? null : Clean(html, tex, display);
         }
-        finally
+
+        private async Task<JsonElement?> AskAsync(object request, CancellationToken ct)
         {
-            _gate.Release();
+            var p = _process!;
+            var id = ++_next;
+            var line = JsonSerializer.Serialize(new Dictionary<string, object?> { ["id"] = id, ["q"] = request });
+            try
+            {
+                await p.StandardInput.WriteLineAsync(line.AsMemory(), ct);
+                await p.StandardInput.FlushAsync(ct);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeoutMs);
+                while (true)
+                {
+                    var reply = await p.StandardOutput.ReadLineAsync(timeout.Token);
+                    if (reply is null) { Stop("the process ended"); return null; }
+                    using var doc = JsonDocument.Parse(reply);
+                    if (doc.RootElement.TryGetProperty("id", out var rid) && rid.GetInt64() == id) return doc.RootElement.Clone();
+                }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                Stop("a formula took over 10 s");
+                return null;
+            }
+            catch (OperationCanceledException)
+            {
+                // The export was cancelled mid-question: the answer would arrive for nobody and confuse the next one.
+                Stop("the export was cancelled");
+                throw;
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException)
+            {
+                Stop(ex.Message);
+                return null;
+            }
+        }
+
+        private bool EnsureStarted()
+        {
+            if (_process is { HasExited: false }) return true;
+            if (pool._unavailable) return false;
+            var node = pool.FindNode();
+            if (node is null)
+            {
+                pool._unavailable = true;
+                pool._logger.LogWarning("[EpubV2] Node was not found (EpubExport:NodePath, PATH, ~/.local/bin): maths are written as LaTeX text");
+                return false;
+            }
+            var dir = HelperDirectory();
+            var start = new ProcessStartInfo(node)
+            {
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardInputEncoding = new UTF8Encoding(false),
+                WorkingDirectory = dir,
+            };
+            start.ArgumentList.Add("--max-old-space-size=256");
+            start.ArgumentList.Add(Path.Combine(dir, "katex-mathml.js"));
+            start.ArgumentList.Add(Path.Combine(dir, "katex.js"));
+            try
+            {
+                _process = Process.Start(start);
+                if (_process is null) return false;
+                var logger = pool._logger;
+                _process.ErrorDataReceived += (_, e) => { if (!string.IsNullOrEmpty(e.Data)) logger.LogInformation("[EpubV2] katex: {Line}", e.Data); };
+                _process.BeginErrorReadLine();
+                _macroKeys.Clear();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                pool._unavailable = true;
+                pool._logger.LogWarning(ex, "[EpubV2] Node could not start: maths are written as LaTeX text");
+                return false;
+            }
+        }
+
+        public void Stop(string why)
+        {
+            if (why.Length > 0) pool._logger.LogWarning("[EpubV2] a KaTeX process was stopped: {Why}", why);
+            try { if (_process is { HasExited: false }) _process.Kill(entireProcessTree: true); } catch { /* already gone */ }
+            _process?.Dispose();
+            _process = null;
         }
     }
 
@@ -93,87 +257,6 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
             return null;
         }
         return math;
-    }
-
-    private async Task<JsonElement?> AskAsync(object request, CancellationToken ct)
-    {
-        var p = _process!;
-        var id = Interlocked.Increment(ref _next);
-        var line = JsonSerializer.Serialize(new Dictionary<string, object?> { ["id"] = id, ["q"] = request });
-        try
-        {
-            await p.StandardInput.WriteLineAsync(line.AsMemory(), ct);
-            await p.StandardInput.FlushAsync(ct);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeoutMs);
-            while (true)
-            {
-                var reply = await p.StandardOutput.ReadLineAsync(timeout.Token);
-                if (reply is null) { Stop("the process ended"); return null; }
-                using var doc = JsonDocument.Parse(reply);
-                if (doc.RootElement.TryGetProperty("id", out var rid) && rid.GetInt64() == id) return doc.RootElement.Clone();
-            }
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            Stop("a formula took over 10 s");
-            return null;
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException)
-        {
-            Stop(ex.Message);
-            return null;
-        }
-    }
-
-    private bool EnsureStarted()
-    {
-        if (_process is { HasExited: false }) return true;
-        var node = FindNode();
-        if (node is null)
-        {
-            _unavailable = true;
-            _logger.LogWarning("[EpubV2] Node was not found (EpubExport:NodePath, PATH, ~/.local/bin): maths are written as LaTeX text");
-            return false;
-        }
-        var dir = HelperDirectory();
-        var start = new ProcessStartInfo(node)
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            StandardOutputEncoding = new UTF8Encoding(false),
-            StandardInputEncoding = new UTF8Encoding(false),
-            WorkingDirectory = dir,
-        };
-        start.ArgumentList.Add("--max-old-space-size=256");
-        start.ArgumentList.Add(Path.Combine(dir, "katex-mathml.js"));
-        start.ArgumentList.Add(Path.Combine(dir, "katex.js"));
-        try
-        {
-            _process = Process.Start(start);
-            if (_process is null) return false;
-            _process.ErrorDataReceived += (_, e) => { if (!string.IsNullOrEmpty(e.Data)) _logger.LogInformation("[EpubV2] katex: {Line}", e.Data); };
-            _process.BeginErrorReadLine();
-            _macroKeys.Clear();
-            return true;
-        }
-        catch (Exception ex)
-        {
-            _unavailable = true;
-            _logger.LogWarning(ex, "[EpubV2] Node could not start: maths are written as LaTeX text");
-            return false;
-        }
-    }
-
-    private void Stop(string why)
-    {
-        _logger.LogWarning("[EpubV2] the KaTeX process was stopped: {Why}", why);
-        try { if (_process is { HasExited: false }) _process.Kill(entireProcessTree: true); } catch { /* already gone */ }
-        _process?.Dispose();
-        _process = null;
     }
 
     private string? FindNode()
@@ -236,8 +319,7 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
 
     public void Dispose()
     {
-        try { if (_process is { HasExited: false }) _process.Kill(entireProcessTree: true); } catch { /* already gone */ }
-        _process?.Dispose();
+        foreach (var w in _all) w.Stop("");
     }
 }
 

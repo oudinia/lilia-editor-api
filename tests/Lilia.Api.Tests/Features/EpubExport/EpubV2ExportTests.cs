@@ -99,6 +99,45 @@ public class EpubV2ExportTests : IntegrationTestBase
         (await stranger.GetAsync($"/api/documents/{doc.Id}/export/epub")).StatusCode.Should().BeOneOf(HttpStatusCode.Forbidden, HttpStatusCode.NotFound);
     }
 
+    /// <summary>
+    /// The big-book timeout (3 Dec 2026): an export not ready within <c>EpubExport:WaitSeconds</c> answers 202 with
+    /// Retry-After instead of holding the request past Cloudflare's 100 s; the same URL asked again gives the book once
+    /// it is made, and the job is gone after (a third ask starts a new one).
+    /// </summary>
+    [Fact]
+    public async Task A_book_not_ready_in_time_is_answered_202_and_the_same_url_gives_it_when_ready()
+    {
+        var owner = $"epubv2-job-{Guid.NewGuid():N}";
+        await SeedUserAsync(owner);
+        var doc = await SeedDocumentAsync(owner, "A Long Book");
+        await SeedBlockAsync(doc.Id, "heading", """{"text":"Hello","level":1}""", 0);
+        await SeedBlockAsync(doc.Id, "paragraph", """{"text":"With $x^2$."}""", 1);
+
+        await using var on = Fixture.Factory.WithWebHostBuilder(b => b
+            .UseSetting("Features:EpubExportV2", "true").UseSetting("EpubExport:WaitSeconds", "0"));
+        using var client = on.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Test-UserId", owner);
+        var url = $"/api/documents/{doc.Id}/export/epub?version=3.4&check=false";
+
+        var first = await client.GetAsync(url);
+        first.StatusCode.Should().Be(HttpStatusCode.Accepted, "with no wait allowed the first answer is 'still preparing'");
+        first.Headers.RetryAfter!.Delta.Should().Be(TimeSpan.FromSeconds(Lilia.Api.Features.EpubExport.Services.EpubV2ExportJobs.RetryAfterSeconds));
+        (await first.Content.ReadAsStringAsync()).Should().Contain("\"status\":\"preparing\"");
+
+        HttpResponseMessage ready = first;
+        for (var i = 0; i < 100 && ready.StatusCode == HttpStatusCode.Accepted; i++)
+        {
+            await Task.Delay(200);
+            ready = await client.GetAsync(url);
+        }
+        ready.StatusCode.Should().Be(HttpStatusCode.OK, "the same URL gives the book once the job is done");
+        ready.Content.Headers.ContentType!.MediaType.Should().Be("application/epub+zip");
+        ready.Headers.GetValues("X-Lilia-Epub-Check").Single().Should().Be("not-run");
+        EpubV2Fixtures.Entry(await ready.Content.ReadAsByteArrayAsync(), "EPUB/ch001.xhtml").Should().Contain("<math");
+
+        (await client.GetAsync(url)).StatusCode.Should().Be(HttpStatusCode.Accepted, "a book is handed out once: asking again starts a new export");
+    }
+
     // ── Data-driven: the catalog decides ──
 
     [Fact]
