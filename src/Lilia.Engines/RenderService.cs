@@ -1745,7 +1745,7 @@ public partial class RenderService : IRenderService
         result = Regex.Replace(result, @"\\[#$%&_{}]", m => Ph(m.Value));
         // Inline maths in a title stays maths (3 Dec 2026: an amsart note's "A note on $abc$ triples" printed the dollar
         // signs, escaped to \$). After the escaped characters above, so a \$ price is not an opening dollar.
-        result = Regex.Replace(result, @"(?<![\\$])\$(?!\$)([^$\n]+?)(?<![\\$])\$(?!\$)|\\\((.+?)\\\)", m => Ph(m.Value));
+        result = Regex.Replace(result, TitleMaths.Pattern, m => Ph(m.Value));
 
         result = EscapeLatexStatic(result);
         result = Regex.Replace(result, @"\x00TM(\d+)\x00",
@@ -2532,7 +2532,7 @@ public partial class RenderService : IRenderService
     /// Whether a table's stored header row prints nothing: every cell's text blank, no note on one, no column unit
     /// (which the header would carry) and no group headers above it (3 Dec 2026).
     /// </summary>
-    internal static bool IsEmptyHeaderRow(JsonElement content, JsonElement headers)
+    public static bool IsEmptyHeaderRow(JsonElement content, JsonElement headers)
     {
         static bool Filled(JsonElement e, string name) =>
             e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array && v.EnumerateArray().Any(x => x.ValueKind == JsonValueKind.String ? !string.IsNullOrWhiteSpace(x.GetString()) : x.ValueKind == JsonValueKind.Object);

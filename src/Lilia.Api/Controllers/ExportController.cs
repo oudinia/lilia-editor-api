@@ -568,11 +568,19 @@ public class ExportController : ControllerBase
         // A document with a title block already renders its own title. Adding
         // one unconditionally printed it twice, one above the other, on every
         // export of a document that had one.
+        // The document's name as that heading keeps its inline maths, by the rule every export reads a title with
+        // (TitleMaths, API #751): set as the body's inline maths is, for KaTeX (4 Dec 2026). "Costs $5" stays text.
+        var titleParts = Lilia.Engines.TitleMaths.Split(doc.Title ?? "Untitled");
+        var headingTitle = string.Concat(titleParts.Select(p =>
+        {
+            var encoded = System.Net.WebUtility.HtmlEncode(p.Text);
+            return p.IsMaths ? "<span class=\"inline-math\" data-latex=\"" + encoded + "\">$" + encoded + "$</span>" : encoded;
+        }));
         var wrapperTitle = body.Contains("doc-title", StringComparison.Ordinal)
             ? ""
-            : $"""<h1 class="lilia-doc-title">{encodedTitle}</h1>""";
+            : $"""<h1 class="lilia-doc-title">{headingTitle}</h1>""";
 
-        var mathSupport = Lilia.Engines.KatexBundle.IsNeededFor(body)
+        var mathSupport = Lilia.Engines.KatexBundle.IsNeededFor(body) || (wrapperTitle.Length > 0 && titleParts.Any(p => p.IsMaths))
             ? Lilia.Engines.KatexBundle.Html
             : "";
 
