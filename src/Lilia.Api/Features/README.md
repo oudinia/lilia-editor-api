@@ -10,6 +10,7 @@ The API is moving from layers (`Controllers/`, `Services/`) to feature slices, o
 | `Teams` | the first slice; its service moved in (step 2) |
 | `Platform` | changelog, diagnostics, dev tools, e2e, logs, feedback, sync telemetry, coverage: moved (step 2) |
 | `Steps` | a person's journey, step by step (30 Nov 2026): the request capture, the explicit steps (`Contracts/IUserSteps`), the writer, retention, `POST /api/me/steps/entry` |
+| `EpubExport` | the EPUB v2 export (3 Dec 2026, piece 1): `GET /api/documents/{id}/export/epub`, catalog-driven, block by block, behind `Features:EpubExportV2` (off by default) |
 | `Onboarding`, and the `Handlers/` of `Exports`, `Imports`, `Sharing`, `Telemetry`, `Versioning` | earlier; Accounts, Sharing, Connector come next (step 3) |
 
 **Inside a slice:** `Controllers/`, `Services/`, and, for what other code may use, `Contracts/` (interfaces and

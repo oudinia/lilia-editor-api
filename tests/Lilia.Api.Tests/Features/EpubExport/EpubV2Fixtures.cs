@@ -1,0 +1,178 @@
+using System.IO.Compression;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Xml.Linq;
+using Lilia.Api.Features.EpubExport.Services;
+using Lilia.Core.Entities;
+using SkiaSharp;
+
+namespace Lilia.Api.Tests.Features.EpubExport;
+
+/// <summary>A document held in memory, read through the same interface the database source implements.</summary>
+public sealed class InMemoryEpubSource : IEpubV2DocumentSource
+{
+    private readonly IReadOnlyList<(string Type, string Json)> _blocks;
+    private readonly IReadOnlyList<BibliographyEntry> _entries;
+    private readonly IReadOnlyDictionary<string, EpubV2Image> _images;
+
+    public InMemoryEpubSource(EpubV2SourceDocument doc, IReadOnlyList<(string Type, string Json)> blocks,
+        IReadOnlyList<BibliographyEntry>? entries = null, IReadOnlyDictionary<string, EpubV2Image>? images = null)
+    {
+        Document = doc;
+        _blocks = blocks;
+        _entries = entries ?? Array.Empty<BibliographyEntry>();
+        _images = images ?? new Dictionary<string, EpubV2Image>();
+    }
+
+    public EpubV2SourceDocument Document { get; }
+    public int Reads { get; private set; }
+
+    public async IAsyncEnumerable<EpubV2SourceBlock> BlocksAsync([EnumeratorCancellation] CancellationToken ct = default)
+    {
+        Reads++;
+        foreach (var (type, json) in _blocks)
+        {
+            await Task.Yield();
+            // No stored hash: the renderer hashes the content itself, as for a row written before the hash trigger.
+            yield return new EpubV2SourceBlock(Guid.NewGuid(), type, JsonDocument.Parse(json), null);
+        }
+    }
+
+    public Task<IReadOnlyList<BibliographyEntry>> BibliographyAsync(CancellationToken ct = default) => Task.FromResult(_entries);
+
+    public Task<EpubV2Image?> ImageAsync(string src, CancellationToken ct = default) =>
+        Task.FromResult(_images.TryGetValue(src, out var i) ? i : null);
+}
+
+/// <summary>The documents the EPUB v2 tests export: an academic sample, every block type, an Arabic one, a big one.</summary>
+public static class EpubV2Fixtures
+{
+    public static EpubV2SourceDocument Doc(string title = "A Study of Exported Books", string? language = "en", string? labelNumbers = null) =>
+        new(Guid.Parse("11111111-2222-3333-4444-555555555555"), title, language, null, labelNumbers, null, false, DateTime.UtcNow);
+
+    public static string Png(int w = 8, int h = 6)
+    {
+        using var bmp = new SKBitmap(w, h);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(SKColors.SteelBlue);
+        using var img = SKImage.FromBitmap(bmp);
+        using var data = img.Encode(SKEncodedImageFormat.Png, 100);
+        return "data:image/png;base64," + Convert.ToBase64String(data.ToArray());
+    }
+
+    private static string J(object o) => JsonSerializer.Serialize(o);
+
+    public const string LabelNumbersJson = """{"sec:intro":{"n":"1","p":1},"sec:method":{"n":"2","p":3},"eq:energy":{"n":"1","p":3},"fig:plot":{"n":"1","p":4}}""";
+
+    /// <summary>The academic sample: title, abstract, contents, chapters, marks, maths, a figure, tables, notes, citations.</summary>
+    public static List<(string, string)> Academic() => new()
+    {
+        ("title", J(new { title = "A Study of **Exported** Books", author = @"Ada Lovelace \and Alan Turing", date = "2026-12-03" })),
+        ("abstract", J(new { text = "We export blocks to EPUB with $E = mc^2$ inside, and check it." })),
+        ("tableOfContents", J(new { })),
+        ("heading", J(new { text = "Introduction", level = 1, label = "sec:intro" })),
+        ("paragraph", J(new { text = @"Text with **bold**, *italic*, __underline__, ~~strike~~, `code`, ==marked== and x^2^ and H%%2%%O. A link to \href{https://example.org/a?b=1&c=2}{Example}, inline maths $\alpha^2 + \beta^2 = \gamma^2$ and \(\frac{a}{b}\), a citation @cite{knuth84} and \cite{lamport94,knuth84}, a reference to Equation~(eq:energy), to \eqref{eq:energy} and to @ref{fig:plot}; a note.\footnote{The note has $x^2$ and **bold**.} Prices like $5 and $10 stay text." })),
+        ("paragraph", "\"An old block stored as a bare string, with * stars and <angle> & ampersand.\""),
+        ("list", J(new { ordered = false, items = new object[] { "First **item**", new { text = "Second item", children = new object[] { "Nested one", new { text = "Nested two", children = new[] { "Deeper" } } } }, "Third $x$" } })),
+        ("list", J(new { kind = "numbered", start = 3, labelFormat = "(i)", items = new[] { "Third", "Fourth" } })),
+        ("list", J(new { ordered = "true", items = new[] { "Ordered stored as text" } })),
+        ("heading", J(new { text = "Method", level = 1, label = "sec:method" })),
+        ("heading", J(new { text = "The Equations", level = 2 })),
+        ("equation", J(new { latex = @"E = m c^2 \label{eq:energy}", label = "energy", equationMode = "display" })),
+        ("equation", J(new { source = @"a &= b + c \\ d &= e - f", equationMode = "align" })),
+        ("equation", J(new { latex = @"\int_0^1 x^2\,dx = \frac{1}{3}", equationMode = "display*" })),
+        ("equation", J(new { latex = @"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix} \mathbb{R}^n \lim_{n\to\infty} \sum_{k=1}^n k", equationMode = "display" })),
+        ("equation", J(new { latex = @"\badmacro{x}", equationMode = "display" })),
+        ("heading", J(new { text = "Results", level = 3 })),
+        ("figure", J(new { src = Png(), alt = "A blue rectangle", caption = "A plot of $y = x$.", label = "fig:plot" })),
+        ("figure", J(new { src = "https://example.org/remote.png", caption = "A remote picture" })),
+        ("figure", J(new { src = Png(4, 4), caption = "No alt text, the caption describes it" })),
+        ("table", J(new { headers = new[] { "Name", "Value" }, rows = new[] { new[] { "alpha", "$1$" }, new[] { "beta", "**2**" } }, caption = "Values", label = "tbl:values" })),
+        ("table", J(new { rows = new object[] { new object[] { new { content = "H1" }, new { content = "H2" } }, new object[] { new { content = "a", colspan = 2 } } }, hasHeader = true })),
+        ("code", J(new { code = "for (int i = 0; i < n; i++) { x &= y; }", language = "c#", caption = "A loop" })),
+        ("blockquote", J(new { text = "To be, or not to be.", attribution = "Shakespeare" })),
+        ("blockquote", J(new { text = "Line one\nLine two", variant = "verse" })),
+        ("theorem", J(new { theoremType = "theorem", title = "Main", text = "For all $n$, $n^2 \\geq 0$.", label = "thm:main" })),
+        ("theorem", J(new { theoremType = "proof", text = "Obvious." })),
+        ("theorem", J(new { theoremType = "lemma", text = "A lemma." })),
+        ("callout", J(new { title = "Note", text = "Careful here.", variant = "warning" })),
+        ("algorithm", J(new { code = "x := 1\nwhile x < 10\n  x := x + 1", caption = "Counting" })),
+        ("footnote", J(new { text = "A footnote block." })),
+        ("pageBreak", J(new { })),
+        ("columnBreak", J(new { })),
+        ("chapterBreak", J(new { })),
+        ("heading", J(new { text = "Appendix Things", level = 1 })),
+        ("paragraph", J(new { text = "Last words before the references." })),
+        ("bibliography", J(new { })),
+    };
+
+    public static List<BibliographyEntry> Entries() => new()
+    {
+        new() { CiteKey = "knuth84", EntryType = "book", Data = JsonDocument.Parse(J(new { author = "Donald E. Knuth", title = "The {\\TeX}book", publisher = "Addison-Wesley", year = "1984" })) },
+        new() { CiteKey = "lamport94", EntryType = "book", Data = JsonDocument.Parse(J(new { author = "Leslie Lamport", title = "LaTeX: A Document Preparation System", publisher = "Addison-Wesley", year = "1994", doi = "10.5555/123" })) },
+        new() { CiteKey = "uncited", EntryType = "misc", Data = JsonDocument.Parse(J(new { title = "Never cited" })) },
+    };
+
+    /// <summary>Every BlockTypes constant with plausible content: the unsupported ones show placeholders.</summary>
+    public static List<(string, string)> EveryBlockType()
+    {
+        var blocks = new List<(string, string)>();
+        foreach (var type in typeof(BlockTypes).GetFields().Where(f => f.IsLiteral).Select(f => (string)f.GetRawConstantValue()!))
+        {
+            blocks.Add((type, type switch
+            {
+                "heading" => J(new { text = "Heading of every type", level = 1 }),
+                "equation" => J(new { latex = "x^2" }),
+                "figure" or "image" or "photo" => J(new { src = Png(), alt = "pic", caption = "cap" }),
+                "cover" => J(new { src = Png(10, 14), alt = "The cover" }),
+                "table" => J(new { headers = new[] { "a" }, rows = new[] { new[] { "1" } } }),
+                "list" => J(new { items = new[] { "one" } }),
+                "code" => J(new { code = "x" }),
+                "title" => J(new { title = "All types", author = "Tester" }),
+                "tableOfContents" => J(new { }),
+                _ => J(new { text = $"Text of a {type} block", title = $"{type} title" }),
+            }));
+        }
+        return blocks;
+    }
+
+    public static List<(string, string)> Arabic() => new()
+    {
+        ("title", J(new { title = "كتاب تجريبي", author = "مؤلف" })),
+        ("heading", J(new { text = "المقدمة", level = 1 })),
+        ("paragraph", J(new { text = "هذا نص عربي مع معادلة $x^2 + y^2 = z^2$ وكلمة **غامقة**." })),
+        ("heading", J(new { text = "الخاتمة", level = 1 })),
+        ("paragraph", J(new { text = "نهاية الكتاب." })),
+    };
+
+    /// <summary>A long document: n blocks, a chapter every 100, sections, maths, lists and tables mixed in.</summary>
+    public static List<(string, string)> Large(int n)
+    {
+        var blocks = new List<(string, string)> { ("title", J(new { title = "A Long Book", author = "Tester" })) };
+        for (var i = 1; blocks.Count < n; i++)
+        {
+            if (i % 100 == 1) blocks.Add(("heading", J(new { text = $"Chapter {i / 100 + 1}", level = 1, label = $"sec:ch{i}" })));
+            else if (i % 20 == 0) blocks.Add(("heading", J(new { text = $"Section {i}", level = 2 })));
+            else if (i % 17 == 0) blocks.Add(("equation", J(new { latex = $@"\sum_{{k=1}}^{{{i}}} k^2 = \frac{{{i}({i}+1)(2\cdot {i}+1)}}{{6}}" })));
+            else if (i % 13 == 0) blocks.Add(("list", J(new { items = new[] { $"Item {i} a", $"Item {i} b with $x_{i}$" } })));
+            else if (i % 29 == 0) blocks.Add(("table", J(new { headers = new[] { "n", "n²" }, rows = new[] { new[] { $"{i}", $"{i * i}" } }, caption = $"Table {i}" })));
+            else blocks.Add(("paragraph", J(new { text = $"Paragraph {i}: **bold {i}**, *italic*, a reference to @ref{{sec:ch1}} and maths $a_{{{i}}} + b$. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua." })));
+        }
+        return blocks;
+    }
+
+    /// <summary>Every XHTML file of an EPUB, by name, parsed (throws on malformed XML).</summary>
+    public static Dictionary<string, XDocument> Xhtml(byte[] epub)
+    {
+        using var zip = new ZipArchive(new MemoryStream(epub));
+        return zip.Entries.Where(e => e.FullName.EndsWith(".xhtml", StringComparison.Ordinal))
+            .ToDictionary(e => e.FullName, e => { using var s = e.Open(); return XDocument.Load(s); });
+    }
+
+    public static string Entry(byte[] epub, string name)
+    {
+        using var zip = new ZipArchive(new MemoryStream(epub));
+        using var r = new StreamReader(zip.GetEntry(name)!.Open());
+        return r.ReadToEnd();
+    }
+}
