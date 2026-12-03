@@ -353,7 +353,14 @@ public sealed class TikzFigureService : ITikzFigureService
         sb.Append(@"\PassOptionsToPackage{dvipsnames,svgnames,table}{xcolor}").Append('\n');
         // varwidth: the picture, whatever wraps it (display math around a tikzcd, a \resizebox,
         // two pictures side by side), is one box cropped to its size: one page, one SVG.
-        sb.Append(@"\documentclass[border=2pt,varwidth]{standalone}").Append('\n');
+        // Sub-figures (subcaption's subfigure/subtable, \subcaptionbox) need a float type to number their
+        // captions, and varwidth sets their captions as "a: …" rather than "(a) …": preview mode crops the same
+        // way and keeps subcaption's own look (3 Dec 2026, the tester's two TikZ sub-figures: "Environment
+        // subfigure undefined" in the editor, a placeholder in the EPUB).
+        var subCaptionType = SubCaptionType(source);
+        sb.Append(subCaptionType is null
+            ? @"\documentclass[border=2pt,varwidth]{standalone}"
+            : @"\documentclass[border=2pt,preview]{standalone}").Append('\n');
         if (engine == "pdflatex")
             sb.Append(@"\usepackage[utf8]{inputenc}").Append('\n').Append(@"\usepackage[T1]{fontenc}").Append('\n');
         sb.Append(@"\usepackage{lmodern}").Append('\n');
@@ -364,6 +371,7 @@ public sealed class TikzFigureService : ITikzFigureService
         // TikZ and what this picture needs from it, whether or not the document declared it.
         var needed = TikzFigure.RequiredPackages(source);
         foreach (var pkg in needed) sb.Append(@"\usepackage{").Append(pkg).Append("}\n");
+        if (subCaptionType is not null) sb.Append(@"\usepackage{caption}").Append('\n').Append(@"\usepackage{subcaption}").Append('\n');
         sb.Append(EndOfDump).Append('\n');
 
         // The document's own packages (a node may use \si, \bm, a font): those a picture can use.
@@ -404,10 +412,27 @@ public sealed class TikzFigureService : ITikzFigureService
 
         sb.Append(@"\setlength{\parindent}{0pt}").Append('\n');
         sb.Append(@"\begin{document}").Append('\n');
+        // The picture stands where its figure would: the sub-captions number as (a), (b) within it.
+        if (subCaptionType is not null) sb.Append(@"\captionsetup{type=").Append(subCaptionType).Append("}\n");
         sourceStartLine = sb.ToString().Count(c => c == '\n') + 1;
         sb.Append(source).Append('\n');
         sb.Append(@"\end{document}").Append('\n');
         return sb.ToString();
+    }
+
+    private static readonly Regex SubCaptionUse = new(@"\\begin\{sub(figure|table)\}|\\subcaptionbox\b|\\subcaption\b", RegexOptions.Compiled);
+
+    /// <summary>
+    /// The float type a source's sub-captions belong to ("figure", or "table" when it only holds subtables), or null
+    /// when it has none. subcaption is on <see cref="NotForStandalone"/> (a picture alone has no sub-figures), so a
+    /// figure written as two subfigures, each with its tikzpicture and \caption, did not draw.
+    /// </summary>
+    internal static string? SubCaptionType(string? source)
+    {
+        if (string.IsNullOrEmpty(source)) return null;
+        var uses = SubCaptionUse.Matches(source);
+        if (uses.Count == 0) return null;
+        return uses.All(m => m.Groups[1].Value == "table") ? "table" : "figure";
     }
 
     private static string EngineFor(Document doc) => (doc.LatexEngine ?? "").Trim().ToLowerInvariant() switch
@@ -420,9 +445,9 @@ public sealed class TikzFigureService : ITikzFigureService
     /// <summary>
     /// Bumped whenever how a drawing or its error is produced changes (the standalone wrapper, the SVG
     /// conversion, the error wording), so a deploy never serves results the old code made from the cache.
-    /// 3: theme colour names, the precompiled format's preamble order.
+    /// 3: theme colour names, the precompiled format's preamble order. 4: sub-figures draw (subcaption, 3 Dec 2026).
     /// </summary>
-    internal const string RendererVersion = "3";
+    internal const string RendererVersion = "4";
 
     /// <summary>
     /// The cache key. <paramref name="themeKey"/> (<see cref="FigureTheme.Key"/>: theme, paper, chapter

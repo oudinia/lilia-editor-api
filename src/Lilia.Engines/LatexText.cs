@@ -244,11 +244,47 @@ public static class LatexText
                 continue;
             }
 
+            // Thin and other small spaces (\, \; \: \!) and the text symbols a measurement is written with
+            // (\textdegree, \textmu, \texttimes…) are LaTeX for what they print, as \% is: "Measured at 20\,\textdegree C."
+            // in a table note printed its backslashes (3 Dec 2026, the tester's threeparttable). A symbol keeps an
+            // empty group after it; the space after one is TeX's to swallow, as in the original.
+            if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] is ',' or ';' or ':' or '!')
+            {
+                sb.Append(text, i, 2);
+                i += 2;
+                continue;
+            }
+            if (text[i] == '\\' && CellSymbol(text, i) is { } symbolEnd)
+            {
+                sb.Append(text, i, symbolEnd - i);
+                i = symbolEnd;
+                continue;
+            }
+
             AppendEscaped(sb, text[i]);
             i++;
         }
 
         return sb.ToString();
+    }
+
+    // Text symbols a cell may write as LaTeX: each is defined by the LaTeX kernel (textcomp is part of it since 2020).
+    private static readonly HashSet<string> CellSymbols = new(StringComparer.Ordinal)
+    {
+        "textdegree", "textcelsius", "textmu", "texttimes", "textdiv", "textpm", "textperthousand", "textonehalf",
+        "textonequarter", "textthreequarters", "textendash", "textemdash", "ldots", "dots", "textellipsis",
+        "textregistered", "texttrademark", "copyright", "textcopyright", "textsection", "textparagraph", "S", "P",
+        "textdagger", "textdaggerdbl", "dag", "ddag", "textbullet", "textohm", "textmho", "textminus",
+    };
+
+    /// <summary>Where a known text symbol written at <paramref name="at"/> ends (its <c>{}</c> included), or null.</summary>
+    private static int? CellSymbol(string text, int at)
+    {
+        var end = at + 1;
+        while (end < text.Length && char.IsAsciiLetter(text[end])) end++;
+        if (end == at + 1 || !CellSymbols.Contains(text[(at + 1)..end])) return null;
+        if (string.CompareOrdinal(text, end, "{}", 0, 2) == 0) end += 2;
+        return end;
     }
 
     // Commands kept in a cell exactly as written: chemistry and units.
