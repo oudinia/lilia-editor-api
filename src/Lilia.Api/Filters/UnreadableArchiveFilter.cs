@@ -20,12 +20,18 @@ public sealed class UnreadableArchiveFilterAttribute : ExceptionFilterAttribute
         {
             case UnsafeZipException ex:
                 logger?.LogWarning("Upload refused by zip limits: {Detail}", ex.Message);
-                context.Result = new BadRequestObjectResult(new { error = UnsafeZipException.BookMessage });
+                context.Result = new BadRequestObjectResult(new { error = ex.ForBook });
                 context.ExceptionHandled = true;
                 break;
             case InvalidDataException or System.Xml.XmlException:
                 logger?.LogWarning(context.Exception, "Upload is not a readable archive");
-                context.Result = new BadRequestObjectResult(new { error = "This book isn't readable: it is damaged or not an ePub." });
+                // What is wrong, in plain words (3 Dec 2026): a cut-short zip, a damaged file inside, broken XML.
+                context.Result = new BadRequestObjectResult(new
+                {
+                    error = context.Exception is System.Xml.XmlException xml
+                        ? $"This book isn't readable: one of its pages isn't well-formed XML ({xml.Message.TrimEnd('.')})."
+                        : $"This book isn't readable: {UnsafeZipException.Damaged(context.Exception)}.",
+                });
                 context.ExceptionHandled = true;
                 break;
         }

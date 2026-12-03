@@ -78,7 +78,12 @@ public sealed class EpubV2Importer : IEpubV2Importer
             return new EpubV2ImportResult
             {
                 Metadata = new EpubMetadata("Unknown"), Blocks = new(), Diagnostics = new(),
-                NotABook = opfPath is null ? "Could not find OPF file via META-INF/container.xml" : $"OPF file not found in archive: {opfPath}",
+                // In plain words (3 Dec 2026): what is missing and where it should be.
+                NotABook = opfPath is null
+                    ? (zip.GetEntry("META-INF/container.xml") is null
+                        ? "it has no META-INF/container.xml, the file that says where an EPUB's package (.opf) is"
+                        : "its META-INF/container.xml names no package file (.opf)")
+                    : $"its package file {opfPath}, named in META-INF/container.xml, isn't in the book",
             };
 
         XDocument opf;

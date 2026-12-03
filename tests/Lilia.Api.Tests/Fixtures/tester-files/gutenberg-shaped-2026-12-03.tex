@@ -1,0 +1,200 @@
+% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% %
+%                                                                         %
+% The Free Library eBook of A Little Book of Growth, by A. N. Author      %
+%                                                                         %
+% This eBook is for the use of anyone anywhere at no cost. You may copy   %
+% it, give it away or re-use it under the terms of the Library's licence  %
+% included with this eBook.                                               %
+%                                                                         %
+% Title: A Little Book of Growth                                          %
+% Author: A. N. Author                                                    %
+% Release Date: December 3, 2026 [EBook #99999]                           %
+% Language: English                                                       %
+% Character set encoding: UTF-8                                           %
+%                                                                         %
+% *** START OF THIS FREE LIBRARY EBOOK A LITTLE BOOK OF GROWTH ***        %
+%                                                                         %
+% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% %
+%
+% Synthetic fixture (Lilia, 3 Dec 2026): the shape of a Project Gutenberg
+% LaTeX book (boilerplate header, ifthen switches, a licence environment,
+% \def and \csname macros, \pagenumbering, \cleardoublepage, a trailer of
+% transcriber's tool settings after \end{document}). No text of any real
+% book or licence.
+
+\def\ebook{99999}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%                                                                  %%
+%% Packages and substitutions:                                      %%
+%%                                                                  %%
+%% book:     Required.                                              %%
+%% inputenc: Standard DP encoding. Required.                        %%
+%% ifthen:   Logical conditionals. Required.                        %%
+%% amsmath:  AMS mathematics enhancements. Required.                %%
+%% alltt:    Fixed-width font environment. Required.                %%
+%%                                                                  %%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\documentclass[12pt,oneside]{book}[2005/09/16]
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%% PACKAGES %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\usepackage[utf8]{inputenc}[2006/05/05]
+\usepackage{ifthen}[2001/05/26]
+\usepackage{amsmath}[2000/07/18]
+\usepackage{alltt}[1997/06/16]
+\usepackage{calc}[2005/08/06]
+
+\providecommand{\ebook}{00000}    % Overridden during white-washing
+
+%%%% Fixed-width environment to format the licence text %%%%
+\newenvironment{PGtext}{%
+\begin{alltt}
+\fontsize{9.2}{10.5}\ttfamily\selectfont}%
+{\end{alltt}}
+
+%%%% Switches %%%%
+\newboolean{ForPrinting}
+%% UNCOMMENT the next line for a PRINT-OPTIMIZED VERSION of the text %%
+%\setboolean{ForPrinting}{true}
+
+\ifthenelse{\boolean{ForPrinting}}{%
+  \newcommand{\HLinkColor}{black}%
+  \newcommand{\PageSep}[1]{}%
+}{%
+  \newcommand{\HLinkColor}{blue}%
+  \newcommand{\PageSep}[1]{\marginpar{\footnotesize #1}}%
+}
+
+\newif\ifHalfTitle
+\iftrue
+  \HalfTitletrue
+\fi
+
+%%%% Book macros %%%%
+\def\Strut{\vphantom{\dfrac{1}{1}}}
+\newcommand{\dd}{\,d}
+\newcommand{\Z}{\phantom{0}}
+\newcommand{\Chapter}[2][]{%
+  \cleardoublepage\phantomsection
+  \ifthenelse{\equal{#1}{}}{\chapter*{#2}}{\chapter*{#1}}%
+}
+\expandafter\def\csname PGsep\endcsname{\par\medskip\centerline{* \quad * \quad *}\medskip\par}
+\newcommand{\Sep}{\csname PGsep\endcsname}
+
+\makeatletter
+\renewcommand\@pnumwidth{2em}
+\makeatother
+
+\begin{document}
+
+\pagestyle{empty}
+\pagenumbering{alph}
+
+%%%% PG BOILERPLATE %%%%
+\begin{center}
+\begin{minipage}{\textwidth}
+\small
+\begin{PGtext}
+The Free Library eBook of A Little Book of Growth, by A. N. Author
+
+This eBook is for the use of anyone anywhere at no cost. You may copy it,
+give it away or re-use it under the terms of the Library's licence
+included with this eBook.
+
+Title: A Little Book of Growth
+
+Author: A. N. Author
+
+Release Date: December 3, 2026 [EBook #99999]
+
+*** START OF THIS FREE LIBRARY EBOOK A LITTLE BOOK OF GROWTH ***
+\end{PGtext}
+\end{minipage}
+\end{center}
+\clearpage
+
+%%%% Credits %%%%
+\begin{PGtext}
+Produced by volunteers of a proofreading team.
+\end{PGtext}
+
+\cleardoublepage
+\frontmatter
+\pagenumbering{roman}
+
+\begin{center}
+{\Large A LITTLE BOOK OF GROWTH}\\[2ex]
+BY A. N. AUTHOR
+\end{center}
+
+\mainmatter
+\pagenumbering{arabic}
+\pagestyle{plain}
+
+\Chapter{Prologue}
+\PageSep{1}
+To grow a little is to change by $dx$; then $y = x^2$ grows by
+$2x\dd x + (dx)^2$, and the last part, $(dx)^2\Strut$, is small.
+
+\Sep
+
+\Chapter[On Small Quantities]{Chapter I.\\ On Small Quantities}
+\PageSep{2}
+\[
+\frac{dy}{dx} = 2x.
+\]
+A table of the first values:
+\begin{center}
+\begin{tabular}{|c|c|}
+\hline
+$x$ & $x^2$ \\ \hline
+\Z1 & \Z1 \\
+\Z2 & \Z4 \\ \hline
+\end{tabular}
+\end{center}
+
+\backmatter
+\cleardoublepage
+\pagenumbering{Alph}
+
+%%%% LICENSE %%%%
+\begin{PGtext}
+End of the Free Library eBook of A Little Book of Growth, by A. N. Author
+
+*** END OF THIS FREE LIBRARY EBOOK A LITTLE BOOK OF GROWTH ***
+
+Updated editions will replace the previous one.
+
+THE FULL LICENCE
+
+To protect the mission of promoting free distribution, by using or
+distributing this work you agree to comply with all the terms of the
+Library's licence, available with this file.
+\end{PGtext}
+
+% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% %
+%                                                                         %
+% End of the Free Library eBook of A Little Book of Growth                %
+%                                                                         %
+% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% %
+\end{document}
+
+### lprep configuration.
+@ControlwordReplace = (
+  ['\\Strut', ''],
+  ['\\Sep', '* * *'],
+  );
+
+@ControlwordArguments = (
+  ['\\Chapter', 0, 0, '', '', 1, 1, '', ''],
+  ['\\PageSep', 1, 0, '', ''],
+  );
+
+$PageSeparator = qr/^\\PageSep/;
+$CustomClean = 'print "\\nCustom cleaning in progress...";
+my $cline = 0;
+ while ($cline <= $#file) {
+   $file[$cline] =~ s/--------[^\n]*\n//; # strip page separators
+   $cline++
+ }
+ print "done\\n";';
+### lprep configuration.

@@ -101,11 +101,13 @@ public class EpubReviewImporter : IEpubReviewImporter
             catch (Lilia.Core.Security.UnsafeZipException ex)
             {
                 _logger.LogWarning("ePub {FileName} refused by zip limits: {Detail}", fileName, ex.Message);
-                throw new NotAnEpubException(Lilia.Core.Security.UnsafeZipException.BookMessage);
+                throw new NotAnEpubException(ex.ForBook);
             }
             catch (Exception ex) when (ex is InvalidDataException or System.Xml.XmlException)
             {
-                throw new NotAnEpubException($"\"{fileName}\" isn't a readable ePub: {ex.Message}");
+                throw new NotAnEpubException(ex is InvalidDataException
+                    ? $"\"{fileName}\" isn't a readable ePub: {Lilia.Core.Security.UnsafeZipException.Damaged(ex)}."
+                    : $"\"{fileName}\" isn't a readable ePub: one of its pages isn't well-formed XML ({ex.Message.TrimEnd('.')}).");
             }
 
             // No package document: the parser returns its reason as the only warning.
@@ -214,11 +216,13 @@ public class EpubReviewImporter : IEpubReviewImporter
         catch (Lilia.Core.Security.UnsafeZipException ex)
         {
             _logger.LogWarning("ePub {FileName} refused by zip limits: {Detail}", fileName, ex.Message);
-            throw new NotAnEpubException(Lilia.Core.Security.UnsafeZipException.BookMessage);
+            throw new NotAnEpubException(ex.ForBook);
         }
         catch (Exception ex) when (ex is InvalidDataException or System.Xml.XmlException)
         {
-            throw new NotAnEpubException($"\"{fileName}\" isn't a readable ePub: {ex.Message}");
+            throw new NotAnEpubException(ex is InvalidDataException
+                    ? $"\"{fileName}\" isn't a readable ePub: {Lilia.Core.Security.UnsafeZipException.Damaged(ex)}."
+                    : $"\"{fileName}\" isn't a readable ePub: one of its pages isn't well-formed XML ({ex.Message.TrimEnd('.')}).");
         }
         if (result.NotABook is { } reason) throw new NotAnEpubException($"\"{fileName}\" isn't an ePub: {reason}");
         if (result.Blocks.Count == 0) throw new NotAnEpubException($"\"{fileName}\" has no content to import.");

@@ -44,7 +44,7 @@ public class ZipBombUploadTests : IntegrationTestBase
         await SeedUserAsync(UserId);
         var res = await _client.PostAsync(route, Form(Epub(60 * MB), "bomb.epub", "application/epub+zip"));
         res.StatusCode.Should().Be(HttpStatusCode.BadRequest, await BodyAsync(res));
-        (await BodyAsync(res)).Should().Contain(UnsafeZipException.BookMessage);
+        (await BodyAsync(res)).Should().Contain(UnsafeZipException.BookMessage + ": ").And.Contain("unpacks to 60 MB", "the author is told which limit and by how much");
     }
 
     [Fact]

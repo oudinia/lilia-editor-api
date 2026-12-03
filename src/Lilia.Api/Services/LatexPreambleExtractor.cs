@@ -25,6 +25,8 @@ public static class LatexPreambleExtractor
     private static readonly Regex DocClassRe =
         new(@"\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}", RegexOptions.Compiled);
 
+    private static readonly Regex SwitchStart = new(@"^\\(?:if[A-Za-z@]*|IfFileExists|IfPackageLoadedTF|@ifpackageloaded)(?![A-Za-z@])", RegexOptions.Compiled);
+
     private static readonly Regex UsePackageRe =
         new(@"\\usepackage\s*(?:\[([^\]]*)\])?\s*\{([^}]+)\}", RegexOptions.Compiled);
 
@@ -132,6 +134,9 @@ public static class LatexPreambleExtractor
         foreach (var (start, length) in statements)
         {
             var text = rawLatex.Substring(start, length).Trim();
+            // A switch kept whole (\ifthenelse, \IfFileExists, \if… \fi; 3 Dec 2026) may load packages: those are in the
+            // package list already, and loaded twice with other options they clash.
+            if (SwitchStart.IsMatch(text)) text = UsePackageRe.Replace(text, "").Trim();
             if (seenDefinitions.Add(text)) hits.Add((start, text));
         }
         foreach (var re in MacroRes)

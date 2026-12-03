@@ -31,6 +31,8 @@ public class ImportReviewService : IImportReviewService
     private readonly ILatexProjectExtractor? _projectExtractor;
     private readonly IMemoryCache? _cache;
 
+    private readonly ImportedLabelNumbers? _labelNumbers;
+
     public ImportReviewService(
         LiliaDbContext context,
         ILogger<ImportReviewService> logger,
@@ -41,8 +43,10 @@ public class ImportReviewService : IImportReviewService
         IEntitlementService? entitlements = null,
         Lilia.Import.Interfaces.ILatexParser? latexParser = null,
         IDocumentService? documents = null,
-        IMemoryCache? cache = null)
+        IMemoryCache? cache = null,
+        IServiceScopeFactory? scopes = null)
     {
+        _labelNumbers = scopes is null ? null : new ImportedLabelNumbers(scopes, logger);
         _cache = cache;
         _latexParser = latexParser;
         _documents = documents;
@@ -657,6 +661,10 @@ public class ImportReviewService : IImportReviewService
             _logger.LogInformation(
                 "[ImportReview] Session {SessionId} finalized — document {DocumentId} created with {BlockCount} blocks ({Skipped} skipped)",
                 sessionId, documentId, importedCount, rejectedCount);
+
+            // Cross-references show their numbers in the editor without waiting for the first PDF (3 Dec 2026): one
+            // .aux run in the background measures them (ImportedLabelNumbers).
+            _ = _labelNumbers?.Schedule(documentId);
 
             return new FinalizeResultDto(
                 new FinalizedDocumentDto(documentId, documentTitle),

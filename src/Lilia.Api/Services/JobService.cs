@@ -381,7 +381,7 @@ public class JobService : IJobService
                     catch (Lilia.Core.Security.UnsafeZipException ex)
                     {
                         _logger.LogWarning("DOCX {Filename} refused by zip limits: {Detail}", request.Filename, ex.Message);
-                        throw new ArgumentException(Lilia.Core.Security.UnsafeZipException.UserMessage);
+                        throw new ArgumentException(ex.ForFile);
                     }
 
                     // Report parsing phase

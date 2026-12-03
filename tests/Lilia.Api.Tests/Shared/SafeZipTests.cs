@@ -87,15 +87,103 @@ public class SafeZipTests
     }
 
     [Fact]
-    public void Too_many_entries_are_refused()
+    public void Too_many_entries_are_refused_saying_how_many_and_the_limit()
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
-            for (var i = 0; i < 2_001; i++) zip.CreateEntry($"f{i}.txt");
+            for (var i = 0; i < 20_001; i++) zip.CreateEntry($"f{i}.txt");
         ms.Position = 0;
         using var read = new ZipArchive(ms, ZipArchiveMode.Read);
         var act = () => SafeZip.CheckHeaders(read);
-        act.Should().Throw<UnsafeZipException>().WithMessage("*2001 entries*");
+        act.Should().Throw<UnsafeZipException>().WithMessage("*20001 entries*")
+            .Which.ForBook.Should().Be("This book is too large to read: it holds 20,001 files; Lilia reads up to 20,000.");
+    }
+
+    /// <summary>
+    /// The tester's book (3 Dec 2026): 12.6 MB, 2,273 SVG maths pictures, refused as "too large or malformed" because
+    /// the entry limit was 2,000. A synthetic book of the same shape (2,300 small SVGs, about 13 MB) is within every
+    /// limit now, and reads.
+    /// </summary>
+    [Fact]
+    public async Task A_maths_book_with_2300_svg_pictures_and_13_MB_is_within_the_limits_and_reads()
+    {
+        var book = MathsBook(2_300);
+        book.Length.Should().BeGreaterThan(12 * (int)MB, "the size of the tester's book");
+        using (var zip = new ZipArchive(new MemoryStream(book), ZipArchiveMode.Read))
+        {
+            zip.Entries.Count.Should().BeGreaterThan(2_300);
+            SafeZip.CheckHeaders(zip); // throws past a limit
+        }
+        SafeZip.Verify(new MemoryStream(book)); // every byte read through the counters
+        var (_, blocks, _) = await Service().ImportAsync(new MemoryStream(book));
+        blocks.Should().NotBeEmpty();
+    }
+
+    [Fact]
+    public void Each_limit_says_which_it_is_and_by_how_much()
+    {
+        var limits = new ZipLimitsOptions { MaxEntryBytes = 2 * MB, MaxTotalBytes = 3 * MB, MaxCompressionRatio = 10_000 };
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            for (var i = 0; i < 3; i++) PutPadded(zip, $"part{i}.xml", (long)(1.5 * MB));
+        ms.Position = 0;
+        var total = () => SafeZip.Verify(ms, limits);
+        total.Should().Throw<UnsafeZipException>().Which.ForFile.Should().Be("This file is too large to read: it unpacks to 4.5 MB; Lilia reads up to 3 MB unpacked.");
+
+        ms.Position = 0;
+        var one = () => SafeZip.Verify(ms, new ZipLimitsOptions { MaxEntryBytes = 1 * MB, MaxTotalBytes = 100 * MB, MaxCompressionRatio = 10_000 });
+        one.Should().Throw<UnsafeZipException>().Which.ForBook.Should().Be("This book is too large to read: one file inside it, part0.xml, unpacks to 1.5 MB; Lilia reads files of up to 1 MB.");
+
+        using var bomb = new MemoryStream();
+        using (var zip = new ZipArchive(bomb, ZipArchiveMode.Create, leaveOpen: true)) PutPadded(zip, "padding.xml", 10 * MB);
+        bomb.Position = 0;
+        var ratio = () => SafeZip.Verify(bomb);
+        ratio.Should().Throw<UnsafeZipException>().Which.Reason.Should().StartWith("one file inside it, padding.xml, is packed").And.Contain("zip bomb");
+    }
+
+    [Theory]
+    [InlineData("End of Central Directory record could not be found.", "cut short")]
+    [InlineData("A local file header is corrupt.", "one of the files inside it is damaged")]
+    [InlineData("Number of entries expected in End Of Central Directory does not correspond to number of entries in Central Directory.", "cut short")]
+    [InlineData("Something else.", "Something else")]
+    public void A_damaged_archive_is_described_in_plain_words(string readerMessage, string expected) =>
+        UnsafeZipException.Damaged(new InvalidDataException(readerMessage)).Should().Contain(expected);
+
+    /// <summary>A book of <paramref name="pictures"/> SVG formulas (about 15 KB each, path data that packs about 2.5:1), 77 to a chapter.</summary>
+    internal static byte[] MathsBook(int pictures)
+    {
+        var rng = new Random(42);
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            void Put(string name, string text, CompressionLevel level = CompressionLevel.Optimal)
+            {
+                using var w = new StreamWriter(zip.CreateEntry(name, level).Open());
+                w.Write(text);
+            }
+            Put("mimetype", "application/epub+zip", CompressionLevel.NoCompression);
+            Put("META-INF/container.xml", "<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>");
+            var chapters = (pictures + 76) / 77;
+            var manifest = new System.Text.StringBuilder();
+            var spine = new System.Text.StringBuilder();
+            for (var c = 0; c < chapters; c++)
+            {
+                var page = new System.Text.StringBuilder($"<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Chapter {c + 1}</title></head><body><h1>Chapter {c + 1}</h1>");
+                for (var k = c * 77; k < Math.Min(pictures, (c + 1) * 77); k++)
+                {
+                    page.Append($"<p>Since <img src=\"images/eq{k}.svg\" alt=\"y = x^{k}\" class=\"math\"/> we have the next step.</p>");
+                    var path = new System.Text.StringBuilder();
+                    for (var n = 0; n < 2_600; n++) path.Append(rng.Next(0, 99_999)).Append(' ');
+                    Put($"OEBPS/images/eq{k}.svg", $"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40pt\" height=\"12pt\" viewBox=\"0 0 40 12\"><path d=\"M {path}Z\"/></svg>");
+                    manifest.Append($"<item id=\"eq{k}\" href=\"images/eq{k}.svg\" media-type=\"image/svg+xml\"/>");
+                }
+                Put($"OEBPS/ch{c}.xhtml", page.Append("</body></html>").ToString());
+                manifest.Append($"<item id=\"ch{c}\" href=\"ch{c}.xhtml\" media-type=\"application/xhtml+xml\"/>");
+                spine.Append($"<itemref idref=\"ch{c}\"/>");
+            }
+            Put("OEBPS/content.opf", $"<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"id\">urn:uuid:00000000-0000-0000-0000-000000000001</dc:identifier><dc:title>A Maths Book</dc:title><dc:language>en</dc:language></metadata><manifest>{manifest}</manifest><spine>{spine}</spine></package>");
+        }
+        return ms.ToArray();
     }
 
     [Fact]
@@ -144,7 +232,7 @@ public class SafeZipTests
         {
             var result = await new DocxImportService().ImportAsync(path);
             result.Success.Should().BeFalse();
-            result.ErrorMessage.Should().Be(UnsafeZipException.UserMessage);
+            result.ErrorMessage.Should().StartWith(UnsafeZipException.UserMessage + ": ").And.Contain("unpacks to 60 MB");
         }
         finally { File.Delete(path); }
     }
