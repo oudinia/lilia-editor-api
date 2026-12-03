@@ -1,0 +1,43 @@
+\documentclass{beamer}
+\usepackage{tikz}
+\usetikzlibrary{overlay-beamer-styles}
+
+\begin{document}
+
+\begin{frame}
+  \frametitle{Examples}
+  \begin{center}
+    \tikzset{
+      vertex/.style={circle, draw=black, fill=white, inner sep=0pt, minimum size=4pt, thick}
+    }
+
+    \begin{tikzpicture}[baseline=(c.base), thick, scale=0.7]
+
+      \node[vertex] (a) at (0,0) {};
+      \node[vertex] (b) at (1.2,0) {};
+      \node[vertex] (c) at (0,1.2) {};
+      \node[vertex] (d) at (1.2,1.2) {};
+      \draw (a)--(b);
+      \draw (c)--(d);
+      \node[draw=none,font=\small] at (0.6,-0.8) {$\{ 0,0,2,2\}$};
+
+      \begin{scope}[visible on=<2->]
+        \node[vertex] (p) at (4.5,0.5) {};
+        \node[vertex] (q) at (5.7,0.5) {};
+        \node[vertex] (r) at (6.9,0.5) {};
+        \node[vertex] (m) at (8.1,0.5) {};
+        \draw (p)--(q);
+        \draw (m)--(r);
+        \draw[red] (q)--(r);
+        \node[draw=none,font=\small] at (6.3,-0.7) {$\{ 0,2-\sqrt{2},2,2+\sqrt{2}\}$};
+      \end{scope}
+
+    \end{tikzpicture}
+  \end{center}
+  \begin{itemize}
+    \item<3->[$\blacksquare$] adding an edge may result into integral variation or may not
+    \item<4->[$\blacksquare$] sometimes the variation occurs in one place
+    \item<5->[$\blacksquare$] sometimes the variation occurs in two places
+  \end{itemize}
+\end{frame}
+\end{document}

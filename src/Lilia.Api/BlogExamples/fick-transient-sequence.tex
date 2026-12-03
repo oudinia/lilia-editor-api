@@ -1,0 +1,83 @@
+\documentclass[tikz,border=4pt]{standalone}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+% Truncated Fourier series (10 modes, accurate for tau >= 0.03)
+\pgfmathdeclarefunction{conc}{2}{%
+  \pgfmathparse{%
+    1 - #1 - (2/pi)*(%
+      sin(deg(1*pi*#1))*exp(-1*pi*pi*#2)/1 +
+      sin(deg(2*pi*#1))*exp(-4*pi*pi*#2)/2 +
+      sin(deg(3*pi*#1))*exp(-9*pi*pi*#2)/3 +
+      sin(deg(4*pi*#1))*exp(-16*pi*pi*#2)/4 +
+      sin(deg(5*pi*#1))*exp(-25*pi*pi*#2)/5 +
+      sin(deg(6*pi*#1))*exp(-36*pi*pi*#2)/6 +
+      sin(deg(7*pi*#1))*exp(-49*pi*pi*#2)/7 +
+      sin(deg(8*pi*#1))*exp(-64*pi*pi*#2)/8 +
+      sin(deg(9*pi*#1))*exp(-81*pi*pi*#2)/9 +
+      sin(deg(10*pi*#1))*exp(-100*pi*pi*#2)/10%
+    )%
+  }%
+}
+
+\pgfmathdeclarefunction{flux}{2}{%
+  \pgfmathparse{%
+    1 + 2*(%
+      cos(deg(1*pi*#1))*exp(-1*pi*pi*#2) +
+      cos(deg(2*pi*#1))*exp(-4*pi*pi*#2) +
+      cos(deg(3*pi*#1))*exp(-9*pi*pi*#2) +
+      cos(deg(4*pi*#1))*exp(-16*pi*pi*#2) +
+      cos(deg(5*pi*#1))*exp(-25*pi*pi*#2) +
+      cos(deg(6*pi*#1))*exp(-36*pi*pi*#2) +
+      cos(deg(7*pi*#1))*exp(-49*pi*pi*#2) +
+      cos(deg(8*pi*#1))*exp(-64*pi*pi*#2) +
+      cos(deg(9*pi*#1))*exp(-81*pi*pi*#2) +
+      cos(deg(10*pi*#1))*exp(-100*pi*pi*#2)%
+    )%
+  }%
+}
+
+\pgfplotsset{
+  mappa/.style={
+    view={0}{90}, width=1.8cm, height=4.5cm, scale only axis,
+    xmin=0, xmax=1, ymin=0, ymax=1, y dir=reverse, xtick=\empty,
+    ytick={0,0.5,1}, yticklabels={$0$,$L/2$,$L$}, ylabel={profondit\`a $x$},
+    colormap/jet, colorbar, domain=0:1, y domain=0:1, samples=2, samples y=35
+  }
+}
+
+% One frame: the three axes at dimensionless time #1, drawn inside a tikzpicture.
+% The accepted answer puts the tikzpicture in the macro and loops with \foreach;
+% writing the four tikzpictures out gives the same four pages.
+\newcommand{\diffusionframe}[1]{%
+  \begin{axis}[mappa, title={$c(x)/C_0$}, point meta min=0, point meta max=1,
+    colorbar style={ytick={0,0.5,1}}, name=A]
+    \addplot3[surf, shader=interp]{conc(y,#1)};
+  \end{axis}
+
+  \begin{axis}[mappa, at={(A.east)}, xshift=1.7cm, anchor=west,
+    title={$q_x/(DC_0/L)$}, point meta min=0, point meta max=2.5,
+    colorbar style={ytick={0,1,2}}, ylabel={}, yticklabel=\empty, name=B]
+    \addplot3[surf, shader=interp]{flux(y,#1)};
+  \end{axis}
+
+  \begin{axis}[at={(B.east)}, xshift=1.9cm, anchor=west, width=3.5cm, height=4.5cm,
+    scale only axis, xmin=0, xmax=1, ymin=0, ymax=2.7, xlabel={$x/L$},
+    title={$\tau = #1$},
+    legend pos=north east, legend style={font=\scriptsize}]
+    \addplot[blue, very thick, domain=0:1, samples=40] {conc(x,#1)};
+    \addlegendentry{$c/C_0$}
+    \addplot[red, very thick, dashed, domain=0:1, samples=40] {flux(x,#1)};
+    \addlegendentry{$q_x/(DC_0/L)$}
+  \end{axis}%
+}
+
+\begin{document}
+\begin{tikzpicture}\diffusionframe{0.05}\end{tikzpicture}
+
+\begin{tikzpicture}\diffusionframe{0.12}\end{tikzpicture}
+
+\begin{tikzpicture}\diffusionframe{0.25}\end{tikzpicture}
+
+\begin{tikzpicture}\diffusionframe{0.50}\end{tikzpicture}
+\end{document}

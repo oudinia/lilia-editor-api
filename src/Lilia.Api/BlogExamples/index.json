@@ -18,5 +18,35 @@
     "slug": "amsmath-equations-align-eqref-cref",
     "title": "Numbered, aligned and referenced equations: the damped harmonic oscillator",
     "post": "latex-equations-align-eqref-cref"
+  },
+  {
+    "slug": "fick-stationary-maps",
+    "title": "Steady Fick concentration and flux maps",
+    "post": "latex-fick-diffusion-maps"
+  },
+  {
+    "slug": "fick-transient-sequence",
+    "title": "Transient Fick maps at four values of tau",
+    "post": "latex-fick-diffusion-maps"
+  },
+  {
+    "slug": "pgfplots-coordinates-misplaced",
+    "title": "A PGFPlots label placed without a contemporary compat setting",
+    "post": "latex-pgfplots-coordinates"
+  },
+  {
+    "slug": "pgfplots-coordinates-compat",
+    "title": "The same label, with compat=1.18",
+    "post": "latex-pgfplots-coordinates"
+  },
+  {
+    "slug": "beamer-tikz-pause",
+    "title": "A Beamer TikZ figure revealed with pause, in the wrong order",
+    "post": "latex-beamer-tikz-overlays"
+  },
+  {
+    "slug": "beamer-tikz-visible-on",
+    "title": "The same figure, with visible on and item overlays",
+    "post": "latex-beamer-tikz-overlays"
   }
 ]
