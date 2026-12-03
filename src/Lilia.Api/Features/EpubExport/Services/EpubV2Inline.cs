@@ -1,0 +1,521 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using Lilia.Core.Entities.Epub;
+using Lilia.Engines;
+
+namespace Lilia.Api.Features.EpubExport.Services;
+
+/// <summary>A piece of prose, read from a block's text: what the inline mappings turn into XHTML.</summary>
+public abstract record EpubV2InlineNode;
+public sealed record EpubV2InlineText(string Text) : EpubV2InlineNode;
+/// <summary>A mark whose element comes from its <c>epub_inline_mappings</c> row (bold, italic, code…).</summary>
+public sealed record EpubV2InlineMark(string MarkKey, IReadOnlyList<EpubV2InlineNode> Children) : EpubV2InlineNode;
+public sealed record EpubV2InlineMath(string Tex, bool Display) : EpubV2InlineNode;
+public sealed record EpubV2InlineLink(string Url, IReadOnlyList<EpubV2InlineNode> Children) : EpubV2InlineNode;
+public sealed record EpubV2InlineCite(IReadOnlyList<string> Keys) : EpubV2InlineNode;
+/// <summary>A cross-reference: <c>@ref{k}</c>, <c>\ref{k}</c>, <c>\eqref{k}</c> or <c>Kind~(k)</c> (then <see cref="Kind"/> is the word).</summary>
+public sealed record EpubV2InlineXref(string Key, string Form, string? Kind) : EpubV2InlineNode;
+public sealed record EpubV2InlineNote(IReadOnlyList<EpubV2InlineNode> Children) : EpubV2InlineNode;
+public sealed record EpubV2InlineBreak : EpubV2InlineNode;
+
+/// <summary>
+/// Lilia's inline prose (the LML marks and the LaTeX commands authors type) read into <see cref="EpubV2InlineNode"/>s.
+///
+/// <para>The delimited marks (<c>**bold**</c>, <c>`code`</c>, <c>==highlight==</c>…) come from the catalog: each
+/// <c>inline-mark</c> row's <c>lml_syntax</c> names its delimiters around "text" (or "code", which is read literally).
+/// A new delimited mark is a new row. Maths, links, citations, references and notes are read by their own handlers
+/// (the rows name them: <c>inline-math</c>, <c>link</c>, <c>citation</c>, <c>cross-reference</c>, <c>noteref</c>), and
+/// the LaTeX spellings of the marks (<c>\textbf</c>, <c>\emph</c>) are aliases of the same mark keys.</para>
+/// </summary>
+public sealed class EpubV2InlineParser
+{
+    private sealed record Delim(string Open, string Close, string Key, bool Literal);
+
+    private static readonly Dictionary<string, string> LatexMarks = new(StringComparer.Ordinal)
+    {
+        ["textbf"] = "bold", ["bf"] = "bold", ["mathbf"] = "bold",
+        ["emph"] = "italic", ["textit"] = "italic", ["textsl"] = "italic", ["it"] = "italic",
+        ["underline"] = "underline", ["uline"] = "underline",
+        ["sout"] = "strike", ["st"] = "strike",
+        ["texttt"] = "code",
+        ["textsuperscript"] = "superscript", ["textsubscript"] = "subscript",
+        ["hl"] = "highlight",
+    };
+
+    private static readonly Dictionary<string, string> Words = new(StringComparer.Ordinal)
+    {
+        ["ldots"] = "…", ["dots"] = "…", ["textendash"] = "–", ["textemdash"] = "—", ["LaTeX"] = "LaTeX", ["TeX"] = "TeX",
+        ["quad"] = "\u2003", ["qquad"] = "\u2003\u2003", ["noindent"] = "", ["centering"] = "", ["par"] = " ",
+        ["S"] = "§", ["copyright"] = "©", ["textdegree"] = "°", ["textbackslash"] = "\\", ["textasciitilde"] = "~",
+        ["textbar"] = "|", ["textless"] = "<", ["textgreater"] = ">", ["nobreakspace"] = "\u00A0", ["slash"] = "/",
+        ["today"] = "", ["maketitle"] = "", ["protect"] = "", ["hfill"] = " ", ["smallskip"] = "", ["medskip"] = "", ["bigskip"] = "",
+    };
+
+    private static readonly HashSet<string> RefForms = new(StringComparer.Ordinal) { "ref", "cref", "Cref", "autoref", "nameref", "pageref", "vref" };
+    private static readonly Regex CiteCommand = new(@"^(?:no)?cite[a-zA-Z]*$|^(?:paren|text|auto|foot)cite$", RegexOptions.Compiled);
+
+    private readonly List<Delim> _delims;
+
+    public EpubV2InlineParser(EpubV2Catalog catalog)
+    {
+        _delims = new List<Delim>();
+        foreach (var row in catalog.Inlines.Values.Where(r => r.TemplateKey == "inline-mark" && r.Direction != "import"))
+        {
+            var syntax = row.LmlSyntax ?? "";
+            foreach (var placeholder in new[] { "text", "code" })
+            {
+                var at = syntax.IndexOf(placeholder, StringComparison.Ordinal);
+                if (at <= 0) continue;
+                var open = syntax[..at];
+                var close = syntax[(at + placeholder.Length)..];
+                if (open.Length > 0 && close.Length > 0 && !open.Any(char.IsLetterOrDigit))
+                    _delims.Add(new Delim(open, close, row.MarkKey, placeholder == "code"));
+                break;
+            }
+        }
+        _delims = _delims.OrderByDescending(d => d.Open.Length).ToList();
+    }
+
+    public IReadOnlyList<EpubV2InlineNode> Parse(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return Array.Empty<EpubV2InlineNode>();
+        // A price is not maths (CurrencyDollar): its sign is protected as \$ before reading.
+        return ParseRange(CurrencyDollar.Protect(text, p => p));
+    }
+
+    private IReadOnlyList<EpubV2InlineNode> ParseRange(string s)
+    {
+        var nodes = new List<EpubV2InlineNode>();
+        var text = new StringBuilder();
+        void Flush()
+        {
+            if (text.Length == 0) return;
+            nodes.Add(new EpubV2InlineText(text.ToString()));
+            text.Clear();
+        }
+        void Add(EpubV2InlineNode n) { Flush(); nodes.Add(n); }
+
+        var kindRefs = new Dictionary<int, Match>();
+        foreach (var re in new[] { CrossRefSyntax.KindParen, CrossRefSyntax.KindParenBare })
+            foreach (Match m in re.Matches(s))
+                kindRefs.TryAdd(m.Index, m);
+
+        var i = 0;
+        while (i < s.Length)
+        {
+            var c = s[i];
+            if (kindRefs.TryGetValue(i, out var kr) && (i == 0 || !char.IsLetterOrDigit(s[i - 1])))
+            {
+                var kind = kr.Groups["kind"].Value;
+                Add(new EpubV2InlineXref(kr.Groups["key"].Value.Trim(), kind.StartsWith("Eq", StringComparison.Ordinal) ? "eqref" : "ref", kind));
+                i = kr.Index + kr.Length;
+                continue;
+            }
+            if (c == '\\' && i + 1 < s.Length && TryCommand(s, ref i, Add, text)) continue;
+            if (c == '$' && TryDollar(s, ref i, Add)) continue;
+            if (c == '@' && TryAt(s, ref i, Add)) continue;
+            if (TryDelim(s, ref i, Add)) continue;
+            switch (c)
+            {
+                case '~': text.Append('\u00A0'); i++; continue;
+                case '-' when i + 2 < s.Length && s[i + 1] == '-' && s[i + 2] == '-': text.Append('—'); i += 3; continue;
+                case '-' when i + 1 < s.Length && s[i + 1] == '-': text.Append('–'); i += 2; continue;
+                case '`' when i + 1 < s.Length && s[i + 1] == '`': text.Append('“'); i += 2; continue;
+                case '\'' when i + 1 < s.Length && s[i + 1] == '\'': text.Append('”'); i += 2; continue;
+                case '{' or '}': i++; continue;
+                case '\r': i++; continue;
+                case '\n': text.Append(' '); i++; continue;
+            }
+            text.Append(c);
+            i++;
+        }
+        Flush();
+        return nodes;
+    }
+
+    private bool TryDelim(string s, ref int i, Action<EpubV2InlineNode> add)
+    {
+        foreach (var d in _delims)
+        {
+            if (string.CompareOrdinal(s, i, d.Open, 0, d.Open.Length) != 0) continue;
+            var from = i + d.Open.Length;
+            if (from >= s.Length || char.IsWhiteSpace(s[from])) continue;
+            // A one-character mark next to its double ("*" beside "**") belongs to the double.
+            if (d.Open.Length == 1 && s[from] == d.Open[0]) continue;
+            var close = FindClose(s, from, d.Close);
+            if (close < 0) continue;
+            var inner = s[from..close];
+            add(new EpubV2InlineMark(d.Key, d.Literal ? new[] { new EpubV2InlineText(inner) } : ParseRange(inner)));
+            i = close + d.Close.Length;
+            return true;
+        }
+        return false;
+    }
+
+    private static int FindClose(string s, int from, string close)
+    {
+        var j = from;
+        while ((j = s.IndexOf(close, j, StringComparison.Ordinal)) >= 0)
+        {
+            if (j == from || char.IsWhiteSpace(s[j - 1]) || s[j - 1] == '\\') { j++; continue; }
+            if (close.Length == 1 && j + 1 < s.Length && s[j + 1] == close[0]) { j += 2; continue; }
+            return j;
+        }
+        return -1;
+    }
+
+    private static bool TryDollar(string s, ref int i, Action<EpubV2InlineNode> add)
+    {
+        if (i + 1 < s.Length && s[i + 1] == '$')
+        {
+            var end = s.IndexOf("$$", i + 2, StringComparison.Ordinal);
+            if (end <= i + 2) return false;
+            add(new EpubV2InlineMath(s[(i + 2)..end], Display: true));
+            i = end + 2;
+            return true;
+        }
+        var j = i + 1;
+        while (j < s.Length)
+        {
+            if (s[j] == '\\') { j += 2; continue; }
+            if (s[j] == '$') break;
+            j++;
+        }
+        if (j >= s.Length || j == i + 1) return false;
+        add(new EpubV2InlineMath(s[(i + 1)..j], Display: false));
+        i = j + 1;
+        return true;
+    }
+
+    private static bool TryAt(string s, ref int i, Action<EpubV2InlineNode> add)
+    {
+        var rest = s.AsSpan(i);
+        Match m;
+        if (rest.StartsWith("@ref") && (m = CrossRefSyntax.AtRef.Match(s, i)).Success && m.Index == i)
+        {
+            add(new EpubV2InlineXref(m.Groups["key"].Value.Trim(), "at", null));
+            i += m.Length;
+            return true;
+        }
+        if (rest.StartsWith("@cite") && (m = CrossRefSyntax.AtCite.Match(s, i)).Success && m.Index == i)
+        {
+            add(new EpubV2InlineCite(SplitKeys(m.Groups["keys"].Value)));
+            i += m.Length;
+            return true;
+        }
+        return false;
+    }
+
+    private static List<string> SplitKeys(string keys) =>
+        keys.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
+
+    private bool TryCommand(string s, ref int i, Action<EpubV2InlineNode> add, StringBuilder text)
+    {
+        var next = s[i + 1];
+        if (next == '(' || next == '[')
+        {
+            var closer = next == '(' ? @"\)" : @"\]";
+            var end = s.IndexOf(closer, i + 2, StringComparison.Ordinal);
+            if (end < 0) return false;
+            add(new EpubV2InlineMath(s[(i + 2)..end], Display: next == '['));
+            i = end + 2;
+            return true;
+        }
+        if (!char.IsAsciiLetter(next))
+        {
+            switch (next)
+            {
+                case '\\': add(new EpubV2InlineBreak()); break;
+                case ',': text.Append('\u2009'); break;
+                case ';' or ' ' or ':': text.Append(' '); break;
+                case '-' or '/': break;
+                default: text.Append(next); break;
+            }
+            i += 2;
+            return true;
+        }
+
+        var j = i + 1;
+        while (j < s.Length && char.IsAsciiLetter(s[j])) j++;
+        var name = s[(i + 1)..j];
+        if (j < s.Length && s[j] == '*') j++;
+        var optional = new List<string>();
+        while (j < s.Length && s[j] == '[')
+        {
+            var close = s.IndexOf(']', j);
+            if (close < 0) break;
+            optional.Add(s[(j + 1)..close]);
+            j = close + 1;
+        }
+        var args = new List<string>();
+        var wanted = name switch { "href" => 2, _ when Words.ContainsKey(name) => 0, _ => int.MaxValue };
+        while (args.Count < wanted && j < s.Length && s[j] == '{')
+        {
+            var close = ClosingBrace(s, j);
+            if (close < 0) break;
+            args.Add(s[(j + 1)..close]);
+            j = close + 1;
+        }
+        // A word-like command ends at a space it swallows ("\LaTeX is" keeps one space: the next one).
+        i = j;
+
+        if (LatexMarks.TryGetValue(name, out var mark) && args.Count > 0)
+        {
+            add(new EpubV2InlineMark(mark, mark == "code" ? new[] { new EpubV2InlineText(args[0]) } : ParseRange(args[0])));
+            foreach (var extra in args.Skip(1)) foreach (var n in ParseRange(extra)) add(n);
+            return true;
+        }
+        if (Words.TryGetValue(name, out var word)) { text.Append(word); return true; }
+        if (RefForms.Contains(name) || name == "eqref")
+        {
+            foreach (var key in SplitKeys(args.FirstOrDefault() ?? ""))
+                add(new EpubV2InlineXref(key, name == "eqref" ? "eqref" : "ref", null));
+            return true;
+        }
+        if (CiteCommand.IsMatch(name)) { add(new EpubV2InlineCite(SplitKeys(args.FirstOrDefault() ?? ""))); return true; }
+        switch (name)
+        {
+            case "href" when args.Count == 2:
+                add(new EpubV2InlineLink(ProseLatex.LinkTarget(args[0]), ParseRange(args[1])));
+                return true;
+            case "url" when args.Count >= 1:
+                add(new EpubV2InlineLink(ProseLatex.LinkTarget(args[0]), new[] { new EpubV2InlineText(args[0]) }));
+                return true;
+            case "footnote" when args.Count >= 1:
+                add(new EpubV2InlineNote(ParseRange(args[0])));
+                return true;
+            case "newline" or "linebreak":
+                add(new EpubV2InlineBreak());
+                return true;
+            case "label" or "index" or "vspace" or "hspace" or "color":
+                return true;
+            case "textcolor" or "colorbox" when args.Count >= 2:
+                foreach (var n in ParseRange(args[^1])) add(n);
+                return true;
+            case "SI" or "qty" when args.Count >= 2:
+                text.Append(args[0]).Append('\u00A0').Append(Units(args[1]));
+                return true;
+            case "si" or "unit" when args.Count >= 1:
+                text.Append(Units(args[0]));
+                return true;
+            case "num" when args.Count >= 1:
+                text.Append(args[0]);
+                return true;
+        }
+        // Anything else: its arguments' text, the command itself dropped (\mbox{x} → x).
+        foreach (var arg in args) foreach (var n in ParseRange(arg)) add(n);
+        return true;
+    }
+
+    private static string Units(string u) =>
+        Regex.Replace(Regex.Replace(u, @"\\per\s*", "/"), @"\\([A-Za-z]+)", m => m.Groups[1].Value switch
+        {
+            "metre" or "meter" => "m", "second" => "s", "gram" => "g", "kilo" => "k", "milli" => "m", "micro" => "µ",
+            "kelvin" => "K", "newton" => "N", "joule" => "J", "watt" => "W", "volt" => "V", "hertz" => "Hz", "percent" => "%",
+            "squared" => "²", "cubed" => "³", "mole" => "mol", "ampere" => "A", "pascal" => "Pa", "ohm" => "Ω",
+            var other => other,
+        }).Replace("{", "").Replace("}", "");
+
+    private static int ClosingBrace(string s, int open)
+    {
+        var depth = 0;
+        for (var k = open; k < s.Length; k++)
+        {
+            if (s[k] == '\\') { k++; continue; }
+            if (s[k] == '{') depth++;
+            else if (s[k] == '}' && --depth == 0) return k;
+        }
+        return -1;
+    }
+
+    /// <summary>The plain text of nodes: maths as their LaTeX, notes left out (navigation labels, titles, metadata).</summary>
+    public static string Plain(IEnumerable<EpubV2InlineNode> nodes)
+    {
+        var sb = new StringBuilder();
+        void Walk(IEnumerable<EpubV2InlineNode> ns)
+        {
+            foreach (var n in ns)
+                switch (n)
+                {
+                    case EpubV2InlineText t: sb.Append(t.Text); break;
+                    case EpubV2InlineMark m: Walk(m.Children); break;
+                    case EpubV2InlineLink l: Walk(l.Children); break;
+                    case EpubV2InlineMath x: sb.Append(x.Tex.Trim()); break;
+                    case EpubV2InlineXref r: sb.Append(r.Kind is null ? r.Key : r.Kind + " " + r.Key); break;
+                    case EpubV2InlineCite: break;
+                    case EpubV2InlineBreak: sb.Append(' '); break;
+                }
+        }
+        Walk(nodes);
+        return Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
+    }
+}
+
+/// <summary>
+/// Writes inline nodes as XHTML through the inline mappings: the element, epub:type and role each mark writes, and
+/// the manifest properties it makes its file need, come from its row and the target version. What only the whole
+/// document knows (a citation's number, a reference's target and number, a note's number) is written as a token.
+/// </summary>
+public sealed class EpubV2InlineWriter
+{
+    private readonly EpubV2BlockContext _ctx;
+
+    public EpubV2InlineWriter(EpubV2BlockContext ctx) => _ctx = ctx;
+
+    public async Task WriteAsync(IReadOnlyList<EpubV2InlineNode> nodes, StringBuilder sb, bool inNote = false)
+    {
+        foreach (var node in nodes)
+        {
+            switch (node)
+            {
+                case EpubV2InlineText t:
+                    sb.Append(EpubV2Xml.Text(t.Text));
+                    break;
+                case EpubV2InlineBreak:
+                    sb.Append(_ctx.Target.ElementNamed("br") is { } br ? $"<{br}/>" : " ");
+                    break;
+                case EpubV2InlineMark m:
+                    await WriteMarkAsync(m, sb, inNote);
+                    break;
+                case EpubV2InlineMath x:
+                    await WriteMathAsync(x.Tex, x.Display, sb);
+                    break;
+                case EpubV2InlineLink l:
+                    await WriteLinkAsync(l, sb, inNote);
+                    break;
+                case EpubV2InlineCite c:
+                    Row("cite");
+                    sb.Append(EpubV2Tokens.T("cite", string.Join(",", c.Keys)));
+                    break;
+                case EpubV2InlineXref r:
+                    Row("xref");
+                    sb.Append(EpubV2Tokens.T("xref", $"{r.Form}\u001F{r.Key}\u001F{r.Kind}"));
+                    break;
+                case EpubV2InlineNote n when !inNote:
+                    await WriteNoteAsync(n.Children, sb);
+                    break;
+                case EpubV2InlineNote n:
+                    sb.Append(" (");
+                    await WriteAsync(n.Children, sb, inNote);
+                    sb.Append(')');
+                    break;
+            }
+        }
+    }
+
+    private EpubInlineMapping? Row(string key)
+    {
+        if (!_ctx.Catalog.Inlines.TryGetValue(key, out var row)) return null;
+        _ctx.InlineMarksUsed.Add(key);
+        foreach (var p in row.ManifestProperties) if (_ctx.Target.ManifestProperty(p)) _ctx.Properties.Add(p);
+        return row;
+    }
+
+    private async Task WriteMarkAsync(EpubV2InlineMark m, StringBuilder sb, bool inNote)
+    {
+        var row = Row(m.MarkKey);
+        var element = row is null ? null : _ctx.Target.Element(row.ElementId);
+        if (element is null)
+        {
+            await WriteAsync(m.Children, sb, inNote);
+            return;
+        }
+        sb.Append('<').Append(element);
+        AppendSemantics(sb, row!.EpubTypeId, row.AriaRoleId);
+        if (m.MarkKey == "code" && _ctx.Target.Attribute("translate")) sb.Append(" translate=\"no\"");
+        sb.Append('>');
+        await WriteAsync(m.Children, sb, inNote);
+        sb.Append("</").Append(element).Append('>');
+    }
+
+    private void AppendSemantics(StringBuilder sb, Guid? epubType, Guid? role)
+    {
+        if (_ctx.Target.Semantic(epubType) is { } t) sb.Append(" epub:type=\"").Append(t).Append('"');
+        if (_ctx.Target.Semantic(role) is { } r) sb.Append(" role=\"").Append(r).Append('"');
+    }
+
+    public async Task WriteMathAsync(string tex, bool display, StringBuilder sb)
+    {
+        var row = Row("math");
+        var element = row is null ? null : _ctx.Target.Element(row.ElementId);
+        tex = tex.Trim();
+        if (element is null)
+        {
+            // The target has no MathML: the construct's fallback is its alt text, the LaTeX.
+            sb.Append("<code class=\"tex\">").Append(EpubV2Xml.Text(tex)).Append("</code>");
+            return;
+        }
+        _ctx.HasMath = true;
+        var mathml = await _ctx.Math.ToMathMLAsync(tex, display, _ctx.Macros);
+        if (!_ctx.Target.Attribute("alttext") && mathml is not null)
+            mathml = Regex.Replace(mathml, @"\salttext=""[^""]*""", "");
+        if (mathml is null)
+        {
+            _ctx.Warn($"maths kept as LaTeX text (MathML conversion failed): {Short(tex)}");
+            var alt = _ctx.Target.Attribute("alttext") ? $" alttext=\"{EpubV2Xml.Attr(tex)}\"" : "";
+            mathml = $"<math xmlns=\"http://www.w3.org/1998/Math/MathML\"{alt}{(display ? " display=\"block\"" : "")}>" +
+                     $"<semantics><mtext>{EpubV2Xml.Text(tex)}</mtext><annotation encoding=\"application/x-tex\">{EpubV2Xml.Text(tex)}</annotation></semantics></math>";
+        }
+        sb.Append(mathml);
+    }
+
+    private static string Short(string s) => s.Length <= 60 ? s : s[..57] + "...";
+
+    private async Task WriteLinkAsync(EpubV2InlineLink l, StringBuilder sb, bool inNote)
+    {
+        var row = Row("href");
+        var element = row is null ? null : _ctx.Target.Element(row.ElementId);
+        var url = l.Url.Trim();
+        var safe = Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto";
+        if (element is null || !safe)
+        {
+            if (!safe) _ctx.Warn($"link not written (only http, https and mailto links are): {Short(url)}");
+            await WriteAsync(l.Children, sb, inNote);
+            return;
+        }
+        sb.Append('<').Append(element).Append(" href=\"").Append(EpubV2Xml.Attr(uri!.AbsoluteUri)).Append('"');
+        AppendSemantics(sb, row!.EpubTypeId, row.AriaRoleId);
+        sb.Append('>');
+        if (l.Children.Count == 0) sb.Append(EpubV2Xml.Text(url));
+        else await WriteAsync(l.Children, sb, inNote);
+        sb.Append("</").Append(element).Append('>');
+    }
+
+    /// <summary>
+    /// A note: its reference here (the <c>footnote</c> inline row: an <c>a</c> with epub:type noteref), its text in
+    /// <see cref="EpubV2BlockContext.Notes"/>, written at the end of the chapter's file inside the element the
+    /// <c>footnote</c> block row names (an <c>aside</c> with epub:type footnote). Ids and the number are tokens: two
+    /// blocks with the same text share one cached fragment, and the number counts within the file.
+    /// </summary>
+    public async Task WriteNoteAsync(IReadOnlyList<EpubV2InlineNode> body, StringBuilder sb)
+    {
+        var n = ++_ctx.NoteCount;
+        var refRow = Row("footnote");
+        var a = refRow is null ? null : _ctx.Target.Element(refRow.ElementId);
+        var id = EpubV2Tokens.T("id", $"fn{n}");
+        var refId = EpubV2Tokens.T("id", $"fnref{n}");
+        var number = EpubV2Tokens.T("fn", n.ToString());
+        if (a is not null)
+        {
+            sb.Append('<').Append(a).Append(" class=\"noteref\" id=\"").Append(refId).Append("\" href=\"#").Append(id).Append('"');
+            AppendSemantics(sb, refRow!.EpubTypeId, refRow.AriaRoleId);
+            sb.Append('>').Append(number).Append("</").Append(a).Append('>');
+        }
+
+        var noteRow = _ctx.Catalog.Mapping("footnote", "");
+        var aside = noteRow is null ? null : _ctx.Target.Element(noteRow.ElementId);
+        var notes = _ctx.Notes;
+        var wrapper = aside ?? "div";
+        notes.Append('<').Append(wrapper).Append(" class=\"footnote\" id=\"").Append(id).Append('"');
+        if (noteRow is not null) AppendSemantics(notes, noteRow.EpubTypeId, noteRow.AriaRoleId);
+        notes.Append("><p>");
+        if (a is not null)
+        {
+            notes.Append('<').Append(a).Append(" href=\"#").Append(refId).Append('"');
+            if (_ctx.Target.SemanticNamed("aria-role", "doc-backlink") is { } back) notes.Append(" role=\"").Append(back).Append('"');
+            notes.Append('>').Append(number).Append("</").Append(a).Append(">. ");
+        }
+        await WriteAsync(body, notes, inNote: true);
+        notes.Append("</p></").Append(wrapper).Append('>');
+    }
+}

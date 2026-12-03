@@ -560,6 +560,8 @@ builder.Services.AddScoped<IPdfImportPipeline, PdfImportPipeline>();
 // A finished bulk import's document compiled once in the background, to time it (21 Nov 2026).
 builder.Services.AddScoped<IBulkImportCompiler, BulkImportDocumentCompiler>();
 Lilia.Api.Features.BulkImport.BulkImportServiceCollectionExtensions.AddBulkImport(builder.Services);
+// The EPUB v2 export (3 Dec 2026): its route exists only with Features:EpubExportV2 on (off by default); nothing is built at start-up.
+Lilia.Api.Features.EpubExport.EpubExportV2Registration.AddEpubExportV2(builder.Services);
 builder.Services.AddScoped<IAssetService, AssetService>();
 builder.Services.AddScoped<IPreferencesService, PreferencesService>();
 builder.Services.AddScoped<IRecentActivityService, RecentActivityService>();
