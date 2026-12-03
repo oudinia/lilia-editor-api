@@ -49,6 +49,23 @@ public sealed class EpubV2InlineParser
         ["S"] = "§", ["copyright"] = "©", ["textdegree"] = "°", ["textbackslash"] = "\\", ["textasciitilde"] = "~",
         ["textbar"] = "|", ["textless"] = "<", ["textgreater"] = ">", ["nobreakspace"] = "\u00A0", ["slash"] = "/",
         ["today"] = "", ["maketitle"] = "", ["protect"] = "", ["hfill"] = " ", ["smallskip"] = "", ["medskip"] = "", ["bigskip"] = "",
+        ["textcelsius"] = "°C", ["textmu"] = "µ", ["texttimes"] = "×", ["textdiv"] = "÷", ["textpm"] = "±", ["textminus"] = "−",
+        ["textperthousand"] = "‰", ["textellipsis"] = "…", ["textregistered"] = "®", ["texttrademark"] = "™", ["textcopyright"] = "©",
+        ["textsection"] = "§", ["textparagraph"] = "¶", ["P"] = "¶", ["textdagger"] = "†", ["dag"] = "†", ["textdaggerdbl"] = "‡",
+        ["ddag"] = "‡", ["textbullet"] = "•", ["textohm"] = "Ω",
+    };
+
+    /// <summary>
+    /// The words that print a symbol: as in TeX, the spaces after one are swallowed, so "20\,\textdegree C" reads
+    /// "20 °C", not "20 ° C" (3 Dec 2026, the tester's table note). \LaTeX, \TeX and the spacing words keep the
+    /// space after them as before.
+    /// </summary>
+    private static readonly HashSet<string> SymbolWords = new(StringComparer.Ordinal)
+    {
+        "ldots", "dots", "textendash", "textemdash", "S", "copyright", "textdegree", "textbackslash", "textasciitilde", "textbar",
+        "textless", "textgreater", "slash", "textcelsius", "textmu", "texttimes", "textdiv", "textpm", "textminus",
+        "textperthousand", "textellipsis", "textregistered", "texttrademark", "textcopyright", "textsection", "textparagraph",
+        "P", "textdagger", "dag", "textdaggerdbl", "ddag", "textbullet", "textohm",
     };
 
     private static readonly HashSet<string> RefForms = new(StringComparer.Ordinal) { "ref", "cref", "Cref", "autoref", "nameref", "pageref", "vref" };
@@ -226,7 +243,8 @@ public sealed class EpubV2InlineParser
             switch (next)
             {
                 case '\\': add(new EpubV2InlineBreak()); break;
-                case ',': text.Append('\u2009'); break;
+                // \, is a thin space that never breaks (TeX's kern): "20\,°C" stays on one line.
+                case ',': text.Append('\u202F'); break;
                 case ';' or ' ' or ':': text.Append(' '); break;
                 case '-' or '/': break;
                 default: text.Append(next); break;
@@ -265,7 +283,15 @@ public sealed class EpubV2InlineParser
             foreach (var extra in args.Skip(1)) foreach (var n in ParseRange(extra)) add(n);
             return true;
         }
-        if (Words.TryGetValue(name, out var word)) { text.Append(word); return true; }
+        if (Words.TryGetValue(name, out var word))
+        {
+            text.Append(word);
+            // An empty group ends the word ("\textdegree{}C"); otherwise a symbol swallows the spaces after it.
+            if (optional.Count == 0 && string.CompareOrdinal(s, i, "{}", 0, 2) == 0) i += 2;
+            else if (optional.Count == 0 && SymbolWords.Contains(name))
+                while (i < s.Length && s[i] is ' ' or '\t') i++;
+            return true;
+        }
         if (RefForms.Contains(name) || name == "eqref")
         {
             foreach (var key in SplitKeys(args.FirstOrDefault() ?? ""))

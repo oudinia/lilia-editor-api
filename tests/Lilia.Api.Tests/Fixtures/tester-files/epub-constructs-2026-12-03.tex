@@ -1,0 +1,72 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{tikz}
+\usepackage{threeparttable}
+\usepackage{booktabs}
+\title{EPUB constructs test 2026-12-03}
+\author{Lilia Launch}
+\begin{document}
+\maketitle
+
+\section{Mathematics}
+Einstein wrote $E=mc^2$, and the Gaussian integral is
+\begin{equation}
+\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}.
+\end{equation}
+
+\section{TikZ}
+A small drawing follows.
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+  \draw[->] (0,0) -- (2,0) node[right] {$x$};
+  \draw[->] (0,0) -- (0,2) node[above] {$y$};
+  \draw (0,0) circle (1);
+\end{tikzpicture}
+\caption{A circle with axes drawn in TikZ.}
+\end{figure}
+
+\section{Table with notes}
+\begin{table}[h]
+\centering
+\begin{threeparttable}
+\caption{Measured values with table notes.}
+\begin{tabular}{lcc}
+\toprule
+Sample & Mass (g)\tnote{a} & Error (\%)\tnote{b} \\
+\midrule
+A & 1.20 & 0.5 \\
+B & 2.45 & 0.7 \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}
+\item[a] Measured at 20\,\textdegree C.
+\item[b] Relative to the reference mass.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}
+
+\section{Sub-figures}
+\begin{figure}[h]
+\centering
+\begin{subfigure}{0.45\textwidth}
+\centering
+\begin{tikzpicture}
+  \draw (0,0) rectangle (1,1);
+\end{tikzpicture}
+\caption{A square.}
+\end{subfigure}
+\hfill
+\begin{subfigure}{0.45\textwidth}
+\centering
+\begin{tikzpicture}
+  \draw (0,0) circle (0.5);
+\end{tikzpicture}
+\caption{A circle.}
+\end{subfigure}
+\caption{Two shapes as sub-figures.}
+\end{figure}
+
+\end{document}

@@ -176,6 +176,35 @@ public class EpubV2ValidationTests : IntegrationTestBase
             .Should().BeTrue("findings are recorded against the catalog");
     }
 
+    /// <summary>
+    /// An Ace finding is placed on its block too (3 Dec 2026): a link without text (a serious "link-name" violation) in
+    /// one paragraph. Ace's CSS pointer names no id there; its CFI gives the element, whose line gives the block.
+    /// </summary>
+    [Fact]
+    public async Task An_Ace_finding_is_placed_on_the_paragraph_that_holds_it()
+    {
+        var gate = new EpubV2Gate(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+            Fixture.Factory.Services.GetRequiredService<IServiceScopeFactory>(), Microsoft.Extensions.Logging.Abstractions.NullLogger<EpubV2Gate>.Instance);
+        var (path, result, target) = await ExportSampleAsync("academic", "3.4");
+        var broken = Path.Combine(OutDir, "academic-empty-link-epub-3.4.epub");
+        File.Delete(broken);
+        using (var input = System.IO.Compression.ZipFile.OpenRead(path))
+        using (var output = System.IO.Compression.ZipFile.Open(broken, System.IO.Compression.ZipArchiveMode.Create))
+            foreach (var entry in input.Entries)
+            {
+                using var r = new StreamReader(entry.Open());
+                var text = await r.ReadToEndAsync();
+                if (entry.FullName == "EPUB/ch002.xhtml") text = text.Replace("<strong>bold</strong>", "<strong>bold</strong><a href=\"https://example.com/\"> </a>");
+                var e = output.CreateEntry(entry.FullName, entry.FullName == "mimetype" ? System.IO.Compression.CompressionLevel.NoCompression : System.IO.Compression.CompressionLevel.Optimal);
+                await using var w = new StreamWriter(e.Open(), new System.Text.UTF8Encoding(false));
+                await w.WriteAsync(text);
+            }
+        var bad = await gate.CheckAsync(broken, result, target);
+        foreach (var f in bad.Findings) _out.WriteLine($"empty link: {f.Tool} {f.Severity} {f.Id} ({f.File}:{f.Line}, block {f.Block} {f.BlockType})");
+        bad.Passed.Should().BeFalse();
+        bad.Findings.Should().Contain(f => f.Tool == "ace" && f.Id == "link-name" && f.Blocks && f.BlockType == "paragraph" && f.Block == 4);
+    }
+
     private static string Tool(string env, string fallback)
     {
         var path = Environment.GetEnvironmentVariable(env) is { Length: > 0 } p ? p : fallback;
