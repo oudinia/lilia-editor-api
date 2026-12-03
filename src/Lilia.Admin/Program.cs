@@ -41,6 +41,8 @@ builder.Services.AddScoped<AdminConnector>();
 builder.Services.AddScoped<AdminWatchlist>();
 // Import reviews (2 Dec 2026): read-only from the local SQLite file ops/import-review.py writes (ImportReviews:DbPath).
 builder.Services.AddScoped<ImportReviews>();
+// Emails sent (3 Dec 2026): read-only from email_log, which the API's email gateway writes.
+builder.Services.AddScoped<AdminEmails>();
 
 builder.AddAdminAccess();
 

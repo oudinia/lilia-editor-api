@@ -690,6 +690,16 @@ builder.Services.AddHttpClient("email-resend", c => c.Timeout = TimeSpan.FromSec
 builder.Services.AddSingleton<Lilia.Api.Services.Email.IEmailProvider, Lilia.Api.Services.Email.ResendEmailProvider>();
 builder.Services.AddSingleton<Lilia.Api.Services.Email.IEmailProvider, Lilia.Api.Services.Email.SmtpEmailProvider>();
 builder.Services.AddSingleton<Lilia.Api.Services.Email.IEmailProvider, Lilia.Api.Services.Email.NoopEmailProvider>();
+// The email log (3 Dec 2026, the owner: "saving emails sent in db might help trace better"): the gateway hands each
+// email's record to a queue that never waits; one writer empties it every ~2 s into email_log; a daily job deletes rows
+// older than EmailLog:RetentionDays (180 by default; not under the test host, whose tests run it themselves).
+var emailLogSettings = builder.Configuration.GetSection("EmailLog").Get<Lilia.Api.Services.Email.EmailLogSettings>() ?? new();
+builder.Services.AddSingleton(emailLogSettings);
+builder.Services.AddSingleton<Lilia.Api.Services.Email.EmailLogQueue>();
+builder.Services.AddSingleton<Lilia.Api.Services.Email.IEmailLog>(sp => sp.GetRequiredService<Lilia.Api.Services.Email.EmailLogQueue>());
+builder.Services.AddHostedService<Lilia.Api.Services.Email.EmailLogWriter>();
+if (!builder.Environment.IsEnvironment("Testing"))
+    builder.Services.AddHostedService<Lilia.Api.Services.Email.EmailLogPurgeService>();
 builder.Services.AddSingleton<Lilia.Api.Services.Email.EmailGateway>();
 builder.Services.AddSingleton<IEmailService, EmailService>();
 foreach (var kind in new[] { Lilia.Api.Services.Email.EmailKind.Account, Lilia.Api.Services.Email.EmailKind.Notification })

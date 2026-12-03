@@ -1,0 +1,82 @@
+@page "/emails"
+@inject AdminEmails Emails
+@inject TimeProvider Clock
+
+@* 3 Dec 2026 (the owner: "saving emails sent in db might help trace better"): every email Lilia sent, newest first, from
+   email_log (the API's email gateway writes it after each provider's answer; ops/email-log-record.py adds the ones sent
+   by hand). Read-only. Masked addresses; never a body, a link, a code or a document's title (they are not stored). *@
+<PageTitle>Emails · Lilia admin</PageTitle>
+<h1>Emails</h1>
+<p class="lede">Every email Lilia sent: when, to whom, what, which provider took it, and whether it went through. "Sent (fallback)" means the first provider failed and the next one sent it; the error column says why. Subjects keep no codes or titles: they show <code>[doc_title]</code>, <code>[code]</code> instead. <strong>Times are Paris time.</strong></p>
+
+<div class="filters" data-testid="admin-emails-filter">
+    <button class="@(status is null && kind is null ? "on" : "")" @onclick="() => Show(null, null)" data-testid="admin-emails-filter-all">All</button>
+    <button class="@(status == AdminEmails.Failed ? "on" : "")" @onclick="() => Show(kind, AdminEmails.Failed)" data-testid="admin-emails-filter-failed">Failed only</button>
+    <button class="@(kind == "account" ? "on" : "")" @onclick="ToggleAccount" data-testid="admin-emails-filter-account">Account emails</button>
+    <button class="@(kind == "notification" ? "on" : "")" @onclick="ToggleNotification" data-testid="admin-emails-filter-notification">Notifications</button>
+</div>
+
+@if (rows is null) { <p class="muted">Loading…</p> }
+else
+{
+    <p data-testid="admin-emails-total"><strong>@counts.Sent30d sent</strong> and @counts.Failed30d failed in the last 30 days. @($"Showing the newest {rows.Count}{(Filtered ? " matching the filter" : "")}.")</p>
+    @if (rows.Count == 0)
+    {
+        <p class="muted" data-testid="admin-emails-empty">@(Filtered ? "No email matches the filter." : "No email recorded yet.")</p>
+    }
+    else
+    {
+        <table class="cards" data-testid="admin-emails">
+            <thead><tr><th>Sent</th><th>To</th><th>Kind</th><th>Subject</th><th>Provider</th><th>Status</th><th>Error</th></tr></thead>
+            <tbody>
+                @foreach (var e in rows)
+                {
+                    var chip = AdminEmails.StatusChip(e.Status, e.Fallback);
+                    <tr data-testid="admin-email-row" data-email-id="@e.Id" data-status="@e.Status" data-kind="@e.Kind">
+                        <td data-label="Sent">@Fmt.When(e.At)</td>
+                        <td data-label="To">@if (e.UserId is { } uid) { <a href="users/@Uri.EscapeDataString(uid)" data-testid="admin-email-account">@e.To</a> } else { @e.To }</td>
+                        <td data-label="Kind">@AdminEmails.KindName(e.Kind, e.TemplateKey)</td>
+                        <td data-label="Subject" class="msg">@e.Subject</td>
+                        <td data-label="Provider" title="@(e.MessageId is null ? null : $"Provider id {e.MessageId}")">@(e.TriggeredBy != "system" ? $"{e.Provider} · {e.TriggeredBy}" : e.Provider)</td>
+                        <td data-label="Status"><span class="chip @chip.Css" data-testid="admin-email-status">@chip.Text</span></td>
+                        <td data-label="Error" class="msg">@e.Error</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    /// <summary><c>?show=failed</c> and <c>?kind=account|notification</c> open on a filter (a link can carry it).</summary>
+    [SupplyParameterFromQuery(Name = "show")] public string? ShowFilter { get; set; }
+    [SupplyParameterFromQuery(Name = "kind")] public string? KindFilter { get; set; }
+    private string? kind, status;
+    private EmailCounts counts = new(0, 0);
+    private IReadOnlyList<EmailRow>? rows;
+
+    private bool Filtered => kind is not null || status is not null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        status = ShowFilter == "failed" ? AdminEmails.Failed : null;
+        kind = KindFilter is "account" or "notification" ? KindFilter : null;
+        await Load();
+    }
+
+    private async Task Show(string? k, string? s)
+    {
+        kind = k;
+        status = s;
+        await Load();
+    }
+
+    private Task ToggleAccount() => Show(kind == "account" ? null : "account", status);
+    private Task ToggleNotification() => Show(kind == "notification" ? null : "notification", status);
+
+    private async Task Load()
+    {
+        counts = await Emails.CountsAsync(Clock.GetUtcNow().UtcDateTime);
+        rows = await Emails.ListAsync(kind, status);
+    }
+}

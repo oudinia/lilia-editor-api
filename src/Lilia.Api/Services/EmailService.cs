@@ -27,14 +27,15 @@ public class EmailService : IEmailService
 
     /// <summary>Send, with an optional Reply-To (the owner, when they allow replies), through the gateway.</summary>
     private async Task SendEmailCoreAsync(string to, string subject, string htmlBody, string? textBody, string? replyTo, EmailKind kind,
-        IReadOnlyDictionary<string, string>? headers = null)
+        IReadOnlyDictionary<string, string>? headers = null, RenderedEmail? rendered = null, string? templateKey = null)
     {
         if (!string.IsNullOrWhiteSpace(_settings.AlsoBaseUrl))
         {
             htmlBody = WithAlsoLinksHtml(htmlBody, _settings.BaseUrl, _settings.AlsoBaseUrl!);
             if (textBody != null) textBody = WithAlsoLinksText(textBody, _settings.BaseUrl, _settings.AlsoBaseUrl!);
         }
-        await _gateway.SendAsync(new OutgoingEmail(to, subject, htmlBody, textBody, replyTo, kind, headers));
+        // The email log (3 Dec 2026) gets the template and its safe subject; a free-text email, its subject cleaned.
+        await _gateway.SendAsync(new OutgoingEmail(to, subject, htmlBody, textBody, replyTo, kind, headers, templateKey, rendered?.LogSubject));
     }
 
     private static List<string> LinksOn(string body, string baseUrl, string pattern)
@@ -158,7 +159,7 @@ public class EmailService : IEmailService
             values["actor_initials"] = Initials(actor.Name, 2);
         }
         var email = EmailTemplates.Render(key, locale, values, _settings.BaseUrl);
-        return SendEmailCoreAsync(toEmail, email.Subject, email.Html, email.Text, replyTo, EmailKind.Notification);
+        return SendEmailCoreAsync(toEmail, email.Subject, email.Html, email.Text, replyTo, EmailKind.Notification, null, email, key);
     }
 
     /// <summary>The share drawer's words for a role, in the email's language: Can edit, Peut modifier, Puede editar.</summary>
@@ -307,7 +308,7 @@ public class EmailService : IEmailService
         values["recipient_email"] = toEmail;
         values["publisher_line"] = _settings.PublisherLine;
         var email = EmailTemplates.Render(key, locale, values, _settings.BaseUrl);
-        return SendAccountEmailAsync(toEmail, email.Subject, email.Html, email.Text);
+        return SendTemplatedAccountAsync(toEmail, email, key);
     }
 
     // ─────────────────────────────────────────────────────────────────
@@ -335,7 +336,7 @@ public class EmailService : IEmailService
             ["recipient_email"] = toEmail,
             ["publisher_line"] = _settings.PublisherLine,
         }, _settings.BaseUrl);
-        return SendAccountEmailAsync(toEmail, email.Subject, email.Html, email.Text);
+        return SendTemplatedAccountAsync(toEmail, email, "two_step_code");
     }
 
     /// <summary>
@@ -364,7 +365,7 @@ public class EmailService : IEmailService
             {
                 ["List-Unsubscribe"] = $"<{tipsUrl}>",
                 ["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click",
-            });
+            }, email, "getting_started");
     }
 
     /// <summary>An account email from the 17 Oct designs (<see cref="EmailTemplates"/>), in the person's language.</summary>
@@ -377,8 +378,12 @@ public class EmailService : IEmailService
             ["first_name"] = FirstName(firstName),
             ["publisher_line"] = _settings.PublisherLine,
         }, _settings.BaseUrl);
-        return SendAccountEmailAsync(toEmail, email.Subject, email.Html, email.Text);
+        return SendTemplatedAccountAsync(toEmail, email, key);
     }
+
+    /// <summary>An account email from a template: its key and safe subject go to the email log.</summary>
+    private Task SendTemplatedAccountAsync(string toEmail, RenderedEmail email, string key) =>
+        SendEmailCoreAsync(toEmail, email.Subject, email.Html, email.Text, null, EmailKind.Account, null, email, key);
 
     /// <summary>"Nadia Benali" → "Nadia": the designs greet by first name.</summary>
     public static string? FirstName(string? name) =>
