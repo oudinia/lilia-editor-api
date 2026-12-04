@@ -60,6 +60,8 @@ public class JobsController : ControllerBase
     /// Import a document from an external format
     /// </summary>
     [HttpPost("import")]
+    // The file comes as base64 in JSON; the cap is the import's (Imports:MaxUploadMegabytes), with a readable 413 (4 Dec 2026).
+    [Lilia.Api.Filters.ImportUploadLimit(Base64Json = true)]
     public async Task<ActionResult<ImportResultDto>> Import([FromBody] ImportRequestDto request)
     {
         var userId = GetUserId();

@@ -244,6 +244,21 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
     private readonly List<XNode> _loose = new();
     private readonly EpubBlockMapping? _paragraph;
     private readonly EpubBlockMapping? _chapterBreak;
+    // The containers the stream is inside (a section, a poem's article), innermost last.
+    private readonly List<EpubV2ElementInfo> _open = new();
+
+    /// <summary>
+    /// The longest text a paragraph block takes (4 Dec 2026, the tester's linear-algebra textbook, whose lists of theorems
+    /// came in as paragraphs of 19,000 characters and froze the review and the editor). A longer one is split at line
+    /// breaks, else at sentence ends, with a warning on its first part.
+    /// </summary>
+    public const int MaxBlockChars = 6000;
+
+    private static readonly HashSet<string> PoemTypes = new(StringComparer.Ordinal)
+        { "z3998:poem", "z3998:verse", "z3998:song", "z3998:hymn", "z3998:lyrics", "z3998:stanza" };
+    private static readonly HashSet<string> PoemClasses = new(StringComparer.OrdinalIgnoreCase) { "poem", "poetry", "verse", "stanza", "song", "lyrics" };
+
+    public bool InPoem => _open.Any(i => i.EpubTypes.Any(PoemTypes.Contains) || i.Classes.Any(PoemClasses.Contains));
 
     public List<EpubV2ImportedBlock> Blocks { get; } = new();
 
@@ -279,7 +294,58 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
             PendingCaption = null;
             _chapter.Add(Make(_paragraph, new Dictionary<string, object?> { ["text"] = waiting }));
         }
+        if (block.Type == "paragraph" && block.Content.GetValueOrDefault("text") is string { Length: > MaxBlockChars } giant && _paragraph is not null)
+        {
+            var parts = SplitText(giant, MaxBlockChars);
+            block.Content["text"] = parts[0];
+            _ctx.Warn(block, "EPUB.BLOCK_SPLIT", "parse_ambiguity", "warning",
+                $"A paragraph of {giant.Length:N0} characters was split into {parts.Count} paragraphs, so the editor stays quick.",
+                "Check where it was split.", giant[..Math.Min(200, giant.Length)]);
+            _chapter.Add(block);
+            foreach (var part in parts.Skip(1)) _chapter.Add(Make(_paragraph, new Dictionary<string, object?> { ["text"] = part }));
+            return;
+        }
         _chapter.Add(block);
+    }
+
+    /// <summary>A long text in parts of at most <paramref name="max"/> characters: at line breaks, else after a sentence,
+    /// else at a space; never inside a formula (<c>$…$</c>) or a command's braces when that can be avoided.</summary>
+    internal static List<string> SplitText(string text, int max)
+    {
+        var parts = new List<string>();
+        var rest = text;
+        while (rest.Length > max)
+        {
+            var window = rest[..max];
+            var cut = Safe(window, window.LastIndexOf('\n'));
+            if (cut < max / 3) cut = Math.Max(cut, Safe(window, LastSentenceEnd(window)));
+            if (cut < max / 3) cut = Math.Max(cut, Safe(window, window.LastIndexOf(' ')));
+            if (cut <= 0) cut = max;
+            parts.Add(rest[..cut].TrimEnd());
+            rest = rest[cut..].TrimStart();
+        }
+        if (rest.Length > 0 || parts.Count == 0) parts.Add(rest);
+        return parts;
+
+        static int LastSentenceEnd(string s)
+        {
+            for (var i = s.Length - 2; i > 0; i--)
+                if (s[i] is '.' or '!' or '?' && s[i + 1] == ' ') return i + 1;
+            return -1;
+        }
+        // A cut inside $…$ or inside braces moves back before it.
+        static int Safe(string s, int at)
+        {
+            while (at > 0)
+            {
+                var head = s[..at];
+                var dollars = head.Count(c => c == '$') - System.Text.RegularExpressions.Regex.Matches(head, @"\\\$").Count;
+                var depth = head.Count(c => c == '{') - head.Count(c => c == '}');
+                if (dollars % 2 == 0 && depth <= 0) return at;
+                at = s.LastIndexOfAny(new[] { ' ', '\n' }, at - 1);
+            }
+            return at;
+        }
     }
 
     public EpubV2ImportedBlock? Last => _chapter.Count > 0 ? _chapter[^1] : null;
@@ -292,6 +358,7 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
     /// <summary>Reads one chapter's body; false when it has none.</summary>
     public bool ReadChapter(XmlReader r)
     {
+        _open.Clear();
         try
         {
             while (r.Read())
@@ -314,6 +381,8 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
                     case XmlNodeType.EndElement:
                         FlushLoose();
                         if (r.Depth == depth) return true;
+                        // Only a container's end reaches here: a block's element was read whole.
+                        if (_open.Count > 0) _open.RemoveAt(_open.Count - 1);
                         break;
                 }
             }
@@ -338,6 +407,7 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
                 return true;
             case EpubV2WalkKind.Container:
                 FlushLoose();
+                if (!r.IsEmptyElement) _open.Add(info);
                 return false; // its children follow in the stream; its end flushes what they leave
             case EpubV2WalkKind.Phrasing:
                 _loose.Add(XNode.ReadFrom(r));
@@ -363,6 +433,14 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
         if (route is not null) return (route.Container ? EpubV2WalkKind.Container : EpubV2WalkKind.Leaf, route);
         if (_ctx.Router.IsNavigation(info))
         {
+            // The book's contents (epub:type="toc" on a page's section or nav that no row took): Lilia's own table of
+            // contents block in its place (4 Dec 2026), once per book; the rest of the navigation is left out.
+            if (info.EpubTypes.Contains("toc") && _ctx.Router.RowByTemplate("toc") is { } toc)
+            {
+                FlushLoose();
+                EpubV2BlockReaders.Contents(toc, this, null);
+                return (EpubV2WalkKind.Skip, null);
+            }
             _ctx.Count("EPUB.NAVIGATION_SKIPPED", $"nav {string.Join(' ', info.EpubTypes)}", "parse_ambiguity", "info",
                 "The book's own navigation (landmarks, page list) was skipped: Lilia makes its own contents.");
             return (EpubV2WalkKind.Skip, null);
@@ -435,7 +513,9 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
                 case EpubV2WalkKind.Phrasing: _loose.Add(e); break;
                 case EpubV2WalkKind.Container:
                     FlushLoose();
-                    Children(e.Nodes());
+                    _open.Add(info);
+                    try { Children(e.Nodes()); }
+                    finally { _open.RemoveAt(_open.Count - 1); }
                     FlushLoose();
                     break;
                 default:

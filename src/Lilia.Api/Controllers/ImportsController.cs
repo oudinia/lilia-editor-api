@@ -28,10 +28,9 @@ public class ImportsController : ControllerBase
     private readonly IEpubReviewImporter _epubImporter;
     private readonly ILogger<ImportsController> _logger;
 
-    // Cap the direct upload at 15 MB — raised from 5 MB to fit typical
-    // Overleaf projects with a photo / figures bundled in the .zip.
-    // The per-file 5 MB cap inside LatexProjectExtractor still applies.
-    private const long MaxUploadBytes = 15 * 1024 * 1024;
+    // The upload's size cap is [ImportUploadLimit] (Imports:MaxUploadMegabytes, 50 MB; 4 Dec 2026): it was 15 MB here,
+    // and a bigger file got ASP.NET's bare 400 "One or more validation errors occurred." The per-file 5 MB cap inside
+    // LatexProjectExtractor still applies to a LaTeX project's files.
 
     public ImportsController(
         LiliaDbContext context,
@@ -63,7 +62,7 @@ public class ImportsController : ControllerBase
     /// .tex), enqueues a LATEX_IMPORT_V2 job, returns { sessionId, jobId }.
     /// </summary>
     [HttpPost("latex")]
-    [RequestSizeLimit(MaxUploadBytes)]
+    [Lilia.Api.Filters.ImportUploadLimit]
     public async Task<ActionResult<LatexImportUploadResponseDto>> UploadLatex(
         IFormFile file,
         [FromServices] Lilia.Api.Services.IEntitlementService entitlements,
@@ -76,10 +75,9 @@ public class ImportsController : ControllerBase
         await entitlements.EnsureCanImportAsync(userId, ct);
 
         if (file is null || file.Length == 0) return BadRequest(new { message = "file is required" });
-        if (file.Length > MaxUploadBytes) return BadRequest(new { message = $"file exceeds {MaxUploadBytes / 1024 / 1024} MB cap" });
 
-        // Read the whole file into memory once. Small enough (15 MB cap)
-        // that we can hold it while deciding text-vs-zip.
+        // Read the whole file into memory once. Small enough (the upload cap,
+        // 50 MB) that we can hold it while deciding text-vs-zip.
         byte[] fileBytes;
         using (var ms = new MemoryStream())
         {
@@ -235,7 +233,7 @@ public class ImportsController : ControllerBase
     /// <para>Anything that is not a readable ePub is a 400, and writes nothing.</para>
     /// </summary>
     [HttpPost("epub")]
-    [RequestSizeLimit(MaxUploadBytes)]
+    [Lilia.Api.Filters.ImportUploadLimit]
     public async Task<ActionResult<LatexImportUploadResponseDto>> UploadEpub(
         IFormFile file,
         [FromServices] Lilia.Api.Services.IEntitlementService entitlements,
@@ -248,7 +246,6 @@ public class ImportsController : ControllerBase
         await entitlements.EnsureCanImportAsync(userId, ct);
 
         if (file is null || file.Length == 0) return BadRequest(new { message = "file is required" });
-        if (file.Length > MaxUploadBytes) return BadRequest(new { message = $"file exceeds {MaxUploadBytes / 1024 / 1024} MB cap" });
         if (!file.FileName.EndsWith(".epub", StringComparison.OrdinalIgnoreCase))
             return BadRequest(new { message = "File must be an .epub file" });
 

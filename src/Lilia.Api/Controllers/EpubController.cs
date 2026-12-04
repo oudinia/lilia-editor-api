@@ -26,6 +26,7 @@ public class EpubController : ControllerBase
     /// Analyze an ePub file and return a report of issues and statistics.
     /// </summary>
     [HttpPost("analyze")]
+    [Lilia.Api.Filters.ImportUploadLimit]
     public async Task<IActionResult> Analyze(IFormFile file)
     {
         if (file == null || file.Length == 0)
@@ -50,6 +51,7 @@ public class EpubController : ControllerBase
     /// Import an ePub file and return extracted blocks and metadata.
     /// </summary>
     [HttpPost("import")]
+    [Lilia.Api.Filters.ImportUploadLimit]
     public async Task<IActionResult> Import(IFormFile file, [FromServices] IConfiguration config, [FromServices] IServiceProvider services)
     {
         if (file == null || file.Length == 0)
@@ -136,6 +138,7 @@ public class EpubController : ControllerBase
     /// Clean and repackage an ePub file with normalized formatting.
     /// </summary>
     [HttpPost("clean")]
+    [Lilia.Api.Filters.ImportUploadLimit]
     public async Task<IActionResult> Clean(IFormFile file)
     {
         if (file == null || file.Length == 0)

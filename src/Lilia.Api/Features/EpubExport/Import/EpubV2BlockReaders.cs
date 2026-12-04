@@ -23,6 +23,8 @@ public interface IEpubV2Walker
     string? PendingCaption { get; set; }
     /// <summary>Takes back the chapter's last block (a heading that turns out to be a part of the next block).</summary>
     void RemoveLast();
+    /// <summary>Inside a poem (a container whose epub:type or class says poem, verse, stanza or song).</summary>
+    bool InPoem { get; }
 }
 
 /// <summary>
@@ -52,7 +54,7 @@ public static class EpubV2BlockReaders
             ["abstract"] = Abstract,
             ["title-page"] = TitlePage,
             ["bibliography"] = Bibliography,
-            ["toc"] = (el, route, w) => w.Emit(w.Make(route.Row, new Dictionary<string, object?>(), el)),
+            ["toc"] = (el, route, w) => Contents(route.Row, w, el),
             ["note"] = Note,
             ["algorithm"] = Algorithm,
             ["callout"] = Callout,
@@ -91,7 +93,7 @@ public static class EpubV2BlockReaders
     private static void Heading(XElement el, EpubV2BlockRoute route, IEpubV2Walker w)
     {
         var level = route.HeadingLevel ?? 1;
-        var text = w.Inline.Read(Without(el, "secno"));
+        var text = w.Inline.ReadLine(Without(el, "secno"));
         if (text.Length == 0) return;
         var row = w.Ctx.Router.Row(route.Row.BlockType, level == 1 ? "level-1" : "") ?? route.Row;
         w.Emit(w.Make(row, C(("text", text), ("level", level)), el));
@@ -126,9 +128,77 @@ public static class EpubV2BlockReaders
                 return;
             }
         }
+        // A stanza (4 Dec 2026, the tester's Keats): its lines, ended by <br/>, in a poem's container. A verse quote, whose
+        // lines the editor and the PDF keep (the export's verse is a blockquote of that variant).
+        if (w.InPoem && el.Descendants().Any(d => L(d) == "br") && w.Ctx.Router.Row("blockquote", "verse") is { } verseRow)
+        {
+            var verse = w.Inline.Read(el);
+            if (verse.Length > 0) w.Emit(w.Make(verseRow, C(("text", verse), ("variant", "verse")), el));
+            return;
+        }
         var text = w.Inline.Read(el);
         if (text.Length == 0) return;
         w.Emit(w.Make(route.Row, C(("text", text)), el));
+    }
+
+    /// <summary>The formulas of a table whose every row holds at most one non-empty cell, that cell only a formula; else null.</summary>
+    internal static List<XElement>? LayoutMaths(XElement table)
+    {
+        var formulas = new List<XElement>();
+        foreach (var tr in table.Descendants().Where(d => L(d) == "tr"))
+        {
+            var filled = tr.Elements().Where(c => L(c) is "td" or "th")
+                .Select(c => c.Nodes().Where(n => n is XElement || n is XText t && !string.IsNullOrWhiteSpace(t.Value)).ToList())
+                .Where(nodes => nodes.Count > 0).ToList();
+            if (filled.Count == 0) continue;
+            if (filled.Count > 1 || filled[0].Count != 1 || filled[0][0] is not XElement { Name.LocalName: "math" } math) return null;
+            formulas.Add(math);
+        }
+        return formulas;
+    }
+
+    private static readonly Regex ContentsTitle = new(
+        @"^\s*((table\s+of\s+)?contents|brief\s+contents|detailed\s+contents|table\s+des\s+mati[eè]res|sommaire|[ií]ndice(\s+general)?|contenidos?|inhalt(sverzeichnis)?)\s*[:.]?\s*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// The book's own table of contents becomes Lilia's (4 Dec 2026, the tester's Moby-Dick: its contents page came in
+    /// as a heading and a list of the chapters' names): one table-of-contents block, which the editor and the exports
+    /// fill from the document's headings, and the "Contents" heading before it is dropped. Only one per book: a second
+    /// contents list (a part's list of its chapters) is left out, counted.
+    /// </summary>
+    internal static void Contents(EpubBlockMapping row, IEpubV2Walker w, XElement? source)
+    {
+        if (w.Last is { Type: "heading" } h && h.Content.GetValueOrDefault("text") is string t && ContentsTitle.IsMatch(t)) w.RemoveLast();
+        if (w.Ctx.ContentsMade)
+        {
+            w.Ctx.Count("EPUB.CONTENTS_LIST", "contents list", "auto_shimmed", "info",
+                "A list of links to the book's chapters was left out: the document has its table of contents, which Lilia makes from the headings.");
+            return;
+        }
+        w.Ctx.ContentsMade = true;
+        w.Emit(w.Make(row, new Dictionary<string, object?>(), source));
+    }
+
+    /// <summary>
+    /// A list that is the book's contents: at least three items, nearly all (80 %) only a link to a page of the book (or a
+    /// place in one), with no other text; nested lists of the same kind are allowed.
+    /// </summary>
+    internal static bool IsContentsList(XElement list)
+    {
+        var items = list.Elements().Where(x => L(x) == "li").ToList();
+        if (items.Count < 3) return false;
+        var links = items.Count(li =>
+        {
+            var own = li.Nodes().Where(n => n is not XElement x || L(x) is not ("ul" or "ol")).ToList();
+            var anchors = own.OfType<XElement>().SelectMany(x => x.DescendantsAndSelf()).Where(x => L(x) == "a").ToList();
+            if (anchors.Count != 1) return false;
+            var href = ((string?)anchors[0].Attribute("href") ?? "").Trim();
+            if (href.Length == 0 || Regex.IsMatch(href, "^(https?|mailto|ftp):", RegexOptions.IgnoreCase)) return false;
+            var all = string.Concat(own.Select(n => n is XElement x ? x.Value : ((XText)n).Value));
+            return Regex.Replace(all, @"\s+", "") == Regex.Replace(anchors[0].Value, @"\s+", "");
+        });
+        return links >= 3 && links * 5 >= items.Count * 4;
     }
 
     private static readonly Regex Aligned = new(@"^\\begin\{(aligned|align\*?|gathered|gather\*?|split)\}([\s\S]*)\\end\{\1\}$", RegexOptions.Compiled);
@@ -183,7 +253,7 @@ public static class EpubV2BlockReaders
     {
         if (caption is null) return "";
         var hadLabel = caption.Descendants().Any(d => EpubV2Xhtml.HasClass(d, "caption-label"));
-        var text = w.Inline.Read(Without(caption, "caption-label"));
+        var text = w.Inline.ReadLine(Without(caption, "caption-label"));
         return hadLabel ? Regex.Replace(text, @"^[\s:.—–-]+", "") : text;
     }
 
@@ -253,7 +323,7 @@ public static class EpubV2BlockReaders
 
     private static object Cell(IEpubV2Walker w, XElement cell)
     {
-        var text = w.Inline.Read(Without(cell, "tnote"));
+        var text = w.Inline.ReadLine(Without(cell, "tnote"));
         var colspan = (int?)cell.Attribute("colspan") ?? 1;
         var rowspan = (int?)cell.Attribute("rowspan") ?? 1;
         if (colspan <= 1 && rowspan <= 1) return text;
@@ -263,6 +333,13 @@ public static class EpubV2BlockReaders
     private static void Table(XElement el, EpubV2BlockRoute route, IEpubV2Walker w)
     {
         var caption = Caption(w, Kids(el, "caption").FirstOrDefault());
+        // A table used to lay out display maths (4 Dec 2026, the tester's linear-algebra textbook, tex4ht: 505 tables of
+        // one cell holding one formula): its formulas are equations, one per row, not a table of formulas.
+        if (string.IsNullOrEmpty(caption) && LayoutMaths(el) is { Count: > 0 } formulas && w.Ctx.Router.RouteByInner("math") is { } eq)
+        {
+            foreach (var math in formulas) Equation(math, eq, w);
+            return;
+        }
         var headRows = Kids(el, "thead").SelectMany(t => Kids(t, "tr")).Where(tr => !EpubV2Xhtml.HasClass(tr, "group-head")).ToList();
         var groupRow = Kids(el, "thead").SelectMany(t => Kids(t, "tr")).FirstOrDefault(tr => EpubV2Xhtml.HasClass(tr, "group-head"));
         var bodies = Kids(el, "tbody").ToList();
@@ -283,7 +360,7 @@ public static class EpubV2BlockReaders
             foreach (var c in groupRow.Elements())
             {
                 var span = (int?)c.Attribute("colspan") ?? 1;
-                if (L(c) == "th") groups.Add(C(("label", w.Inline.Read(c)), ("start", col), ("span", span)));
+                if (L(c) == "th") groups.Add(C(("label", w.Inline.ReadLine(c)), ("start", col), ("span", span)));
                 col += span;
             }
             if (groups.Count > 0) content["headerGroups"] = groups;
@@ -341,6 +418,11 @@ public static class EpubV2BlockReaders
             Bibliography(wrapper, new EpubV2BlockRoute(bibRow, false, null), w);
             return;
         }
+        if (IsContentsList(el) && w.Ctx.Router.RowByTemplate("toc") is { } tocRow)
+        {
+            Contents(tocRow, w, el);
+            return;
+        }
         var description = EpubV2Xhtml.HasClass(el, "description");
         var ordered = route.Row.Variant == "numbered";
         var content = C(("items", Items(w, el, description, 0)));
@@ -368,7 +450,7 @@ public static class EpubV2BlockReaders
             object? desc = null;
             if (description && own.OfType<XElement>().FirstOrDefault(x => EpubV2Xhtml.HasClass(x, "term")) is { } term)
             {
-                text = w.Inline.Read(term);
+                text = w.Inline.ReadLine(term);
                 desc = w.Inline.Read(own.Where(n => n != term));
             }
             else text = ps.Count > 0 && ps.Count == own.OfType<XElement>().Count() ? Paragraphs(w, ps) : w.Inline.Read(own);
@@ -437,7 +519,7 @@ public static class EpubV2BlockReaders
         if (head is not null)
         {
             var name = head.Elements().FirstOrDefault(x => L(x) is "strong" or "em" or "b" or "i");
-            var rest = w.Inline.Read(head.Nodes().Where(n => n != name)).Trim();
+            var rest = w.Inline.ReadLine(head.Nodes().Where(n => n != name)).Trim();
             var m = Regex.Match(rest, @"^\((.*)\)\.?$");
             if (m.Success) title = m.Groups[1].Value.Trim();
         }
@@ -459,8 +541,8 @@ public static class EpubV2BlockReaders
     private static void TitlePage(XElement el, EpubV2BlockRoute route, IEpubV2Walker w)
     {
         var h = el.Descendants().FirstOrDefault(x => Regex.IsMatch(L(x), "^h[1-6]$"));
-        string? Field(string cls) => el.Descendants().FirstOrDefault(x => EpubV2Xhtml.HasClass(x, cls)) is { } f ? w.Inline.Read(f) : null;
-        var title = h is null ? "" : w.Inline.Read(h);
+        string? Field(string cls) => el.Descendants().FirstOrDefault(x => EpubV2Xhtml.HasClass(x, cls)) is { } f ? w.Inline.ReadLine(f) : null;
+        var title = h is null ? "" : w.Inline.ReadLine(h);
         var content = C(("title", title), ("subtitle", Field("subtitle")), ("author", Field("author")), ("affiliation", Field("affiliation")), ("date", Field("date")));
         if (content.Count == 0)
         {
@@ -473,7 +555,7 @@ public static class EpubV2BlockReaders
     private static void Bibliography(XElement el, EpubV2BlockRoute route, IEpubV2Walker w)
     {
         var h = el.Elements().FirstOrDefault(x => Regex.IsMatch(L(x), "^h[1-6]$"));
-        var title = h is null ? null : w.Inline.Read(h);
+        var title = h is null ? null : w.Inline.ReadLine(h);
         var cite = w.Ctx.Router.Catalog.Inlines.Values.FirstOrDefault(r => r.TemplateKey == "citation");
         var lines = new List<string>();
         var n = 0;
@@ -483,7 +565,7 @@ public static class EpubV2BlockReaders
             var id = (string?)li.Attribute("id") ?? "";
             // The entry's key: from its id through the citation row's pattern (href=#bib-{key}), so citations still point at it.
             var key = (cite is null ? null : EpubV2ImportRouter.KeyFromHref(cite, "#" + id)) ?? (id.Length > 0 ? id : $"ref{n}");
-            var text = w.Inline.Read(Without(li, "ref-number"));
+            var text = w.Inline.ReadLine(Without(li, "ref-number"));
             lines.Add($"@cite[{key}] {text}");
         }
         var content = C(("text", string.Join("\n", lines)));
@@ -527,7 +609,7 @@ public static class EpubV2BlockReaders
         var titleEl = el.Elements().FirstOrDefault(x => EpubV2Xhtml.HasClass(x, "callout-title"));
         var variant = EpubV2Xhtml.Info(el).Classes.Select(c => Regex.Match(c, "^callout-(.+)$")).FirstOrDefault(m => m.Success)?.Groups[1].Value;
         var ps = el.Elements().Where(x => x != titleEl && L(x) == "p").ToList();
-        w.Emit(w.Make(route.Row, C(("title", titleEl is null ? null : w.Inline.Read(titleEl)), ("variant", variant), ("text", Paragraphs(w, ps))), el));
+        w.Emit(w.Make(route.Row, C(("title", titleEl is null ? null : w.Inline.ReadLine(titleEl)), ("variant", variant), ("text", Paragraphs(w, ps))), el));
         var others = el.Elements().Where(x => x != titleEl && L(x) != "p").ToList();
         if (others.Count > 0) w.Children(others);
     }
@@ -537,7 +619,7 @@ public static class EpubV2BlockReaders
         var titleEl = el.Elements().FirstOrDefault(x => EpubV2Xhtml.HasClass(x, "aside-title"));
         var ps = el.Elements().Where(x => x != titleEl && L(x) == "p").ToList();
         var text = ps.Count > 0 ? Paragraphs(w, ps) : w.Inline.Read(el.Nodes().Where(n => n is not XElement x || L(x) is not ("ul" or "ol" or "table" or "figure")));
-        w.Emit(w.Make(route.Row, C(("title", titleEl is null ? null : w.Inline.Read(titleEl)), ("text", text)), el));
+        w.Emit(w.Make(route.Row, C(("title", titleEl is null ? null : w.Inline.ReadLine(titleEl)), ("text", text)), el));
         var others = el.Elements().Where(x => x != titleEl && L(x) != "p").ToList();
         if (ps.Count > 0 && others.Count > 0) w.Children(others);
     }
@@ -572,7 +654,7 @@ public static class EpubV2BlockReaders
             w.Children(el.Nodes());
             return;
         }
-        var title = h is null ? null : w.Inline.Read(h);
+        var title = h is null ? null : w.Inline.ReadLine(h);
         if (title is not null && sub is not null && string.Equals(title, sub, StringComparison.OrdinalIgnoreCase)) title = null;
         var block = w.Make(route.Row, C(("subType", sub), ("title", title), ("text", Paragraphs(w, ps))), el);
         block.Confidence = 75;

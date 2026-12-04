@@ -20,6 +20,14 @@ namespace Lilia.Api.Features.Imports.Handlers;
 /// </summary>
 public class RunImportJobHandler
 {
+    /// <summary>
+    /// The handler's time: 20 minutes, not Wolverine's default 60 s (4 Dec 2026). A 5,000-block LaTeX file took about
+    /// 85 s to parse on the loaded test server; at 60 s Wolverine cancelled the message's token, and the next database
+    /// write threw. The executor bounds the parse itself (<c>Imports:LatexParseSeconds</c>, 10 minutes).
+    /// </summary>
+    public const int TimeoutSeconds = 1200;
+
+    [Wolverine.Attributes.MessageTimeout(TimeoutSeconds)]
     public async Task Handle(
         RunImportJobEvent evt,
         ILatexImportJobExecutor executor,

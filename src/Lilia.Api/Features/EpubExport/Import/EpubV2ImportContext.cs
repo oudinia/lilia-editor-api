@@ -24,6 +24,9 @@ public sealed class EpubV2ImportContext
     /// <summary>Ids a cross-reference points to: those blocks keep their id as a label.</summary>
     public HashSet<string> Referenced { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>The book's table of contents block was made (from its nav or its own contents page): only one per book.</summary>
+    public bool ContentsMade { get; set; }
+
     public int Formulas { get; set; }
     public int FormulasConverted { get; set; }
     public int MathPictures { get; set; }
@@ -70,6 +73,16 @@ public sealed class EpubV2InlineReader
 {
     public const char NoteOpen = '\uE000', NoteClose = '\uE001';
 
+    /// <summary>
+    /// A <c>&lt;br/&gt;</c> and a no-break space while a text is read, settled by <see cref="Tidy"/> (4 Dec 2026, the tester's
+    /// Keats). A <c>br</c> was written <c>\newline</c>, which the editor showed as those letters in every line of verse; it is
+    /// now a line break in the text (<c>\n</c>), the editor's own (a hard break). A no-break space was always a tie (<c>~</c>):
+    /// standing alone (an empty table cell's <c>&amp;nbsp;</c>) the editor printed a tilde, two in a row (<c>C~~Core</c>) read
+    /// as strikethrough, and a heading showed <c>Mr.~Leigh Hunt</c>. Now a tie only between two characters, else a space;
+    /// and in one-line text (a heading) a space.
+    /// </summary>
+    public const char LineBreak = '\uE002', NoBreakSpace = '\uE003';
+
     private readonly EpubV2ImportContext _ctx;
 
     public EpubV2InlineReader(EpubV2ImportContext ctx) => _ctx = ctx;
@@ -102,9 +115,28 @@ public sealed class EpubV2InlineReader
 
     public string Read(IEnumerable<XNode> nodes) => Tidy(Join(Pieces(nodes)));
 
-    private static string Tidy(string s)
+    /// <summary>Text that is one line (a heading): a line break or a no-break space is a space.</summary>
+    public string ReadLine(XElement el) => Tidy(Join(Pieces(el.Nodes())), oneLine: true);
+
+    public string ReadLine(IEnumerable<XNode> nodes) => Tidy(Join(Pieces(nodes)), oneLine: true);
+
+    private static string Tidy(string s, bool oneLine = false)
     {
-        s = Regex.Replace(s, @"[ \t\r\n\u000C]+", " ").Trim();
+        s = Regex.Replace(s, @"[ \t\r\n\u000C]+", " ");
+        if (s.IndexOf(NoBreakSpace) >= 0)
+        {
+            var text = s;
+            s = Regex.Replace(text, NoBreakSpace + "+", m =>
+            {
+                var before = m.Index > 0 ? text[m.Index - 1] : ' ';
+                var after = m.Index + m.Length < text.Length ? text[m.Index + m.Length] : ' ';
+                return oneLine || before is ' ' or LineBreak or '~' || after is ' ' or LineBreak or '~' ? " " : "~";
+            });
+            s = Regex.Replace(s, " {2,}", " ");
+        }
+        if (s.IndexOf(LineBreak) >= 0)
+            s = oneLine ? Regex.Replace(s.Replace(LineBreak, ' '), " {2,}", " ") : Regex.Replace(s, " ?" + LineBreak + " ?", "\n");
+        s = s.Trim();
         // [@cite{a}, @cite{b}] (the export's bracketed citation) reads back as one citation.
         s = Regex.Replace(s, @"\[(@cite\{[^{}]*\}(?:\s*[,;]\s*@cite\{[^{}]*\})*)\]",
             m => "@cite{" + string.Join(",", Regex.Matches(m.Groups[1].Value, @"@cite\{([^{}]*)\}").Select(x => x.Groups[1].Value)) + "}");
@@ -171,8 +203,8 @@ public sealed class EpubV2InlineReader
                 case '}': sb.Append(@"\}"); break;
                 case '~': sb.Append(@"\textasciitilde{}"); break;
                 case '^': sb.Append(@"\textasciicircum{}"); break;
-                case '\u00A0': sb.Append('~'); break;
-                case NoteOpen or NoteClose: break;
+                case '\u00A0': sb.Append(NoBreakSpace); break;
+                case NoteOpen or NoteClose or LineBreak or NoBreakSpace: break;
                 default: sb.Append(c); break;
             }
         }
@@ -184,7 +216,7 @@ public sealed class EpubV2InlineReader
         var name = Local(e);
         if (Skipped.Contains(name)) yield break;
         var info = EpubV2Xhtml.Info(e);
-        if (name == "br") { yield return new Piece(@"\newline "); yield break; }
+        if (name == "br") { yield return new Piece(LineBreak.ToString()); yield break; }
         if (_ctx.Router.IsDroppedMarker(info))
         {
             _ctx.Count("EPUB.PAGE_MARKER", "page break", "auto_shimmed", "info",
