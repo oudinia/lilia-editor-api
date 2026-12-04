@@ -3016,7 +3016,13 @@ public partial class RenderService : IRenderService
         }
         else
         {
-            sb.AppendLine($@"\item {GuardLeadingBracket(ProcessLatexText(itemText, singleNewlines: true))}");
+            // An item's own label (\item[$\blacksquare$], imported from a Beamer deck, 4 Dec 2026), braced like a term.
+            var ownLabel = item.ValueKind == JsonValueKind.Object && item.TryGetProperty("label", out var labelProp)
+                && labelProp.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(labelProp.GetString())
+                ? ProcessLatexText(labelProp.GetString()!).Trim() : null;
+            sb.AppendLine(ownLabel is null
+                ? $@"\item {GuardLeadingBracket(ProcessLatexText(itemText, singleNewlines: true))}"
+                : $@"\item[{OptionalArgument(ownLabel)}] {ProcessLatexText(itemText, singleNewlines: true)}");
         }
 
         // Render nested list if children present. A nested list is of the

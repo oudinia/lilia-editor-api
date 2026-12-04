@@ -388,8 +388,14 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
     {
         if (item.IsDescription)
             return new Dictionary<string, object> { ["text"] = item.ListMarker ?? "", ["description"] = item.Text };
-        if (item.Children.Count == 0) return item.Text;
-        var content = new Dictionary<string, object> { ["text"] = item.Text, ["children"] = item.Children.Select(ListItemContent).ToList() };
+        // An item's own label, \item[$\blacksquare$] in a bullet or numbered list (a Beamer deck's items, 4 Dec 2026): it
+        // was dropped and every item printed the list's default mark.
+        var label = string.IsNullOrWhiteSpace(item.ListMarker) ? null : item.ListMarker.Trim();
+        if (item.Children.Count == 0 && label is null) return item.Text;
+        var content = new Dictionary<string, object> { ["text"] = item.Text };
+        if (label is not null) content["label"] = label;
+        if (item.Children.Count == 0) return content;
+        content["children"] = item.Children.Select(ListItemContent).ToList();
         if (item.Children[0].IsNumbered != item.IsNumbered) content["childrenOrdered"] = item.Children[0].IsNumbered;
         return content;
     }

@@ -1,0 +1,31 @@
+% Synthetic fixture (Lilia, 4 Dec 2026): the shape of the blog's Fick example as first drafted (TeX SE 770281's accepted
+% answer): a macro of the preamble draws one frame, and \foreach draws it once per value. Lilia's import made the loop a
+% paragraph without the macro's call ("\foreach \tauval in 0.05, ...{ \tauval }"), and the copy did not compile. The
+% second loop writes its picture in the loop. No real text.
+\documentclass{article}
+\usepackage{tikz}
+
+% One frame at time #1, a picture of its own.
+\newcommand{\timeframe}[1]{%
+  \begin{tikzpicture}
+    \draw (0,0) rectangle (3,1);
+    \node at (1.5,0.5) {$\tau = #1$};
+  \end{tikzpicture}%
+}
+% The frame's drawing only.
+\newcommand{\frameonly}[1]{\draw (0,0) rectangle (2,1); \node at (1,0.5) {$#1$};}
+
+\begin{document}
+\section{Frames}
+One frame per time.
+
+\foreach \tauval in {0.05,0.12,0.25,0.50}{\timeframe{\tauval}\par}
+
+The same, the picture written in the loop.
+
+\foreach \t in {1,2}{%
+  \begin{tikzpicture}\frameonly{\t}\end{tikzpicture}\quad
+}
+
+After the frames.
+\end{document}

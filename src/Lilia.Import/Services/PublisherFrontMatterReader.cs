@@ -65,7 +65,7 @@ public static partial class PublisherFrontMatterReader
         // \orcid after an author for every class (acmart's own command: launch-bot #219, the ORCID was lost). ACM's author
         // notes too: \authornote{…}, \authornotemark[n] and \correspondingauthor were dropped or left in the body after
         // \maketitle (launch-bot #239, 19 Nov 2026).
-        var names = notes ? new[] { "author", affiliationCommand, "email", "thanks", "altaffiliation", "orcid", "curraddr", "homepage", "collaboration" }
+        var names = notes ? new[] { "author", affiliationCommand, "email", "thanks", "altaffiliation", "orcid", "curraddr", "urladdr", "homepage", "collaboration" }
             : acm ? new[] { "author", affiliationCommand, "email", "orcid", "authornote", "authornotemark", "correspondingauthor" }
             : new[] { "author", affiliationCommand, "email", "orcid" };
         // A \thanks on the title (amsart prints every \thanks as a first-page footnote): the first author's note, as the
@@ -147,6 +147,14 @@ public static partial class PublisherFrontMatterReader
             if (cmd == "curraddr")
             {
                 if (Clean(arg) is { Length: > 0 } current) authors[^1].Lines.Add(CurrentAddress + current);
+                continue;
+            }
+            // amsart's \urladdr, the author's web address: a line marked "URL: ", written back as \urladdr (it was lost, 4 Dec
+            // 2026). The address as typed: Clean reads ~ as a space, and amsart prints ~ as a tilde there.
+            if (cmd == "urladdr")
+            {
+                var url = Regex.Replace(arg, @"^\s*\\url\s*\{(.*)\}\s*$", "$1", RegexOptions.Singleline).Trim();
+                if (url.Length > 0) authors[^1].Lines.Add(UrlAddress + url);
                 continue;
             }
             if (cmd == "email") authors[^1].Lines.AddRange(Split(arg, ',').Select(Clean).Where(e => e.Contains('@')));
@@ -584,6 +592,9 @@ public static partial class PublisherFrontMatterReader
 
     /// <summary>The mark on an author's line that came from \curraddr (PublisherClasses writes it back as one).</summary>
     public const string CurrentAddress = "Current address: ";
+
+    /// <summary>The mark on an author's line that came from amsart's \urladdr (PublisherClasses writes it back as one).</summary>
+    public const string UrlAddress = "URL: ";
 
     private static string StripComments(string s) => Regex.Replace(s, @"(?<!\\)%.*$", "", RegexOptions.Multiline);
 

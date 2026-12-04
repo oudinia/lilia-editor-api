@@ -119,6 +119,7 @@ public class GutenbergAndAmsartImportTests : IntegrationTestBase
         Text(blocks[0], "title").Should().Be("A note on $abc$ triples with $c < 2^{n}$");
         latex.Should().Contain("\\title[On $abc$ triples]{A note on $abc$ triples with $c < 2^{n}$}", "maths in the title is maths, not \\$ signs");
         latex.Should().Contain("\\subjclass[2020]{Primary 11D75; Secondary 11J25}").And.Contain("\\dedicatory{To the memory of a teacher.}");
+        latex.Should().Contain("\\email{ben@example.org}\n\\urladdr{https://example.org/~ben}", "amsart's \\urladdr is kept with its author (4 Dec 2026)");
     }
 
     [Fact]

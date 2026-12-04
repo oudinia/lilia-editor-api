@@ -500,7 +500,7 @@ public class LatexParser : ILatexParser
         body = Regex.Replace(body, @"\\ccsdesc(?:\[\d+\])?\{[^{}]*\}", "");
         foreach (var line in ((front.AcmRights ?? "") + "\n" + (front.FrontExtra ?? "")).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             body = body.Replace(line, "");
-        foreach (var cmd in new[] { "keywords", "email", "institute", "address", "curraddr", "affil", "additionalaffiliation", "orcid", "authornote", "authorsaddresses", "shortauthors", "preprint", "homepage", "collaboration", "altaffiliation" })
+        foreach (var cmd in new[] { "keywords", "email", "institute", "address", "curraddr", "urladdr", "affil", "additionalaffiliation", "orcid", "authornote", "authorsaddresses", "shortauthors", "preprint", "homepage", "collaboration", "altaffiliation" })
             body = StripBalancedCommand(body, cmd);
         // ACM's argumentless author marks travel with their author now (PublisherFrontMatterReader): left here, they printed
         // in the body after \maketitle, "Undefined control sequence" (launch-bot #239, 19 Nov 2026).
@@ -1517,7 +1517,7 @@ public class LatexParser : ILatexParser
     /// <summary>Each picture in <paramref name="content"/> swapped for a numbered placeholder; the originals go in <paramref name="stash"/>.</summary>
     internal static string StashTikz(string content, List<string> stash)
     {
-        var spans = Lilia.Core.Blocks.TikzFigure.FindEnvironments(content);
+        var spans = WithTheirLoops(content, Lilia.Core.Blocks.TikzFigure.FindEnvironments(content));
         if (spans.Count == 0) return content;
         var sb = new System.Text.StringBuilder(content.Length);
         var last = 0;
@@ -1530,6 +1530,73 @@ public class LatexParser : ILatexParser
         }
         sb.Append(content, last, content.Length - last);
         return sb.ToString();
+    }
+
+    /// <summary>The head of a <c>\foreach</c> loop outside a picture: its variables, "in", and the list's opening brace.</summary>
+    private static readonly Regex ForeachHead = new(
+        @"\\foreach\s*\\[A-Za-z@]+(?:\s*/\s*\\[A-Za-z@]+)*\s*(?:\[[^\]]*\]\s*)?in\s*\{", RegexOptions.Compiled);
+
+    /// <summary>
+    /// The pictures' spans, plus each <c>\foreach \t in {…}{…}</c> loop of the document's body as one span, kept whole
+    /// (a picture inside it goes with it). The blog's Fick example drew one frame per value with a macro of its preamble,
+    /// <c>\foreach \tauval in {0.05,0.12}{\diffusionframe{\tauval}}</c>: the loop became one paragraph, its braces and the
+    /// macro's call gone ("\foreach \tauval in 0.05, …{ \tauval }"), and the copy did not compile (3 Dec 2026). With the
+    /// picture written in the loop, the picture was taken out of it, its \tauval undefined. A loop is LaTeX to run, not
+    /// text: a loop of pictures becomes a TikZ picture, any other loop raw LaTeX (the "tikz" case reads which).
+    /// </summary>
+    private static IReadOnlyList<(int Start, int Length)> WithTheirLoops(string content, IReadOnlyList<(int Start, int Length)> spans)
+    {
+        if (!content.Contains(@"\foreach", StringComparison.Ordinal)) return spans;
+        var bodyStart = content.IndexOf(@"\begin{document}", StringComparison.Ordinal);
+        var loops = new List<(int Start, int Length)>();
+        var depthAt = bodyStart < 0 ? 0 : bodyStart;
+        var depth = 0;
+        foreach (Match head in ForeachHead.Matches(content))
+        {
+            if (head.Index < bodyStart) continue;
+            // Inside a picture, the loop is the picture's own; inside a loop already taken, that loop's.
+            if (spans.Any(p => head.Index > p.Start && head.Index < p.Start + p.Length)) continue;
+            if (loops.Any(l => head.Index < l.Start + l.Length)) continue;
+            // At the body's own level only: inside braces (a definition, an argument) it belongs to what holds it.
+            for (; depthAt < head.Index; depthAt++)
+            {
+                var c = content[depthAt];
+                if (c == '\\') { depthAt++; continue; }
+                if (c == '%') { while (depthAt < content.Length && content[depthAt] != '\n') depthAt++; continue; }
+                if (c == '{') depth++;
+                else if (c == '}' && depth > 0) depth--;
+            }
+            if (depth != 0) continue;
+            var listEnd = ClosingBrace(content, head.Index + head.Length - 1);
+            if (listEnd < 0) continue;
+            var bodyOpen = listEnd + 1;
+            while (bodyOpen < content.Length && char.IsWhiteSpace(content[bodyOpen])) bodyOpen++;
+            if (bodyOpen >= content.Length || content[bodyOpen] != '{') continue;
+            var bodyEnd = ClosingBrace(content, bodyOpen);
+            if (bodyEnd < 0) continue;
+            loops.Add((head.Index, bodyEnd + 1 - head.Index));
+        }
+        if (loops.Count == 0) return spans;
+        return spans.Where(p => !loops.Any(l => p.Start >= l.Start && p.Start < l.Start + l.Length))
+            .Concat(loops).OrderBy(p => p.Start).ToList();
+    }
+
+    /// <summary>A kept <c>\foreach</c> loop with no picture written in it: raw LaTeX, not a TikZ picture (see <see cref="WithTheirLoops"/>).</summary>
+    private static bool IsLoopWithoutPicture(string source) =>
+        source.TrimStart().StartsWith(@"\foreach", StringComparison.Ordinal)
+        && Lilia.Core.Blocks.TikzFigure.FindEnvironments(source).Count == 0;
+
+    /// <summary>The index of the brace closing the one at <paramref name="open"/>, escaped braces skipped; -1 if none.</summary>
+    private static int ClosingBrace(string text, int open)
+    {
+        var depth = 0;
+        for (var i = open; i < text.Length; i++)
+        {
+            if (text[i] == '\\') { i++; continue; }
+            if (text[i] == '{') depth++;
+            else if (text[i] == '}' && --depth == 0) return i;
+        }
+        return -1;
     }
 
     internal static string RestoreTikz(string text, IReadOnlyList<string> stash) =>
@@ -3001,6 +3068,16 @@ public class LatexParser : ILatexParser
                     {
                         var raw = RestoreTikz(firstMatch.match.Value, tikz);
                         var source = Lilia.Core.Blocks.TikzFigure.Dedent(raw, IndentBefore(remaining, firstMatch.match.Index));
+                        if (IsLoopWithoutPicture(source))
+                        {
+                            document.Elements.Add(new ImportLatexPassthrough
+                            {
+                                Order = elementOrder++,
+                                LatexCode = source.Trim(),
+                                Description = "Loop (raw LaTeX)",
+                            });
+                            break;
+                        }
                         document.Elements.Add(new ImportTikzFigure
                         {
                             Order = elementOrder++,
@@ -3078,10 +3155,27 @@ public class LatexParser : ILatexParser
                             table.Caption = CaptionText(tableCaption.Value.Inner).Trim();
                         var tableLabel = Regex.Match(outside, @"\\label\{([^}]+)\}");
                         if (tableLabel.Success) table.Label = tableLabel.Groups[1].Value.Trim();
-                        // A threeparttable's notes, under the tabular.
+                        // A threeparttable's notes, under the tabular (tablenotes on its own too, [flushleft] or not).
                         var tableNotes = Regex.Match(outside, @"\\begin\{tablenotes\}(?:\[[^\]]*\])?([\s\S]*?)\\end\{tablenotes\}");
-                        if (tableNotes.Success) ReadTableNotes(tableNotes.Groups[1].Value, table);
+                        var unmarked = new List<string>();
+                        if (tableNotes.Success) unmarked.AddRange(ReadTableNotes(tableNotes.Groups[1].Value, table));
                         document.Elements.Add(table);
+                        // Text under the tabular in the float ("\smallskip \footnotesize Note: …", the EPUB comparison's paper,
+                        // 3 Dec 2026) and a tablenotes item without a mark ("\item Source: …") have no cell to hang on: each is
+                        // a paragraph right after the table. Both were dropped with the rest of the float (4 Dec 2026).
+                        if (TextUnderTable(outside, tableNotes) is { } under) unmarked.Insert(0, under);
+                        foreach (var note in unmarked)
+                        {
+                            var text = NormaliseInlineCommands(note);
+                            if (string.IsNullOrWhiteSpace(text)) continue;
+                            document.Elements.Add(new ImportParagraph
+                            {
+                                Order = elementOrder++,
+                                Text = text,
+                                Style = ParagraphStyle.Normal,
+                                Formatting = ParseLatexFormatting(note),
+                            });
+                        }
                     }
                     else
                     {
@@ -4345,6 +4439,16 @@ public class LatexParser : ILatexParser
                     mark ??= (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Trim();
                     return "";
                 });
+                // \tablefootnote{…} (the tablefootnote package): the cell's note, under the table as a \tnote's is. It was
+                // left in the cell's text (4 Dec 2026). Its key only ties the note to the cell; the export letters the marks.
+                while (MatchBalanced(raw, "tablefootnote") is { } footnote)
+                {
+                    raw = raw.Remove(footnote.Start, footnote.End - footnote.Start);
+                    var noteText = Regex.Replace(footnote.Inner, @"\s+", " ").Trim();
+                    if (mark is not null || noteText.Length == 0) continue;
+                    mark = $"tablefootnote-{table.Notes.Count + 1}";
+                    table.Notes.TryAdd(mark, noteText);
+                }
                 // Clean the cell BEFORE computing formatting spans so the
                 // raw `\textbf` / `\itshape` / `\multicolumn` markup doesn't
                 // leak into block text or downstream rendering. We lose the
@@ -4410,14 +4514,48 @@ public class LatexParser : ILatexParser
     /// <c>\item[a] text</c> entries of a <c>tablenotes</c> / <c>TableNotes</c> body into
     /// <see cref="ImportTable.Notes"/>, by mark.
     /// </summary>
-    private static void ReadTableNotes(string body, ImportTable table)
+    /// <returns>The items without a mark (<c>\item Source: …</c>), which no cell points to (4 Dec 2026).</returns>
+    private static List<string> ReadTableNotes(string body, ImportTable table)
     {
-        foreach (Match m in Regex.Matches(body, @"\\item\s*\[([^\]]*)\]\s*([\s\S]*?)(?=\\item\b|\\end\{|$)"))
+        var unmarked = new List<string>();
+        foreach (Match m in Regex.Matches(body, @"\\item\b\s*(?:\[([^\]]*)\])?\s*([\s\S]*?)(?=\\item\b|\\end\{|$)"))
         {
             var mark = m.Groups[1].Value.Trim();
-            var text = Regex.Replace(m.Groups[2].Value, @"\\footnotesize\b|\\small\b", "");
+            var text = Regex.Replace(m.Groups[2].Value, @"\\(?:footnotesize|small|scriptsize|tiny)\b", "");
             text = Regex.Replace(text, @"\s+", " ").Trim();
-            if (mark.Length > 0 && text.Length > 0) table.Notes.TryAdd(mark, text);
+            if (text.Length == 0) continue;
+            if (mark.Length > 0) table.Notes.TryAdd(mark, text);
+            else unmarked.Add(text);
         }
+        return unmarked;
+    }
+
+    /// <summary>A command that is only layout in a table float: spacing, size, alignment, wrappers, settings.</summary>
+    private static readonly Regex FloatLayoutCommand = new(
+        @"\\(?:centering|raggedright|raggedleft|smallskip|medskip|bigskip|par|noindent|hfill|vfill|footnotesize|small|scriptsize|tiny|normalsize)(?![A-Za-z@])\*?"
+        + @"|\\(?:begin|end)\{(?:threeparttable|center|flushleft|minipage|adjustbox|small|footnotesize)\}(?:\[[^\]]*\])?(?:\{[^{}]*\})?"
+        + @"|\\(?:vspace|hspace)\*?\{[^{}]*\}|\\(?:vskip|kern)\s*-?[\d.]+\s*[a-z]{2}"
+        + @"|\\(?:resizebox|scalebox|adjustbox)\*?(?:\{(?:[^{}]|\{[^{}]*\})*\}){1,2}(?:\[[^\]]*\])?\{\s*\}"
+        + @"|\\(?:captionsetup|setlength|renewcommand|rowcolors|arrayrulecolor|setcellgapes|makegapedcells)\*?(?:\[[^\]]*\])?(?:\{(?:[^{}]|\{[^{}]*\})*\})*",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// The text a table float holds besides its tabular, caption, label and notes: a note written as text under the
+    /// tabular ("\smallskip \footnotesize Note: …"), or null when only layout commands are left (4 Dec 2026).
+    /// </summary>
+    private static string? TextUnderTable(string outside, Match notes)
+    {
+        var rest = outside;
+        if (notes.Success) rest = rest.Remove(notes.Index, notes.Length);
+        if (MatchBalanced(rest, "caption") is { } cap) rest = rest.Remove(cap.Start, cap.End - cap.Start);
+        rest = Regex.Replace(rest, @"(?<!\\)%.*$", "", RegexOptions.Multiline);
+        rest = Regex.Replace(rest, @"\\label\{[^}]*\}", "");
+        rest = FloatLayoutCommand.Replace(rest, " ");
+        rest = Regex.Replace(rest, @"\s+", " ").Trim();
+        // A group around the note ({\footnotesize Note: …}) keeps its text.
+        while (rest.Length >= 2 && rest[0] == '{' && rest[^1] == '}') rest = rest[1..^1].Trim();
+        rest = Regex.Replace(rest, @"\{\s*\}", "").Trim();
+        // Words, not leftovers of commands: a letter run outside any command name.
+        return Regex.IsMatch(Regex.Replace(rest, @"\\[A-Za-z@]+", ""), @"[A-Za-z]{2,}") ? rest : null;
     }
 }
