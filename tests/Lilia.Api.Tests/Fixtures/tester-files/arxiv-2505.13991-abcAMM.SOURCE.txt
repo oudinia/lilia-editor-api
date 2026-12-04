@@ -1,0 +1,6 @@
+arxiv-2505.13991-abcAMM.tex
+
+Source: arXiv:2505.13991 (J. D. Lichtman, "The abc conjecture is true almost always"), the author's LaTeX source as
+arXiv serves it (e-print, file abcAMM.tex, 20 May 2025), unchanged. Kept as a test input under the author's arXiv
+licence, with the owner's approval (4 Dec 2026), because the tester's import of it showed the title block raw in the
+review, \rad(n) unrendered in the editor and "Compiled with LaTeX problems". Not to be redistributed beyond these tests.

@@ -109,8 +109,10 @@ public class ReferencesControllerTests : IntegrationTestBase
         body.Targets.Single(t => t.Key == "tab:new").Number.Should().BeNull();
     }
 
+    // Before any compile, the numbers the structure gives (4 Dec 2026, the tester's retest: "Chapter ▯" for seconds after
+    // an import, until a compile measured them). Not dated, and not "numbered": no compile measured them.
     [Fact]
-    public async Task With_nothing_kept_the_numbers_are_absent_not_invented()
+    public async Task With_nothing_kept_the_numbers_are_the_structures_undated()
     {
         var (sut, doc) = await Arrange();
 
@@ -118,7 +120,8 @@ public class ReferencesControllerTests : IntegrationTestBase
 
         body.Numbered.Should().BeFalse();
         body.NumberedAt.Should().BeNull();
-        body.Targets.Should().OnlyContain(t => t.Number == null);
+        body.Targets.Single(t => t.Key == "tab:results").Number.Should().Be("1");
+        body.Targets.Single(t => t.Key == "tab:new").Number.Should().Be("2");
         body.Problems.Should().ContainSingle(p => p.Kind == "dangling" && p.Key == "fig:gone");
         NeverCompiles();
     }

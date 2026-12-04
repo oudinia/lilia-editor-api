@@ -143,6 +143,78 @@ public class GutenbergAndAmsartImportTests : IntegrationTestBase
         status.Should().Be(System.Net.HttpStatusCode.OK, body);
         problems.Should().BeEmpty();
     }
+    // ── The tester's retest, 4 Dec 2026 ─────────────────────────────────
+
+    /// <summary>The references index as the editor asks for it, right after the import (no compile).</summary>
+    private async Task<Dictionary<string, string?>> ReferenceNumbersAsync(Guid docId)
+    {
+        using var client = CreateClientAs(_user);
+        var res = await client.GetAsync($"/api/documents/{docId}/references");
+        res.IsSuccessStatusCode.Should().BeTrue();
+        using var json = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        return json.RootElement.GetProperty("targets").EnumerateArray()
+            .ToDictionary(t => t.GetProperty("key").GetString()!, t => t.GetProperty("number").ValueKind == JsonValueKind.String ? t.GetProperty("number").GetString() : null);
+    }
+
+    [Fact]
+    public async Task A_proofreaders_book_reads_without_its_macros_and_its_licence_is_fixed_width()
+    {
+        var (_, blocks, latex) = await ImportAsync("gutenberg-dp-macros-2026-12-04.tex");
+
+        var all = string.Join("\n", blocks.Select(b => b.Content.RootElement.GetRawText()));
+        all.Should().NotContain("phantomsection").And.NotContain("pdfbookmark").And.NotContain("DPtypo").And.NotContain("DPnote").And.NotContain("\\\\TNote");
+        blocks.Where(b => b.Type == "heading").Select(b => Text(b)).Should().Contain(["Preface", "Prologue", "Of Small Things", "A note.", "Project Gutenberg licence"]);
+        blocks.Should().Contain(b => b.Type == "paragraph" && Text(b).Contains("a small part.") && Text(b).Contains("\\footnote{A word was missing"));
+        var licence = blocks.SkipWhile(b => Text(b) != "Project Gutenberg licence").Skip(1).ToList();
+        licence.Should().ContainSingle().Which.Type.Should().Be("code");
+        Text(licence[0], "code").Should().Contain("THE FULL LICENCE").And.Contain("Produced by volunteers");
+        latex.Should().NotContain("\\normalsizeTHOSE");
+    }
+
+    [Fact]
+    [Trait("Category", "RequiresTeX")]
+    public async Task A_proofreaders_book_compiles_its_missing_publishers_mark_a_frame()
+    {
+        var (doc, _, _) = await ImportAsync("gutenberg-dp-macros-2026-12-04.tex");
+        var (status, problems, body) = await PdfAsync(doc.Id);
+        status.Should().Be(System.Net.HttpStatusCode.OK, body);
+        problems.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task An_amsart_authors_affiliation_written_in_author_is_its_lines()
+    {
+        var (_, blocks, _) = await ImportAsync("amsart-arxiv-macros-2026-12-04.tex");
+
+        Text(blocks[0], "author").Should().StartWith(@"Ada Example\\Department of Mathematics\\Example University\\ada@example.org");
+    }
+
+    [Fact]
+    public async Task The_arXiv_papers_operator_reaches_the_editor_and_its_references_are_numbered_at_once()
+    {
+        var (doc, blocks, _) = await ImportAsync("arxiv-2505.13991-abcAMM.tex");
+
+        doc.CustomPreamble.Should().Contain(@"\DeclareMathOperator\rad{rad}").And.Contain(@"\numberwithin{equation}{section}");
+        Lilia.Engines.MathMacros.ForEditor(doc.CustomPreamble).Should().Contain(@"\rad", @"\operatorname{rad}");
+        Text(blocks[0], "author").Should().StartWith(@"Jared Duker Lichtman\\Department of Mathematics\\Stanford University");
+
+        // No compile yet: the numbers the structure gives, as the PDF prints them (theorems within sections, one counter
+        // shared by the kinds; equations within sections).
+        var numbers = await ReferenceNumbersAsync(doc.Id);
+        numbers.Should().Contain("thm:deBr", "1.1").And.Contain("thm:power", "1.2").And.Contain("lem:div", "2.1")
+            .And.Contain("lem:radical", "2.2").And.Contain("cor:rad", "2.3").And.Contain("eq:abc", "1.1");
+    }
+
+    [Fact]
+    [Trait("Category", "RequiresTeX")]
+    public async Task The_arXiv_paper_compiles_without_a_LaTeX_problem()
+    {
+        var (doc, _, _) = await ImportAsync("arxiv-2505.13991-abcAMM.tex");
+        var (status, problems, body) = await PdfAsync(doc.Id);
+        status.Should().Be(System.Net.HttpStatusCode.OK, body);
+        problems.Should().BeEmpty();
+    }
+
 }
 
 /// <summary>The preamble pieces of a Project Gutenberg book, read without a database (3 Dec 2026).</summary>
@@ -180,4 +252,5 @@ public class GutenbergPreambleTests
         doc.Elements.OfType<Lilia.Import.Models.ImportEquation>().Should().ContainSingle();
         doc.Elements.OfType<Lilia.Import.Models.ImportHeading>().Should().ContainSingle().Which.Text.Should().Be("The Long Title");
     }
+
 }

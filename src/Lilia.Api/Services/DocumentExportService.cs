@@ -221,13 +221,27 @@ public class DocumentExportService : IDocumentExportService
     /// listings within chapters as LaTeX numbers them, "2.1" (MCP-96: Word wrote "(1)", "Table 1" where
     /// the PDF prints "(2.1)", "Table 2.1"); <c>Chapters</c> holds each captioned block's chapter.
     /// </summary>
-    internal static (Dictionary<Guid, string> Blocks, Dictionary<string, string> Labels, Dictionary<Guid, string> Chapters) WordNumbers(Document doc)
+    /// <param name="asThePreambleSays">
+    /// Also read the custom preamble's counters, as the PDF does (4 Dec 2026, the numbers the editor shows before any
+    /// compile): <c>\numberwithin{equation}{section}</c> (or <c>\counterwithin</c>), a theorem kind numbered within a
+    /// section or chapter (<c>\newtheorem{theorem}{Theorem}[section]</c>) or sharing another's counter
+    /// (<c>\newtheorem{lemma}[theorem]{Lemma}</c>), and <c>\setcounter{secnumdepth}{n}</c> when the document sets no
+    /// heading numbering of its own. Off for the Word file, whose theorem numbers its export counts apart.
+    /// </param>
+    internal static (Dictionary<Guid, string> Blocks, Dictionary<string, string> Labels, Dictionary<Guid, string> Chapters) WordNumbers(Document doc, bool asThePreambleSays = false)
     {
         var blocks = new Dictionary<Guid, string>();
         var labels = new Dictionary<string, string>(StringComparer.Ordinal);
         var chapters = new Dictionary<Guid, string>();
         var byChapter = IsChapterClass(doc);
-        var depth = doc.HeadingNumbering switch { null => 3, < 0 => 3, var n => n.Value };
+        var counters = asThePreambleSays ? PreambleCounters.Read(doc.CustomPreamble, byChapter) : PreambleCounters.None;
+        var depth = doc.HeadingNumbering switch
+        {
+            null when counters.SecNumDepth is { } d => d + (byChapter ? 1 : 0),
+            null => 3,
+            < 0 => 3,
+            var n => n.Value,
+        };
         var sections = new int[7];
         var kinds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var equations = 0;
@@ -236,6 +250,9 @@ public class DocumentExportService : IDocumentExportService
         string Top() => appendix ? Letter(Math.Max(sections[1], 1)) : Math.Max(sections[1], 0).ToString();
         static string Letter(int n) => n <= 26 ? ((char)('A' + n - 1)).ToString() : Letter((n - 1) / 26) + (char)('A' + (n - 1) % 26);
         string Within(int n) => byChapter ? $"{Top()}.{n}" : n.ToString();
+        // The number of the heading at level (1-based) — the prefix of a counter numbered within it.
+        string HeadingNumber(int level) => string.Join(".", new[] { Top() }.Concat(sections.Skip(2).Take(level - 1).Select(x => Math.Max(x, 0).ToString())));
+        string WithinLevel(int? level, int n) => level is { } l && l >= 1 ? $"{HeadingNumber(l)}.{n}" : n.ToString();
 
         void Label(JsonElement content, string type, string number)
         {
@@ -262,7 +279,11 @@ public class DocumentExportService : IDocumentExportService
                         equations = 0;
                         kinds.Remove("#figure"); kinds.Remove("#table"); kinds.Remove("#code");
                     }
-                    var number = string.Join(".", new[] { Top() }.Concat(sections.Skip(2).Take(level - 1).Select(x => Math.Max(x, 0).ToString())));
+                    // A counter numbered within this level or one above restarts with it.
+                    if (counters.EquationWithin is { } ew && level <= ew) equations = 0;
+                    foreach (var (kind, within) in counters.TheoremWithin)
+                        if (level <= within) kinds.Remove(counters.CounterOf(kind));
+                    var number = HeadingNumber(level);
                     blocks[block.Id] = number;
                     Label(content, "heading", number);
                     break;
@@ -291,7 +312,9 @@ public class DocumentExportService : IDocumentExportService
                     if (string.IsNullOrEmpty(kind)) kind = "theorem";
                     if (kind.Equals("proof", StringComparison.OrdinalIgnoreCase) || kind.EndsWith('*')
                         || (content.TryGetProperty("numbered", out var tn) && tn.ValueKind == JsonValueKind.False)) break;
-                    var number = (kinds[kind] = kinds.GetValueOrDefault(kind) + 1).ToString();
+                    var counter = counters.CounterOf(kind);
+                    var n = kinds[counter] = kinds.GetValueOrDefault(counter) + 1;
+                    var number = WithinLevel(counters.TheoremWithin.GetValueOrDefault(counter), n);
                     Label(content, "theorem", number);
                     break;
                 }
@@ -303,7 +326,7 @@ public class DocumentExportService : IDocumentExportService
                     var rows = mode is "align" or "gather" || Lilia.Core.Blocks.EquationContent.HasTopLevelAlignment(source)
                         ? Math.Max(1, Regex.Matches(source, @"\\\\(?!\s*$)").Count + 1 - Regex.Matches(source, @"\\(?:nonumber|notag)\b").Count)
                         : 1;
-                    var number = Within(equations + 1);
+                    var number = counters.EquationWithin is { } within ? WithinLevel(within, equations + 1) : Within(equations + 1);
                     equations += rows;
                     blocks[block.Id] = number;
                     Label(content, "equation", number);
@@ -322,6 +345,46 @@ public class DocumentExportService : IDocumentExportService
             }
         }
         return (blocks, labels, chapters);
+    }
+
+    /// <summary>
+    /// The counters a custom preamble sets up, for <see cref="WordNumbers"/>: what each theorem kind counts with and
+    /// within which heading level, equations within a heading level, and <c>\setcounter{secnumdepth}</c>. Levels are
+    /// the editor's (1 = a chapter in a chapter class, a section otherwise).
+    /// </summary>
+    internal sealed record PreambleCounters(
+        int? EquationWithin, IReadOnlyDictionary<string, string> SharedCounter, IReadOnlyDictionary<string, int> TheoremWithin, int? SecNumDepth)
+    {
+        public static readonly PreambleCounters None = new(null, new Dictionary<string, string>(), new Dictionary<string, int>(), null);
+
+        /// <summary>The counter a theorem kind steps: its own, or the one it shares.</summary>
+        public string CounterOf(string kind) => SharedCounter.TryGetValue(kind, out var c) ? c : kind;
+
+        public static PreambleCounters Read(string? preamble, bool chapterClass)
+        {
+            if (string.IsNullOrWhiteSpace(preamble)) return None;
+            var text = Regex.Replace(preamble, @"(?<!\\)%.*$", "", RegexOptions.Multiline);
+            int? Level(string unit) => unit.Trim() switch
+            {
+                "chapter" => chapterClass ? 1 : null,
+                "section" => chapterClass ? 2 : 1,
+                "subsection" => chapterClass ? 3 : 2,
+                _ => null,
+            };
+            int? equationWithin = null;
+            foreach (Match m in Regex.Matches(text, @"\\(?:numberwithin|counterwithin\*?)\s*(?:\[[^\]]*\])?\s*\{equation\}\s*\{([a-z]+)\}"))
+                equationWithin = Level(m.Groups[1].Value);
+            var shared = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var within = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match m in Regex.Matches(text, @"\\newtheorem\s*\{([^{}*]+)\}\s*(?:\[([^\]]+)\])?\s*\{[^{}]*\}\s*(?:\[([^\]]+)\])?"))
+            {
+                var name = m.Groups[1].Value.Trim();
+                if (m.Groups[2].Success) shared[name] = shared.TryGetValue(m.Groups[2].Value.Trim(), out var root) ? root : m.Groups[2].Value.Trim();
+                else if (m.Groups[3].Success && Level(m.Groups[3].Value) is { } l) within[name] = l;
+            }
+            int? secnumdepth = Regex.Match(text, @"\\setcounter\s*\{secnumdepth\}\s*\{(-?\d+)\}") is { Success: true } sd ? int.Parse(sd.Groups[1].Value) : null;
+            return new PreambleCounters(equationWithin, shared, within, secnumdepth);
+        }
     }
 
     private static readonly Regex CiteKeys = new(

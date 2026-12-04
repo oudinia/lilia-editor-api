@@ -230,7 +230,8 @@ public static partial class PreambleMacroCollector
     [GeneratedRegex(@"\G(?:\\[a-zA-Z]+|\\.)")]
     private static partial Regex CommandName();
 
-    // The body may hold one group ({\mathrm{Tr}}): [^}]* read "\mathrm{Tr" (launch-bot #139, 17 Nov 2026).
-    [GeneratedRegex(@"\\DeclareMathOperator(?<star>\*?)\s*\{(?<name>[^}]*)\}\s*\{(?<body>(?:[^{}]|\{[^{}]*\})*)\}")]
+    // The body may hold one group ({\mathrm{Tr}}): [^}]* read "\mathrm{Tr" (launch-bot #139, 17 Nov 2026). The name may be
+    // written without braces, \DeclareMathOperator\rad{rad} (arXiv 2505.13991, 4 Dec 2026: \rad(n) showed red in the editor).
+    [GeneratedRegex(@"\\DeclareMathOperator(?<star>\*?)\s*(?:\{(?<name>[^}]*)\}|(?<name>\\[A-Za-z@]+))\s*\{(?<body>(?:[^{}]|\{[^{}]*\})*)\}")]
     private static partial Regex DeclareMathOperator();
 }

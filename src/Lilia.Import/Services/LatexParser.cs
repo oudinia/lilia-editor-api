@@ -2811,9 +2811,16 @@ public class LatexParser : ILatexParser
                     // the section's first paragraph vanished, and every \ref to the
                     // section dangled.
                     var afterSection = remaining[(firstMatch.match.Index + firstMatch.match.Length)..];
-                    var sectionLabel = Regex.Match(afterSection, @"^\s*\\label\{([^}]+)\}");
+                    // After the title, a book's headings often set a mark or an index entry first
+                    // (\chapter{Intro}\markboth{…}{…}\label{ch:intro}): the \label is still the heading's. A \label written
+                    // inside the title is the heading's too (\chapter{Intro\label{ch:intro}}): it stayed in the title, raw,
+                    // and \ref{ch:intro} printed as typed (the tester's book, 4 Dec 2026).
+                    var sectionLabel = HeadingLabelAfter.Match(afterSection);
                     if (sectionLabel.Success) consumedAfterMatch = sectionLabel.Length;
-                    var sectionTitle = NormaliseInlineCommands(firstMatch.match.Groups[2].Value);
+                    var rawTitle = firstMatch.match.Groups[2].Value;
+                    string? labelInTitle = null;
+                    rawTitle = Regex.Replace(rawTitle, @"\s*\\label\{([^}]+)\}", m => { labelInTitle ??= m.Groups[1].Value.Trim(); return ""; });
+                    var sectionTitle = NormaliseInlineCommands(rawTitle);
                     // A class Lilia doesn't know whose body has \chapter reads as a chapter class (ImportMetadata.UsesChapters).
                     var documentClass = !Lilia.Core.Models.HeadingCommands.HasChapters(document.Metadata.DocumentClass) && document.Metadata.UsesChapters
                         ? "report"
@@ -2831,7 +2838,7 @@ public class LatexParser : ILatexParser
                             Order = elementOrder++,
                             Level = level,
                             Text = sectionTitle,
-                            Label = sectionLabel.Success ? sectionLabel.Groups[1].Value.Trim() : null,
+                            Label = sectionLabel.Success ? sectionLabel.Groups["key"].Value.Trim() : labelInTitle,
                             Numbered = !sectionStarred,
                         });
                     }
@@ -3402,6 +3409,14 @@ public class LatexParser : ILatexParser
 
     /// <summary>The Details of a missing \input / \include warning (DiagnosticMapper: missing_asset).</summary>
     public const string MissingIncludedFile = "missing included file";
+
+    /// <summary>
+    /// A heading's <c>\label</c> after its title, past the marks a book's heading sets first: <c>\markboth{…}{…}</c>,
+    /// <c>\markright</c>, <c>\index</c>, <c>\phantomsection</c>, <c>\addcontentsline{…}{…}{…}</c>, <c>\thispagestyle</c>.
+    /// </summary>
+    private static readonly Regex HeadingLabelAfter = new(
+        @"^(?:\s*\\(?:markboth\{[^{}]*\}\{[^{}]*\}|markright\{[^{}]*\}|index\{[^{}]*\}|phantomsection\b|addcontentsline\{[^{}]*\}\{[^{}]*\}\{(?:[^{}]|\{[^{}]*\})*\}|thispagestyle\{[^{}]*\}))*\s*\\label\{(?<key>[^}]+)\}",
+        RegexOptions.Compiled);
 
     private static readonly Regex OnlyControlWords = new(@"^(?:\\[A-Za-z@]+\*?(?:\[[^\]]*\])*\s*)+$", RegexOptions.Compiled);
 

@@ -39,13 +39,17 @@ public static class LatexPreambleExtractor
         new(@"\\(?:re)?newenvironment\*?\s*\{[^}]*\}\s*(?:\[[^\]]*\])*\s*" + Braced + @"\s*" + Braced, RegexOptions.Compiled),
         // \DeclareMathOperator{\name}{text}. The text may hold a group: {\mathrm{Tr}} lost its last brace with [^}]*,
         // and the preamble didn't compile (launch-bot #139, 17 Nov 2026: "File ended while scanning use of \@declmathop").
-        new(@"\\DeclareMathOperator\*?\s*\{[^}]*\}\s*" + Braced, RegexOptions.Compiled),
+        // The name braced or not: \DeclareMathOperator\rad{rad} (arXiv 2505.13991, 4 Dec 2026).
+        new(@"\\DeclareMathOperator\*?\s*(?:\{[^}]*\}|\\[A-Za-z@]+)\s*" + Braced, RegexOptions.Compiled),
         // \def\name{body}  (TeX primitive form, no args captured beyond the body)
         new(@"\\def\s*\\[A-Za-z@]+\s*" + Braced, RegexOptions.Compiled),
         // The source's theorem kinds and styles: an amsart paper's \newtheorem{df}{Definition} was lost, so
         // \begin{df} was undefined and the paper didn't compile (launch-bot #230, 18 Nov 2026). The emitter leaves out
         // the kinds Lilia declares itself (CustomPreambleForEmit).
         new(@"\\theoremstyle\s*\{[^}]*\}", RegexOptions.Compiled),
+        // The paper's own numbering, \numberwithin{equation}{section} (amsmath) or \counterwithin: it was dropped, so the PDF
+        // numbered an arXiv paper's equations (1), (2) where the paper prints (1.1) (2505.13991, 4 Dec 2026).
+        new(@"\\(?:numberwithin|counterwithin\*?|counterwithout\*?)\s*(?:\[[^\]]*\])?\s*\{[a-zA-Z]+\}\s*\{[a-zA-Z]+\}", RegexOptions.Compiled),
         new(@"\\newtheorem\*?\s*\{[^}]*\}\s*(?:\[[^\]]*\])?\s*\{[^}]*\}\s*(?:\[[^\]]*\])?", RegexOptions.Compiled),
     };
 

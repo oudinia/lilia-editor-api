@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Lilia.Api.Services;
+using Lilia.Core.Blocks;
 using Lilia.Core.DTOs;
 using Lilia.Core.Entities;
 using Lilia.Engines;
@@ -106,11 +107,28 @@ public class ReferencesController : ControllerBase
                 .Select(d => new { d.LabelNumbers, d.LabelNumbersAt })
                 .FirstOrDefaultAsync();
             var stored = LabelNumbers.Parse(kept?.LabelNumbers);
+            // Before any compile (a document just imported), the numbers its structure gives, counted as the LaTeX
+            // export numbers (DocumentExportService.WordNumbers with the preamble's counters): the editor showed ▯ for
+            // every reference until a compile measured them, a background one after an import included, seconds
+            // later or never (the tester's retest, 4 Dec 2026). Not dated: a compile's numbers replace them as soon as
+            // one is kept, and stay the authority.
+            var measured = stored.Count > 0;
+            if (!measured) stored = await StructureNumbersAsync(docId, blocks);
             report = ReferenceIndex.Build(blocks, stored);
-            numberedAt = stored.Count > 0 ? kept?.LabelNumbersAt : null;
+            numberedAt = measured ? kept?.LabelNumbersAt : null;
         }
 
         return Ok(ReferenceReportDto.From(report, numberedAt));
+    }
+
+    /// <summary>The labels' numbers as the document's structure and preamble give them, before any compile.</summary>
+    private async Task<IReadOnlyDictionary<string, AuxLabel>> StructureNumbersAsync(Guid docId, List<Block> blocks)
+    {
+        var doc = await _db.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == docId);
+        if (doc is null) return new Dictionary<string, AuxLabel>();
+        doc.Blocks = blocks;
+        return DocumentExportService.WordNumbers(doc, asThePreambleSays: true).Labels
+            .ToDictionary(l => l.Key, l => new AuxLabel(l.Key, l.Value, null), StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -138,7 +156,8 @@ public class ReferencesController : ControllerBase
 
 /// <param name="Numbered">
 /// True when the numbers below come from a compile — just now, or the last PDF
-/// compile. False means every <c>number</c> is null, not that they are zero.
+/// compile. False: no compile measured them; before the first one, they are the
+/// numbers the document's structure gives (4 Dec 2026), else null.
 /// </param>
 /// <param name="NumberedAt">When that compile happened. A target with no number
 /// while this is set was added since — the panel's "1 target added since".</param>

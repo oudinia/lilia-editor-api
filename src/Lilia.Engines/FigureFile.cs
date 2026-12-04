@@ -157,6 +157,31 @@ public static class FigureFile
     private static readonly Regex RawInclude = new(@"\\includegraphics\*?\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}", RegexOptions.Compiled);
 
     /// <summary>
+    /// A raw LaTeX block's <c>\includegraphics</c>, each guarded: the image when its file is there (as written, or under
+    /// figures/ where the export puts the document's files), else the framed placeholder a figure block prints. A file
+    /// the source names but nobody uploaded stopped the whole PDF (4 Dec 2026, the tester's Gutenberg book: "File
+    /// ./images/pubmark.pdf not found" for its publisher's mark). TeX Live's own images are left as written.
+    /// </summary>
+    public static string GuardRawIncludes(string latex)
+    {
+        if (string.IsNullOrEmpty(latex) || !latex.Contains(@"\includegraphics", StringComparison.Ordinal)) return latex;
+        return RawIncludeWhole.Replace(latex, m =>
+        {
+            var name = m.Groups["name"].Value.Trim();
+            if (name.Length == 0 || TexLiveImage(name) is not null || name.Contains('\\') || name.Contains('#')) return m.Value;
+            var bare = name.StartsWith("./", StringComparison.Ordinal) ? name[2..] : name;
+            var stems = Path.HasExtension(name) ? new[] { "" } : new[] { "", ".pdf", ".png", ".jpg", ".jpeg", ".eps" };
+            var candidates = stems.SelectMany(ext => new[] { name + ext, "figures/" + bare + ext }).Distinct().ToList();
+            var frame = $@"\fbox{{\parbox{{0.5\linewidth}}{{\small\textit{{[Missing figure: {LatexText.Escape(name)}]}}}}}}";
+            var result = frame;
+            for (var i = candidates.Count - 1; i >= 0; i--) result = $@"\IfFileExists{{{candidates[i]}}}{{{m.Value}}}{{{result}}}";
+            return result;
+        });
+    }
+
+    private static readonly Regex RawIncludeWhole = new(@"\\includegraphics\*?\s*(?:\[[^\]]*\])?\s*\{(?<name>[^{}]+)\}", RegexOptions.Compiled);
+
+    /// <summary>
     /// The document file (an asset's name, as a zip import stores it) a raw <c>\includegraphics</c> means, and the path under
     /// figures/ where LaTeX finds it through the export's <c>\graphicspath{{./figures/}}</c>: <c>fig_1</c> is <c>fig_1.pdf</c> at
     /// figures/fig_1.pdf, <c>./img/plot.png</c> is plot.png at figures/img/plot.png. Null when no file matches. A name without an
