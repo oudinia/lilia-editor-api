@@ -708,19 +708,41 @@ public class DocumentExportService : IDocumentExportService
             // export came out untitled and unattributed — a 24-block paper
             // exported starting at its abstract, with its author nowhere in the
             // file (2026-09-09).
-            "title" => new ExportBlock
-            {
-                Type = "title",
-                Content = new ExportBlockContent
-                {
-                    // Read as the PDF reads them: \and between authors is a comma (13 Oct sweep, LTX-56).
-                    Text = ProseLatex.PlainForWord(GetString(content, "title"), _labelNumber),
-                    Author = ProseLatex.PlainForWord(Regex.Replace(GetString(content, "author"), @"\s*\\and\b\s*", ", "), _labelNumber),
-                    DateText = TitleDate(content, _labelNumber),
-                }
-            },
+            "title" => ConvertTitleBlock(content),
             _ => ConvertParagraphBlock(content) // fallback
         };
+    }
+
+    internal ExportBlock ConvertTitleBlock(JsonElement content) => new()
+    {
+        Type = "title",
+        Content = new ExportBlockContent
+        {
+            // Read as the PDF reads them: \and between authors is a comma (13 Oct sweep, LTX-56).
+            Text = ProseLatex.PlainForWord(GetString(content, "title"), _labelNumber),
+            // Inline maths in the title as a Word equation, as the LaTeX export keeps it (4 Dec 2026, after API #751).
+            CaptionRichText = TitleRuns(GetString(content, "title")),
+            Author = ProseLatex.PlainForWord(Regex.Replace(GetString(content, "author"), @"\s*\\and\b\s*", ", "), _labelNumber),
+            DateText = TitleDate(content, _labelNumber),
+        }
+    };
+
+    /// <summary>
+    /// A title's runs when it holds inline maths by the rule every export reads a title with (<see cref="TitleMaths"/>,
+    /// API #751): its words read as a paragraph's, each formula a Word equation. Null for a title without maths, which
+    /// stays one plain run. "Costs $5" has no formula.
+    /// </summary>
+    private List<ExportRichTextSpan>? TitleRuns(string? title)
+    {
+        var parts = TitleMaths.Split(title);
+        if (!parts.Any(p => p.IsMaths)) return null;
+        var spans = new List<ExportRichTextSpan>();
+        foreach (var (text, isMaths) in parts)
+        {
+            if (isMaths) spans.Add(new ExportRichTextSpan { Text = text, Equation = ProseLatex.MathForWord(text) });
+            else spans.AddRange(ParseInlineFormatting(text, _labelNumber).Where(s => s.Equation is not null || s.Footnote is not null || s.Text.Length > 0));
+        }
+        return spans;
     }
 
     /// <summary>
@@ -1115,7 +1137,7 @@ public class DocumentExportService : IDocumentExportService
         return exportItem;
     }
 
-    private ExportBlock ConvertTableBlock(JsonElement content)
+    internal ExportBlock ConvertTableBlock(JsonElement content)
     {
         var hasHeader = GetBool(content, "hasHeader", true);
 
@@ -1123,10 +1145,19 @@ public class DocumentExportService : IDocumentExportService
         // column headings live in their own array, not as the first entry of
         // rows. Only "rows" was read, so every real table exported to Word with
         // its header row missing (2026-09-09).
-        var headers = content.ValueKind == JsonValueKind.Object && content.TryGetProperty("headers", out var headersEl)
-            && headersEl.ValueKind == JsonValueKind.Array && headersEl.GetArrayLength() > 0
-            && headersEl.EnumerateArray().Any(h => !string.IsNullOrWhiteSpace(TableColumnFormat.CellText(h)))
-            ? headersEl : (JsonElement?)null;
+        // A header row whose cells are all empty (headers: ["", ""]) is dropped and every row is data, as in the PDF and
+        // the EPUB since API #749 (RenderService.IsEmptyHeaderRow: no text, note, column unit or group header). Word
+        // dropped the row and promoted the first row of data to the header (4 Dec 2026). A table with no headers array
+        // still reads its first row as the header.
+        JsonElement? headers = null;
+        var headersPresent = false;
+        if (content.ValueKind == JsonValueKind.Object && content.TryGetProperty("headers", out var headersEl)
+            && headersEl.ValueKind == JsonValueKind.Array && headersEl.GetArrayLength() > 0)
+        {
+            headersPresent = true;
+            if (!RenderService.IsEmptyHeaderRow(content, headersEl)) headers = headersEl;
+        }
+        if (headersPresent && headers is null) hasHeader = false;
         var bodyRows = content.ValueKind == JsonValueKind.Object && content.TryGetProperty("rows", out var rowsEl) && rowsEl.ValueKind == JsonValueKind.Array
             ? rowsEl.EnumerateArray().Where(r => r.ValueKind == JsonValueKind.Array).ToList()
             : [];

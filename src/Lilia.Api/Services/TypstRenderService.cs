@@ -134,7 +134,8 @@ public class TypstRenderService : ITypstRenderService
         // Visible title + author + date (maketitle analogue)
         var gridAuthors = TypstTitleAuthors.ParseForGrid(authorText);
         sb.AppendLine("#align(center)[");
-        sb.AppendLine($"  #text(size: 1.6em, weight: \"bold\")[{EscapeTypst(titleText)}]");
+        // Inline maths in the title in Typst's maths syntax, a dollar in its words escaped (4 Dec 2026, after API #751).
+        sb.AppendLine($"  #text(size: 1.6em, weight: \"bold\")[{TypstExportService.TitleMarkup(titleText, t => EscapeTypst(t).Replace("$", "\\$"), LatexToTypst.Convert)}]");
         if (gridAuthors.Count > 0)
         {
             sb.AppendLine("  #v(0.6em)");

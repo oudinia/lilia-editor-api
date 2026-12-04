@@ -1701,7 +1701,7 @@ public class TypstExportService : ITypstExportService
         sb.AppendLine("#align(center)[");
         if (!string.IsNullOrWhiteSpace(title))
         {
-            sb.AppendLine($"  #text(size: 1.6em, weight: \"bold\")[{EscapeTypstInline(title)}]");
+            sb.AppendLine($"  #text(size: 1.6em, weight: \"bold\")[{TitleMarkup(title, EscapeTypstInline, LatexMathToTypst)}]");
         }
         var gridAuthors = TypstTitleAuthors.ParseForGrid(author);
         if (gridAuthors.Count > 0)
@@ -1730,6 +1730,20 @@ public class TypstExportService : ITypstExportService
         if (gridAuthors.Count > 0) TypstTitleAuthors.AppendNotes(sb, gridAuthors);
         sb.AppendLine("#v(1.2em)");
         sb.AppendLine();
+    }
+
+    /// <summary>
+    /// A title as Typst markup: its inline maths, found by the rule every export reads a title with (<see cref="TitleMaths"/>,
+    /// API #751), in Typst's maths syntax; its words escaped by <paramref name="escape"/>. The PDF's title escaped the
+    /// dollars and printed them, and the .typ download passed the LaTeX through, which Typst can't compile (4 Dec 2026).
+    /// A price, "Costs $5" or "Costs \$5", prints "Costs $5".
+    /// </summary>
+    internal static string TitleMarkup(string title, Func<string, string> escape, Func<string, string> maths)
+    {
+        var sb = new StringBuilder();
+        foreach (var (text, isMaths) in TitleMaths.Split(title))
+            sb.Append(isMaths ? $"${maths(text)}$" : escape(text.Replace(@"\$", "$")));
+        return sb.ToString();
     }
 
     /// <summary>

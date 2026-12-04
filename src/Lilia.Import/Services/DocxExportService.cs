@@ -1610,10 +1610,17 @@ public class DocxExportService : IDocxExportService
         var content = block.Content;
 
         var title = content.Text;
-        if (!string.IsNullOrWhiteSpace(title))
+        if (!string.IsNullOrWhiteSpace(title) || content.CaptionRichText is { Count: > 0 })
         {
-            var para = CentredParagraph(title, sizeHalfPoints: "40", bold: true, spaceAfter: "120");
+            var para = CentredParagraph(title ?? "", sizeHalfPoints: "40", bold: true, spaceAfter: "120");
             para.ParagraphProperties!.PrependChild(new ParagraphStyleId { Val = "Title" });
+            // A title with inline maths comes as runs (CaptionRichText, 4 Dec 2026): each formula a Word equation at the
+            // title's size, the words around it bold at that size, as the plain title is.
+            if (content.CaptionRichText is { Count: > 0 } runs)
+            {
+                foreach (var run in para.Elements<Run>().ToList()) run.Remove();
+                foreach (var span in runs) para.AppendChild(TitleSpan(span, "40"));
+            }
             yield return para;
         }
 
@@ -1653,6 +1660,31 @@ public class DocxExportService : IDocxExportService
             return DateTime.Now.ToString("MMMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture);
         if (!string.IsNullOrWhiteSpace(written)) return written;
         return date?.ToString("MMMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>A title's run or formula, at the title's size; its words bold.</summary>
+    private OpenXmlElement TitleSpan(ExportRichTextSpan span, string sizeHalfPoints)
+    {
+        var element = CreateSpanElement(span);
+        if (element is DocumentFormat.OpenXml.Math.OfficeMath maths)
+        {
+            // w:rPr inside each m:r, after its m:rPr (the schema's order).
+            foreach (var mathRun in maths.Descendants<DocumentFormat.OpenXml.Math.Run>())
+            {
+                if (mathRun.GetFirstChild<RunProperties>() is { } own) { own.FontSize ??= new FontSize { Val = sizeHalfPoints }; continue; }
+                var rPr = new RunProperties(new FontSize { Val = sizeHalfPoints });
+                if (mathRun.GetFirstChild<DocumentFormat.OpenXml.Math.RunProperties>() is { } mPr) mPr.InsertAfterSelf(rPr);
+                else mathRun.PrependChild(rPr);
+            }
+            return maths;
+        }
+        if (element is Run run && span.Footnote is null)
+        {
+            run.RunProperties ??= new RunProperties();
+            run.RunProperties.Bold ??= new Bold();
+            run.RunProperties.FontSize ??= new FontSize { Val = sizeHalfPoints };
+        }
+        return element;
     }
 
     private static Paragraph CentredParagraph(

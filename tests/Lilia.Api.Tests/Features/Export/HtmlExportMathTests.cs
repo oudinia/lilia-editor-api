@@ -160,4 +160,45 @@ public class HtmlExportMathTests : IntegrationTestBase
             "without a title block the wrapper supplies the heading");
         html.Should().Contain("HEADINGFALLBACK");
     }
+    // ── maths in the title (4 Dec 2026) ──────────────────────────────────
+    // The LaTeX export keeps a title's inline maths since API #751 ("A note on $abc$ triples", an amsart note).
+
+    [Fact]
+    public async Task ATitleBlocksMathsIsTypeset()
+    {
+        var doc = await SeedDocumentAsync(_userId, "Title maths");
+        await SeedBlockAsync(doc.Id, "title", """{"title":"A note on $abc$ triples"}""", 0);
+        await SeedBlockAsync(doc.Id, "paragraph", """{"text":"Body without formulas."}""", 1);
+
+        var (_, html) = await ExportAsync(doc.Id);
+
+        html.Should().Contain("""<span class="inline-math" data-latex="abc">$abc$</span>""");
+        html.Should().Contain("renderMathInElement", "the title's formula needs the renderer");
+    }
+
+    [Fact]
+    public async Task TheDocumentsNameAsTheHeadingKeepsItsMaths()
+    {
+        // No title block: the wrapper's heading is the document's name. Its formula was left as text, and with no
+        // maths in the body the file carried no renderer at all.
+        var doc = await SeedDocumentAsync(_userId, @"A note on \(abc\) triples");
+        await SeedBlockAsync(doc.Id, "paragraph", """{"text":"Body without formulas."}""");
+
+        var (_, html) = await ExportAsync(doc.Id);
+
+        html.Should().Contain("""<h1 class="lilia-doc-title">A note on <span class="inline-math" data-latex="abc">$abc$</span> triples</h1>""");
+        html.Should().Contain("renderMathInElement");
+    }
+
+    [Fact]
+    public async Task APriceInTheDocumentsNameStaysText()
+    {
+        var doc = await SeedDocumentAsync(_userId, "Costs $5");
+        await SeedBlockAsync(doc.Id, "paragraph", """{"text":"Body without formulas."}""");
+
+        var (_, html) = await ExportAsync(doc.Id);
+
+        html.Should().Contain("""<h1 class="lilia-doc-title">Costs $5</h1>""");
+        html.Should().NotContain("katex", "a price is not a formula");
+    }
 }
