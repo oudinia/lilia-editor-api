@@ -200,7 +200,7 @@ public class EpubV2PrecisionTests : IntegrationTestBase
         }
         EpubV2MathAttributes.Sanitize("<mtable rowspacing=\"0.25em\" columnalign=\"right\" columnspacing=\"\">")
             .Should().Be("<mtable rowspacing=\"0.25em\" columnalign=\"right\">");
-        EpubV2MathAttributes.Sanitize("<mpadded width=\"+0.5em\"><mspace width=\"2\"/>").Should().Be("<mpadded width=\"+0.5em\"><mspace/>");
+        EpubV2MathAttributes.Sanitize("<mpadded width=\"+0.5em\"><mspace width=\"wide\"/>").Should().Be("<mpadded width=\"+0.5em\"><mspace/>");
     }
 
     [Fact]
