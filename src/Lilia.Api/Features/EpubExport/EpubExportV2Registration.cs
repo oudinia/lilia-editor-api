@@ -21,6 +21,9 @@ public static class EpubExportV2Registration
         services.AddScoped<EpubV2Exporter>();
         // Piece 2 (3 Dec 2026): pictures from Lilia's own LaTeX routes, and the EPUBCheck/Ace gate. Constructing either
         // starts nothing: a compile or a checker runs only inside an export.
+        // 4 Dec 2026: drawn pictures kept across exports, in memory then the person's Redis store (memory only without it).
+        services.AddSingleton(sp => new EpubV2PictureCache(Lilia.Api.Services.UserCache.Store, () => Lilia.Api.Services.CacheOwner.Current,
+            sp.GetRequiredService<ILogger<EpubV2PictureCache>>()));
         services.AddScoped<IEpubV2PictureRenderer, EpubV2LatexPictures>();
         services.AddSingleton<EpubV2Gate>();
         // 3 Dec 2026: exports that outlive their request (202 + Retry-After while a long book is made and checked).

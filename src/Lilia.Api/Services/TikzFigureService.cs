@@ -319,7 +319,7 @@ public sealed class TikzFigureService : ITikzFigureService
 
     // Packages a standalone picture must not load, or need not: page layout, floats, references,
     // bibliography, and what the standalone preamble below loads already.
-    private static readonly HashSet<string> NotForStandalone = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly HashSet<string> NotForStandalone = new(StringComparer.OrdinalIgnoreCase)
     {
         "geometry", "fancyhdr", "hyperref", "cleveref", "titlesec", "titletoc", "tocloft", "titling", "setspace",
         "multicol", "parskip", "placeins", "biblatex", "natbib", "lineno", "microtype", "appendix", "abstract",
@@ -330,7 +330,14 @@ public sealed class TikzFigureService : ITikzFigureService
     };
 
     // Engine-specific packages: they only load on the engine that has them.
-    private static readonly HashSet<string> UnicodeEngineOnly = new(StringComparer.OrdinalIgnoreCase)
+    /// <summary>
+    /// A package an EPUB picture of raw LaTeX may load (4 Dec 2026): the standalone list, but multicol is fine there (a
+    /// book's exercise lists in two columns draw as they print).
+    /// </summary>
+    internal static bool NotForPictures(string package) =>
+        NotForStandalone.Contains(package) && !package.Equals("multicol", StringComparison.OrdinalIgnoreCase);
+
+    internal static readonly HashSet<string> UnicodeEngineOnly = new(StringComparer.OrdinalIgnoreCase)
     {
         "fontspec", "unicode-math", "polyglossia", "xeCJK", "luacode", "luatexja", "xltxtra", "xunicode",
     };

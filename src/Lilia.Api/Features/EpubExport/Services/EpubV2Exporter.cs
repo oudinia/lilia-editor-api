@@ -52,6 +52,7 @@ public sealed class EpubV2Exporter
     private readonly ILogger<EpubV2Exporter> _logger;
     private readonly IEpubV2PictureRenderer? _pictures;
     private readonly int _maxPictures;
+    private readonly TimeSpan _pictureTime;
     private readonly int _prepassWorkers;
 
     public EpubV2Exporter(EpubV2CatalogProvider catalogs, IEpubV2MathConverter math, IEpubV2FragmentCache cache, ILogger<EpubV2Exporter> logger,
@@ -62,7 +63,11 @@ public sealed class EpubV2Exporter
         _cache = cache;
         _logger = logger;
         _pictures = pictures;
-        _maxPictures = Math.Max(0, configuration?.GetValue<int?>("EpubExport:MaxPictures") ?? 300);
+        // 2,000 since 4 Dec 2026 (was 300): pictures are drawn 50 to 60 a compile now, and the time for pictures
+        // (EpubExport:PictureSeconds) bounds what they cost; at 300 the tester's book in EPUB 2 left 690 formulas as LaTeX.
+        _maxPictures = Math.Max(0, configuration?.GetValue<int?>("EpubExport:MaxPictures") ?? 2000);
+        // 4 Dec 2026: the time an export may spend drawing pictures, from its start (EpubV2PictureBudget).
+        _pictureTime = TimeSpan.FromSeconds(Math.Clamp(configuration?.GetValue<double?>("EpubExport:PictureSeconds") ?? 60, 1, 600));
         // As many as the maths converter can serve at once (its pool), at least one.
         _prepassWorkers = Math.Clamp(configuration?.GetValue<int?>("EpubExport:PrepassWorkers") ?? (math as EpubV2KatexMath)?.Workers ?? 2, 1, 8);
     }
@@ -96,7 +101,7 @@ public sealed class EpubV2Exporter
             Blocks = new List<Block> { new() { Type = BlockTypes.Paragraph, Content = JsonDocument.Parse(JsonSerializer.Serialize(new { text = outline.ProseSample })) } },
         });
         var names = DocumentLanguage.Names(language);
-        var pictures = _pictures is null ? null : new EpubV2PictureBudget(_pictures, _maxPictures);
+        var pictures = _pictures is null ? null : new EpubV2PictureBudget(_pictures, _maxPictures, _pictureTime);
         var theoremNames = DocumentLanguage.TheoremNames(language);
         var renderer = new EpubV2BlockRenderer(catalog, target, math, _cache, macros, names, theoremNames, pictures, doc);
         // The pre-pass (3 Dec 2026): every block written in parallel into the fragment cache, the formulas KaTeX refuses
@@ -167,6 +172,8 @@ public sealed class EpubV2Exporter
         }
 
         timings["write"] = clock.ElapsedMilliseconds - timings["outline"] - timings["prepass"];
+        if (pictures is { Late: > 0 } late)
+            state.Warnings.Add($"pictures: the export's {late.Time.TotalSeconds:0} s for pictures ran out; {late.Late} were left as text or placeholders (export again: the pictures drawn so far are kept)");
         // EPUB 2 has no navigation document: its NCX (and guide) do that job.
         if (!target.IsEpub2) WriteNav(zip, state);
         if (target.Supports("nav-type", "ncx")) WriteNcx(zip, state);

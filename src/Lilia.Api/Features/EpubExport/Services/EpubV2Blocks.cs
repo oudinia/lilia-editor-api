@@ -81,11 +81,12 @@ public sealed class EpubV2BlockContext
         return result.Picture;
     }
 
-    /// <summary>A TikZ picture or raw LaTeX drawn as SVG; null with the reason when it isn't.</summary>
-    public async Task<(EpubV2Picture? Picture, string? Error)> LatexPictureAsync(string source)
+    /// <summary>A TikZ picture or raw LaTeX drawn as SVG; null with the reason when it isn't. <paramref name="batch"/>: an
+    /// embed's raw LaTeX, drawn with the book's others in a few compiles (4 Dec 2026).</summary>
+    public async Task<(EpubV2Picture? Picture, string? Error)> LatexPictureAsync(string source, bool batch = false)
     {
         if (Pictures is null || Document is null) return (null, "pictures aren't made in this export");
-        var result = await Pictures.LatexAsync(Document, source);
+        var result = await Pictures.LatexAsync(Document, source, batch);
         if (result.Transient) Transient = true;
         return (result.Picture, result.Error);
     }
@@ -477,7 +478,7 @@ public static class EpubV2BlockWriters
                 ctx.Close(fig);
                 return;
             }
-            var (picture, error) = await ctx.LatexPictureAsync(body);
+            var (picture, error) = await ctx.LatexPictureAsync(body, batch: true);
             WritePicture(ctx, picture, error, alt, EpubV2InlineParser.Plain(ctx.Parser.Parse(caption)), "LaTeX picture");
         }
         await FigureCaption(ctx, fig, caption, null);
@@ -981,8 +982,9 @@ public static class EpubV2BlockWriters
 /// </summary>
 public sealed class EpubV2BlockRenderer
 {
-    /// <summary>Bump when a writer changes what it writes for the same block, so cached fragments are not reused.</summary>
-    public const string WriterVersion = "2026-12-04.1";
+    /// <summary>Bump when a writer changes what it writes for the same block, so cached fragments are not reused. 2026-12-04.2: raw-LaTeX pictures
+    /// drawn in batches with the definitions they need; formula pictures with Lilia's Unicode list; a refused picture's reason by line.</summary>
+    public const string WriterVersion = "2026-12-04.2";
 
     private readonly EpubV2Catalog _catalog;
     private readonly EpubV2Target _target;

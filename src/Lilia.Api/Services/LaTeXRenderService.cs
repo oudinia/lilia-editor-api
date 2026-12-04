@@ -78,6 +78,18 @@ public interface ILaTeXRenderService
     /// <summary>The same as <see cref="RenderFormulasToSvgAsync"/>, as PNGs at <paramref name="dpi"/> (pdflatex, then pdftoppm).</summary>
     Task<byte[][]> RenderFormulasToPngAsync(IReadOnlyList<string> formulas, string? preamble = null, int dpi = 200);
 
+    /// <summary>
+    /// Many pictures in one compile, one page each (EPUB v2 export, 4 Dec 2026: a book's 188 raw-LaTeX blocks were 188
+    /// compiles, and a formula batch with one bad formula was halved again and again). <paramref name="head"/> is the
+    /// document up to <c>\begin{document}</c>, its class <c>standalone</c> with <c>multi=liliapage</c>
+    /// (<see cref="TexPages.Environment"/>). The compile runs once without stopping at the first error, so the result
+    /// names every item TeX refused (from the log's <c>l.N</c> lines) instead of failing the whole batch: the caller
+    /// drops those and draws the rest again. Never throws for a TeX error; throws
+    /// <see cref="Lilia.Engines.TexSafety.UnsafeLatexException"/> when the guard refuses.
+    /// </summary>
+    Task<TexPagesResult> RenderPagesAsync(string head, IReadOnlyList<string> items, TexPageOutput output, string engine = "pdflatex",
+        int dpi = 200, CancellationToken ct = default);
+
     Task<LatexValidationResult> ValidateAsync(string latex);
     Task<LatexValidationResult> ValidateAsync(string latex, string engine);
 
@@ -126,6 +138,140 @@ public interface ILaTeXRenderService
 /// compile without it.
 /// </summary>
 public sealed record StandaloneSvgResult(byte[]? Svg, string Log, bool TimedOut, bool UsedFormat = false, bool FormatRejected = false);
+
+/// <summary>How the pages of <see cref="ILaTeXRenderService.RenderPagesAsync"/> are turned into pictures.</summary>
+public enum TexPageOutput
+{
+    /// <summary><c>latex</c>, then dvisvgm (<c>--zoom=1.4</c>, as the formula pictures always were).</summary>
+    DviSvg,
+    /// <summary><c>pdflatex</c>, then pdftoppm at the given dpi.</summary>
+    PdfPng,
+    /// <summary>The document's engine, then pdftocairo per page (as the TikZ figures are drawn).</summary>
+    PdfSvg,
+}
+
+/// <summary>
+/// One error of a page batch: the item it is in (-1: outside every item, the preamble or the end), the line of the
+/// whole source TeX named (0: none), the message, and the log from the error on (for the caller's own wording).
+/// </summary>
+public sealed record TexPageError(int Item, int Line, string Message, string Log);
+
+/// <summary>
+/// The pages of a batch, one per item in order; or, when TeX refused something (<see cref="Pages"/> null), the errors
+/// and where each item starts in the source (<see cref="ItemStartLines"/>, for a line within an item).
+/// </summary>
+public sealed record TexPagesResult(IReadOnlyList<byte[]>? Pages, IReadOnlyList<TexPageError> Errors, bool TimedOut, string Log,
+    IReadOnlyList<int> ItemStartLines)
+{
+    public bool Ok => Pages is not null;
+}
+
+/// <summary>The page batch's source and log reading (<see cref="ILaTeXRenderService.RenderPagesAsync"/>).</summary>
+public static class TexPages
+{
+    /// <summary>The environment each item is wrapped in: the class must say <c>multi=liliapage</c>.</summary>
+    public const string Environment = "liliapage";
+    private const string Marker = "lilia-page:";
+    private static readonly System.Text.RegularExpressions.Regex LineRef = new(@"^l\.(\d+)[ ]?", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex IgnoredAfter = new(@"ignored after line (\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex PageMark = new(@"lilia-page:(\d+):(\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// The whole source: the head, the wrapper environment, then each item between <c>\begin{liliapage}</c> and
+    /// <c>\end{liliapage}</c> on lines of their own, followed by a log line saying how many pages are out
+    /// (<c>lilia-page:i:n</c>), so a page is matched to its item even when an item makes none or two. The pages are
+    /// counted at each shipout (standalone's <c>preview</c> mode doesn't step LaTeX's page counter).
+    /// </summary>
+    public static string Source(string head, IReadOnlyList<string> items)
+    {
+        var sb = new StringBuilder(head.Replace("\r\n", "\n").TrimEnd()).Append('\n');
+        sb.Append(@"\newenvironment{").Append(Environment).Append("}{}{}\n");
+        sb.Append(@"\newcount\liliashipped").Append('\n');
+        sb.Append(@"\AddToHook{shipout/before}{\global\advance\liliashipped 1 }").Append('\n');
+        sb.Append(@"\begin{document}").Append('\n');
+        for (var i = 0; i < items.Count; i++)
+        {
+            sb.Append(@"\begin{").Append(Environment).Append("}\n");
+            sb.Append(items[i].Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd()).Append('\n');
+            sb.Append(@"\end{").Append(Environment).Append(@"}\typeout{").Append(Marker).Append(i).Append(@":\the\liliashipped}").Append('\n');
+        }
+        sb.Append(@"\end{document}").Append('\n');
+        return sb.ToString();
+    }
+
+    /// <summary>For each item, the lines it spans in <paramref name="source"/> (1-based, its wrapper lines included).</summary>
+    public static List<(int Start, int End)> ItemLines(string source)
+    {
+        var lines = source.Split('\n');
+        var spans = new List<(int, int)>();
+        var start = -1;
+        var begin = @"\begin{" + Environment + "}";
+        var end = @"\end{" + Environment + @"}\typeout{" + Marker;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (lines[i] == begin) start = i + 1;
+            else if (start > 0 && lines[i].StartsWith(end, StringComparison.Ordinal))
+            {
+                spans.Add((start, i + 1));
+                start = -1;
+            }
+        }
+        return spans;
+    }
+
+    /// <summary>
+    /// Every error in the log, each with the item it is in. TeX names the line it was reading (<c>l.N</c>); an
+    /// <c>\iffalse</c> left open is named by the line it started on ("all text was ignored after line N").
+    /// </summary>
+    public static List<TexPageError> Errors(string log, IReadOnlyList<(int Start, int End)> spans)
+    {
+        var lines = log.Replace("\r\n", "\n").Split('\n');
+        var errors = new List<TexPageError>();
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (!lines[i].StartsWith("! ", StringComparison.Ordinal)) continue;
+            var message = lines[i][2..].Trim();
+            var line = 0;
+            if (IgnoredAfter.Match(message) is { Success: true } ig) line = int.Parse(ig.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            else
+                for (var k = i + 1; k < lines.Length && k < i + 40; k++)
+                {
+                    if (lines[k].StartsWith("! ", StringComparison.Ordinal)) break;
+                    if (LineRef.Match(lines[k]) is { Success: true } m)
+                    {
+                        line = int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+                        break;
+                    }
+                }
+            var item = -1;
+            for (var s = 0; s < spans.Count && line > 0; s++)
+                if (line >= spans[s].Start && line <= spans[s].End) { item = s; break; }
+            errors.Add(new TexPageError(item, line, message, string.Join('\n', lines.Skip(i).Take(40))));
+        }
+        return errors;
+    }
+
+    /// <summary>How many pages each item made, from the log's <c>lilia-page:i:n</c> lines (-1: the item was never reached).</summary>
+    public static int[] PagesPerItem(string log, int count)
+    {
+        var after = new int[count];
+        Array.Fill(after, -1);
+        foreach (System.Text.RegularExpressions.Match m in PageMark.Matches(log))
+        {
+            var i = int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            if (i >= 0 && i < count) after[i] = int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        var pages = new int[count];
+        var before = 0;
+        for (var i = 0; i < count; i++)
+        {
+            if (after[i] < 0) { pages[i] = -1; continue; }
+            pages[i] = after[i] - before;
+            before = after[i];
+        }
+        return pages;
+    }
+}
 
 /// <summary>
 /// Full result of a LaTeX validation run — includes the parsed error for persistence/telemetry.
@@ -451,6 +597,119 @@ public class LaTeXRenderService : ILaTeXRenderService
         {
             try { Directory.Delete(tmpDir, true); } catch { }
         }
+    }
+
+    /// <summary>
+    /// The formula pictures' head for <see cref="RenderPagesAsync"/>: the single formula's preamble (preview, cropped to
+    /// each formula) without what a formula never uses (hyperref, listings, booktabs: 0.45 s of each compile; a link
+    /// command prints its text), Lilia's Unicode list so <c>×</c>, <c>·</c>, <c>±</c> print in maths as in the PDF (4 Dec
+    /// 2026: the tester's book writes them), then the macros the formulas use.
+    /// </summary>
+    public static string FormulaPagesHead(string? definitions) =>
+        MinimalPreamble.Replace("[preview,border=2pt]", "[preview,border=2pt,multi=" + TexPages.Environment + "]")
+            .Replace("\\usepackage{booktabs}\n", "").Replace("\\usepackage{listings}\n", "").Replace("\\usepackage{hyperref}\n", "")
+        + "\\providecommand{\\href}[2]{#2}\n\\providecommand{\\url}[1]{\\texttt{#1}}\n"
+        + Lilia.Engines.LaTeXPreamble.UnicodeShims.Trim() + "\n" + (definitions ?? "");
+
+    public async Task<TexPagesResult> RenderPagesAsync(string head, IReadOnlyList<string> items, TexPageOutput output, string engine = "pdflatex",
+        int dpi = 200, CancellationToken ct = default)
+    {
+        if (items.Count == 0) return new TexPagesResult(Array.Empty<byte[]>(), Array.Empty<TexPageError>(), false, "", Array.Empty<int>());
+        // As the documents are compiled: accents composed, emoji drawn, the catalog's Unicode beyond the shared list.
+        var source = WithCatalogGaps(Lilia.Engines.EmojiLatex.Apply(ComposeAccents(TexPages.Source(head, items)), Lilia.Engines.EmojiLatex.Installed, StaticallyMapped));
+        Lilia.Engines.TexSafety.TexSourceGuard.ThrowIfUnsafe(source);
+        var spans = TexPages.ItemLines(source);
+        var starts = spans.Select(s => s.Start).ToList();
+        var program = output switch
+        {
+            TexPageOutput.DviSvg => "latex",
+            TexPageOutput.PdfPng => "pdflatex",
+            _ => ResolveEngine(engine),
+        };
+        var timeout = Math.Clamp(15 + items.Count / 4, 15, 90);
+
+        using var slot = await Lilia.Engines.CompileSlots.EnterAsync(ct);
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"lilia-pages-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var texPath = Path.Combine(tmpDir, "pages.tex");
+            var logPath = Path.Combine(tmpDir, "pages.log");
+            var outPath = Path.Combine(tmpDir, output == TexPageOutput.DviSvg ? "pages.dvi" : "pages.pdf");
+            await File.WriteAllTextAsync(texPath, source, ct);
+            // No -halt-on-error: TeX goes on past an item it refuses, so one compile names every bad item.
+            int exit;
+            try
+            {
+                (exit, _, _) = await RunProcessAsync(program, $"-interaction=nonstopmode --no-shell-escape -output-directory {tmpDir} {texPath}", tmpDir, timeout, ct);
+            }
+            catch (TimeoutException)
+            {
+                return new TexPagesResult(null, Array.Empty<TexPageError>(), true, "", starts);
+            }
+            var log = File.Exists(logPath) ? await File.ReadAllTextAsync(logPath, ct) : "";
+            var errors = TexPages.Errors(log, spans);
+            var pages = TexPages.PagesPerItem(log, items.Count);
+            if (errors.Count == 0)
+                for (var i = 0; i < items.Count; i++)
+                    if (pages[i] != 1)
+                        errors.Add(new TexPageError(i, spans.Count > i ? spans[i].Start : 0,
+                            pages[i] < 0 ? "TeX stopped before this picture" : $"the picture made {pages[i]} pages", ""));
+            if (errors.Count > 0 || exit != 0 || !File.Exists(outPath))
+            {
+                if (errors.Count == 0) errors.Add(new TexPageError(-1, 0, "TeX stopped without drawing the pictures", log.Length > 2000 ? log[^2000..] : log));
+                return new TexPagesResult(null, errors, false, log, starts);
+            }
+
+            var result = new byte[items.Count][];
+            try
+            {
+                switch (output)
+                {
+                    case TexPageOutput.DviSvg:
+                        await RunProcessAsync("dvisvgm", $"--no-fonts --exact-bbox --zoom=1.4 --page=1- -o {Path.Combine(tmpDir, "f-%p.svg")} {outPath}", tmpDir, timeout, ct);
+                        await ReadPagesAsync(tmpDir, "f-*.svg", result, ct);
+                        break;
+                    case TexPageOutput.PdfPng:
+                        await RunProcessAsync("pdftoppm", $"-png -r {dpi} {outPath} {Path.Combine(tmpDir, "p")}", tmpDir, timeout, ct);
+                        await ReadPagesAsync(tmpDir, "p-*.png", result, ct);
+                        break;
+                    default:
+                        // pdftocairo writes one page per SVG (about 60 ms each): three at a time, inside this compile's slot.
+                        using (var converters = new SemaphoreSlim(3, 3))
+                        {
+                            await Task.WhenAll(Enumerable.Range(1, items.Count).Select(async p =>
+                            {
+                                await converters.WaitAsync(ct);
+                                try { await RunProcessAsync("pdftocairo", $"-svg -f {p} -l {p} {outPath} {Path.Combine(tmpDir, $"s-{p}.svg")}", tmpDir, 15, ct); }
+                                finally { converters.Release(); }
+                            }));
+                        }
+                        await ReadPagesAsync(tmpDir, "s-*.svg", result, ct);
+                        break;
+                }
+            }
+            catch (TimeoutException)
+            {
+                return new TexPagesResult(null, Array.Empty<TexPageError>(), true, log, starts);
+            }
+            return new TexPagesResult(result, Array.Empty<TexPageError>(), false, log, starts);
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+    }
+
+    /// <summary>The converter's files (<c>x-1.svg</c>, or <c>x-01.png</c> padded to the page count) into <paramref name="result"/>, in page order.</summary>
+    private static async Task ReadPagesAsync(string dir, string pattern, byte[][] result, CancellationToken ct)
+    {
+        var files = Directory.GetFiles(dir, pattern)
+            .Select(f => (Page: int.Parse(Path.GetFileNameWithoutExtension(f)[2..], System.Globalization.CultureInfo.InvariantCulture), Path: f))
+            .OrderBy(f => f.Page).ToList();
+        if (files.Count != result.Length || !files.Select(f => f.Page).SequenceEqual(Enumerable.Range(1, result.Length)))
+            throw new InvalidOperationException($"the conversion gave {files.Count} pages for {result.Length} pictures");
+        for (var i = 0; i < files.Count; i++) result[i] = await File.ReadAllBytesAsync(files[i].Path, ct);
     }
 
     public async Task<string> RenderToSvgAsync(string latexFragment, bool displayMode = true)
