@@ -150,7 +150,8 @@ public class EpubV2ReaderCheckTests : IntegrationTestBase
     {
         var blocks = new List<(string, string)>
         {
-            ("equation", J(new { latex = @"\begin{tabular}{ll} a very long row of text that KaTeX will never read as maths & and a second cell \\ more & more \end{tabular}", equationMode = "display" })),
+            // A tabbing (a tabular is read as an array since the third reader pass, 4 Dec 2026).
+            ("equation", J(new { latex = @"\begin{tabbing} a very long row of text that KaTeX will never read as maths \= and a second cell \\ more \> more \end{tabbing}", equationMode = "display" })),
         };
         var (epub, result) = await EpubV2ExportTests.ExportAsync(await CatalogAsync(), new InMemoryEpubSource(EpubV2Fixtures.Doc("Fallback"), blocks), "3.4");
         result.Warnings.Should().Contain(w => w.StartsWith("maths kept as LaTeX text"));

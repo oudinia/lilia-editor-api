@@ -38,12 +38,17 @@ public sealed class EpubV2PreambleMacros
     {
         if (string.IsNullOrWhiteSpace(preamble) || !preamble.Contains("newcommand", StringComparison.Ordinal)) return None;
         var bodies = new Dictionary<string, string>(StringComparer.Ordinal);
+        // Every definition of a name, not only the last (4 Dec 2026, the third reader pass: the cleaned Gutenberg book
+        // renews \Graphic as a placeholder box after defining it with \includegraphics; read from the last one only, it
+        // was no picture macro and "pubmark" printed as a word). A macro that places a picture in any of them is one.
+        var all = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         // Parameter #1 is the optional argument when the macro has one: the braced ones start at #2.
         var optional = new HashSet<string>(StringComparer.Ordinal);
         foreach (Match m in Definition.Matches(preamble))
             if (EpubV2KatexTex.Group(preamble, m.Index + m.Length) is { } body)
             {
                 bodies[m.Groups["name"].Value] = body.Body;
+                (all.TryGetValue(m.Groups["name"].Value, out var list) ? list : all[m.Groups["name"].Value] = new List<string>()).Add(body.Body);
                 if (m.Groups["opt"].Success) optional.Add(m.Groups["name"].Value);
             }
         var result = new EpubV2PreambleMacros();
@@ -56,8 +61,8 @@ public sealed class EpubV2PreambleMacros
             var changed = false;
             foreach (var (name, body) in bodies)
             {
-                if (!result.Graphics.Contains(name) && (body.Contains(@"\includegraphics", StringComparison.Ordinal)
-                    || result.Graphics.Any(g => Regex.IsMatch(body, @"\\" + Regex.Escape(g) + @"(?![A-Za-z@])"))))
+                if (!result.Graphics.Contains(name) && all[name].Any(b => b.Contains(@"\includegraphics", StringComparison.Ordinal)
+                    || result.Graphics.Any(g => Regex.IsMatch(b, @"\\" + Regex.Escape(g) + @"(?![A-Za-z@])"))))
                     changed |= result.Graphics.Add(name);
                 if (!result.Silent.Contains(name) && !result.Graphics.Contains(name))
                 {

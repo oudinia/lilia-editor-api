@@ -50,9 +50,10 @@ public static class EpubV2Direction
     /// <summary>
     /// Text in a paragraph of direction <paramref name="rtl"/>, escaped, each run of the other direction in a
     /// <c>span dir</c>: from its first strong character to its last, with what lies between (spaces, punctuation, digits).
-    /// Text without the other direction is written as it is.
+    /// Text without the other direction is written as it is. <paramref name="langAttributes"/>: the runs' language, when the
+    /// block knows it (spanLang, 4 Dec 2026).
     /// </summary>
-    public static string Write(string text, bool rtl)
+    public static string Write(string text, bool rtl, string? langAttributes = null)
     {
         var other = rtl ? -1 : 1;
         if (!text.Any(c => Strength(c) == other)) return EpubV2Xml.Text(text);
@@ -75,7 +76,9 @@ public static class EpubV2Direction
                 if (Strength(text[i]) == other) last = i;
                 i++;
             }
-            sb.Append("<span dir=\"").Append(rtl ? "ltr" : "rtl").Append("\">").Append(EpubV2Xml.Text(text[runStart..(last + 1)])).Append("</span>");
+            sb.Append("<span dir=\"").Append(rtl ? "ltr" : "rtl").Append('"');
+            if (!string.IsNullOrEmpty(langAttributes)) sb.Append(' ').Append(langAttributes);
+            sb.Append('>').Append(EpubV2Xml.Text(text[runStart..(last + 1)])).Append("</span>");
             i = last + 1;
         }
         return sb.ToString();

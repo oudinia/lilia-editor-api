@@ -310,9 +310,12 @@ public static class EpubV2Fixtures
     /// A tester file from <c>Fixtures/tester-files</c>, imported in-process as the LaTeX import maps it (no database), as
     /// an EPUB source with its preamble and packages (4 Dec 2026: arXiv 2505.13991, whose EPUB 3 EPUBCheck refused).
     /// </summary>
-    public static async Task<InMemoryEpubSource> TesterFileAsync(string fileName, string? language = "en")
+    public static Task<InMemoryEpubSource> TesterFileAsync(string fileName, string? language = "en") =>
+        FromTexAsync(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "tester-files", fileName)), fileName, language);
+
+    /// <summary>LaTeX imported in-process as the LaTeX import maps it (no database), as an EPUB source.</summary>
+    public static async Task<InMemoryEpubSource> FromTexAsync(string tex, string fileName, string? language = "en")
     {
-        var tex = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "tester-files", fileName));
         // As the import route reads it (LatexImportJobExecutor): the title block first, display maths as equations.
         var parsed = await new Lilia.Import.Services.LatexParser().ParseTextAsync(tex, new Lilia.Import.Interfaces.LatexImportOptions
         {

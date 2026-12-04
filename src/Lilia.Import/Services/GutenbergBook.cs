@@ -105,28 +105,112 @@ public static class GutenbergBook
     /// <summary>
     /// The uses of a preamble macro that places an image (<c>\newcommand{\Graphic}[2]{\includegraphics[width=#2]{images/#1}}</c>)
     /// expanded to what it places, so the import reads the image; read as an unknown command, its name went and its
-    /// arguments stayed as text ("010.png{x}"). Macros of up to three arguments without an optional one.
+    /// arguments stayed as text ("010.png{x}").
+    /// <para>4 Dec 2026, the third reader pass (Calculus Made Easy): a macro with an optional argument
+    /// (<c>\Graphic[2][]{…}</c>, <c>\Figure[3][2.25in]{…}</c>) was skipped, so <c>\Figure[2.5in]{022a}{4}</c> left "022a{4}" in the
+    /// text, and the pictures inside a <c>wrapfigure</c> or a <c>\raisebox</c> were not imported at all. Now:</para>
+    /// <list type="bullet">
+    /// <item>a macro places a picture when any of its definitions does (the cleaned book renews \Graphic as a placeholder box);</item>
+    /// <item>a picture-only macro becomes its <c>\includegraphics</c>, the one its optional argument picks (the width form when
+    /// given, else the plain one), with the arguments in the file name and options; its <c>\ifthenelse</c> and
+    /// <c>\IfFileExists</c> around it go;</item>
+    /// <item>a macro that writes a figure (an environment, a caption or a label) is expanded whole, so <c>\Figure</c> is a figure
+    /// with its label (<c>fig:4</c>) and the picture macro inside it is read in turn.</item>
+    /// </list>
+    /// Macros of up to five arguments.
     /// </summary>
     public static string ExpandImageMacros(string body, string source)
     {
         var preambleEnd = LatexDefinitions.DocumentStart(source);
         if (preambleEnd < 0 || !source[..preambleEnd].Contains(@"\includegraphics", StringComparison.Ordinal)) return body;
-        foreach (Match d in Regex.Matches(source[..preambleEnd], @"\\(?:re)?newcommand\*?\s*\{?\\(?<name>[A-Za-z]+)\}?\s*(?:\[(?<n>[0-3])\])?\s*\{"))
+        var defs = new List<(string Name, int N, string? Optional, string Body)>();
+        foreach (Match d in Regex.Matches(source[..preambleEnd],
+            @"\\(?:re|provide)?newcommand\*?\s*\{?\\(?<name>[A-Za-z]+)\}?\s*(?:\[(?<n>[0-5])\])?\s*(?:\[(?<opt>[^\]]*)\])?\s*\{"))
         {
             var open = d.Index + d.Length - 1;
             var close = ThesisClass.CloseOf(source, open);
             if (close < 0) continue;
-            var definition = source[(open + 1)..close];
-            if (!definition.Contains(@"\includegraphics", StringComparison.Ordinal)) continue;
-            var n = d.Groups["n"].Success ? int.Parse(d.Groups["n"].Value) : 0;
-            body = ReplaceCommand(body, d.Groups["name"].Value, n, args =>
+            if (LatexDefinitions.InComment(source, d.Index)) continue;
+            var definition = Regex.Replace(source[(open + 1)..close], @"(?<!\\)%[^\n]*(?:\n[ \t]*)?", "");
+            defs.Add((d.Groups["name"].Value, d.Groups["n"].Success ? int.Parse(d.Groups["n"].Value) : 0,
+                d.Groups["opt"].Success ? d.Groups["opt"].Value : null, definition));
+        }
+        var pictures = defs.Where(d => d.Body.Contains(@"\includegraphics", StringComparison.Ordinal)).Select(d => d.Name).ToHashSet(StringComparer.Ordinal);
+        if (pictures.Count == 0) return body;
+        bool UsesPicture(string text) => pictures.Any(p => Regex.IsMatch(text, @"\\" + p + @"(?![A-Za-z@])"));
+        static bool WritesFigure(string text) => Regex.IsMatch(text, @"\\begin\s*\{(?:figure|wrapfigure|center)|\\caption|\\label");
+
+        // Macros that write a figure around a picture (\Figure, \Figures): expanded whole, the last definition (TeX's), first.
+        for (var round = 0; round < 3; round++)
+        {
+            var before = body;
+            foreach (var d in defs.GroupBy(x => x.Name).Select(g => g.Last()))
+                if (WritesFigure(d.Body) && (UsesPicture(d.Body) || d.Body.Contains(@"\includegraphics", StringComparison.Ordinal)))
+                    body = ReplaceMacro(body, d.Name, d.N, d.Optional, args => Substitute(d.Body, args));
+            if (before == body) break;
+        }
+        // Picture macros: the \includegraphics they place.
+        foreach (var name in pictures)
+        {
+            var withPicture = defs.First(d => d.Name == name && d.Body.Contains(@"\includegraphics", StringComparison.Ordinal));
+            if (WritesFigure(withPicture.Body)) continue;
+            var places = Regex.Matches(withPicture.Body, @"\\includegraphics\s*(?:\[(?<o>[^\]]*)\])?\s*\{(?<f>[^{}]*)\}").ToList();
+            body = ReplaceMacro(body, name, withPicture.N, withPicture.Optional, args =>
             {
-                var expanded = definition;
-                for (var k = 0; k < args.Count; k++) expanded = expanded.Replace("#" + (k + 1), args[k]);
-                return expanded;
+                // The optional argument given picks the form that uses it (\includegraphics[width=#1]); none, the plain one.
+                var given = withPicture.Optional is not null && args.Count > 0 && args[0].Trim().Length > 0;
+                var place = places.FirstOrDefault(p => p.Groups["o"].Value.Contains('#') == given) ?? places[0];
+                var options = Substitute(place.Groups["o"].Value, args).Trim();
+                var file = Substitute(place.Groups["f"].Value, args).Trim();
+                if (file.Contains('#')) return null;
+                return @"\includegraphics" + (options.Length > 0 && !options.Contains('#') ? "[" + options + "]" : "") + "{" + file + "}";
             });
         }
         return body;
+    }
+
+    private static string Substitute(string definition, IReadOnlyList<string> args) =>
+        Regex.Replace(definition, "#([1-9])", m => int.Parse(m.Groups[1].Value) is var k && k <= args.Count ? args[k - 1].Trim() : m.Value);
+
+    /// <summary>Each use of <c>\name</c> with its optional argument (its default when not given) and <paramref name="n"/> arguments in
+    /// all, read balanced, replaced (a null replacement leaves that use as it is).</summary>
+    private static string ReplaceMacro(string body, string name, int n, string? optional, Func<List<string>, string?> with)
+    {
+        var sb = new StringBuilder(body.Length);
+        var at = 0;
+        foreach (Match m in Regex.Matches(body, @"\\" + name + @"(?![A-Za-z@])"))
+        {
+            if (m.Index < at) continue;
+            var i = m.Index + m.Length;
+            var args = new List<string>();
+            var ok = true;
+            for (var k = 1; k <= n && ok; k++)
+            {
+                while (i < body.Length && char.IsWhiteSpace(body[i])) i++;
+                if (k == 1 && optional is not null)
+                {
+                    if (i < body.Length && body[i] == '[')
+                    {
+                        var end = body.IndexOf(']', i);
+                        if (end < 0) { ok = false; break; }
+                        args.Add(body[(i + 1)..end]);
+                        i = end + 1;
+                    }
+                    else args.Add(optional);
+                    continue;
+                }
+                if (i >= body.Length || body[i] != '{') { ok = false; break; }
+                var close = ThesisClass.CloseOf(body, i);
+                if (close < 0) { ok = false; break; }
+                args.Add(body[(i + 1)..close]);
+                i = close + 1;
+            }
+            if (!ok || args.Count != n || with(args) is not { } replacement) continue;
+            sb.Append(body, at, m.Index - at).Append(replacement);
+            at = i;
+        }
+        sb.Append(body, at, body.Length - at);
+        return sb.ToString();
     }
 
     /// <summary>Whether the text right before <paramref name="at"/> ends in a control word (\normalsize), which a letter would extend.</summary>
@@ -188,7 +272,7 @@ public static class GutenbergBook
                 var arg = heads.Max(ArgumentOf);
                 if (arg > n) continue;
                 var command = "\\" + Level(name, heads[0].Groups[1].Value, chapters) + heads[0].Groups[2].Value;
-                body = ReplaceUses(body, name, n, hasOptional, new[] { arg }, command, null);
+                body = ReplaceUses(body, name, n, hasOptional, new[] { arg }, command, null, CounterLabel(definition, source[..preambleEnd]));
                 continue;
             }
             // A heading built from more than its argument (4 Dec 2026, Calculus Made Easy): \Chapter[head]{XIX}{On Finding
@@ -197,13 +281,32 @@ public static class GutenbergBook
             // heading's level (a chapter when the macro is named for one and the book has chapters), with its label.
             if (Heading(definition) is not { } built || built.Args.Any(a => a > n)) continue;
             var level = Level(name, built.Command, chapters);
-            body = ReplaceUses(body, name, n, hasOptional, built.Args, "\\" + level + (built.Starred ? "*" : ""), built.Label);
+            body = ReplaceUses(body, name, n, hasOptional, built.Args, "\\" + level + (built.Starred ? "*" : ""), built.Label,
+                built.Label is null ? CounterLabel(definition, source[..preambleEnd]) : null);
         }
         return body;
     }
 
-    private static string ReplaceUses(string body, string name, int n, bool hasOptional, IReadOnlyList<int> useArgs, string command, string? label)
+    /// <summary>
+    /// A heading macro that numbers its uses with a counter of its own and labels each from it (4 Dec 2026, the third reader
+    /// pass: Calculus Made Easy's <c>\Section</c> writes <c>\refstepcounter{SectionNo}…\label{section:\theSectionNo}</c>, and
+    /// <c>\Pageref{section:5}</c> printed "[section:5]" as no heading had the label): the label's text before the number and the
+    /// counter's value before the first use (its <c>\setcounter</c> in the preamble, else 0).
+    /// </summary>
+    private static (string Prefix, int Start)? CounterLabel(string definition, string preamble)
     {
+        if (Regex.Match(definition, @"\\label\s*\{(?<prefix>[^{}#\\]*)\\the(?<counter>[A-Za-z]+)\s*\}") is not { Success: true } label) return null;
+        var counter = label.Groups["counter"].Value;
+        if (!Regex.IsMatch(definition, @"\\(?:refstepcounter|stepcounter)\s*\{\s*" + counter + @"\s*\}")) return null;
+        var start = Regex.Matches(preamble, @"\\setcounter\s*\{\s*" + counter + @"\s*\}\s*\{\s*(\d+)\s*\}").LastOrDefault() is { } set
+            ? int.Parse(set.Groups[1].Value) : 0;
+        return (label.Groups["prefix"].Value, start);
+    }
+
+    private static string ReplaceUses(string body, string name, int n, bool hasOptional, IReadOnlyList<int> useArgs, string command, string? label,
+        (string Prefix, int Start)? counter = null)
+    {
+        var number = counter?.Start ?? 0;
         var sb = new StringBuilder(body.Length);
         var at = 0;
         foreach (Match m in Regex.Matches(body, @"\\" + name + @"(?![A-Za-z@])"))
@@ -243,6 +346,7 @@ public static class GutenbergBook
                 for (var k = 0; k < args.Count; k++) text = text.Replace("#" + (k + 1), args[k].Trim());
                 if (!text.Contains('#')) sb.Append(@"\label{").Append(text).Append('}');
             }
+            else if (counter is { } c) sb.Append(@"\label{").Append(c.Prefix).Append(++number).Append('}');
             at = i;
         }
         sb.Append(body, at, body.Length - at);

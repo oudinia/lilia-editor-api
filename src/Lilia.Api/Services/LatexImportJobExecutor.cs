@@ -594,7 +594,9 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
     private static (string type, object content) MapImportElementToBlock(ImportElement element) => element switch
     {
         ImportHeading h => ("heading", HeadingContent(h)),
-        ImportParagraph p => ("paragraph", new { text = p.Text }),
+        // A paragraph in another language than the document's (\begin{english} in an Arabic book) keeps it: lang, and spanLang
+        // for a phrase switched to inside it (4 Dec 2026, the third reader pass); the EPUB writes them as lang.
+        ImportParagraph p => ("paragraph", p.Language is null && p.SpanLanguage is null ? (object)new { text = p.Text } : WithLanguage(new Dictionary<string, object> { ["text"] = p.Text }, p)),
         ImportEquation eq => ("equation", EquationBlockContent.From(eq)),
         ImportCodeBlock c => ("code", CodeContent(c)),
         // A cell with a note is {content, note}; group headers and row groups are written when
@@ -652,6 +654,13 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
         var content = new Dictionary<string, object> { ["text"] = h.Text, ["level"] = h.Level };
         if (!string.IsNullOrWhiteSpace(h.Label)) content["label"] = h.Label;
         if (!h.Numbered) content["numbered"] = false;
+        return WithLanguage(content, h);
+    }
+
+    private static Dictionary<string, object> WithLanguage(Dictionary<string, object> content, ImportElement e)
+    {
+        if (e.Language is { Length: > 0 } lang) content["lang"] = lang;
+        if (e.SpanLanguage is { Length: > 0 } span) content["spanLang"] = span;
         return content;
     }
 

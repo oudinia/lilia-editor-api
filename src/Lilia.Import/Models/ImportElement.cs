@@ -28,6 +28,15 @@ public abstract class ImportElement
     /// Byte offset where this element ends (exclusive).
     /// </summary>
     public int? SourceEnd { get; set; }
+
+    /// <summary>
+    /// The language the element's text is in when the source switched to it (<c>\begin{english}…\end{english}</c> in an
+    /// Arabic document): a BCP 47 code, null when it is the document's (4 Dec 2026).
+    /// </summary>
+    public string? Language { get; set; }
+
+    /// <summary>The language of a phrase switched to inside the element's text (<c>\textenglish{…}</c>), null when none.</summary>
+    public string? SpanLanguage { get; set; }
 }
 
 /// <summary>

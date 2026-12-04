@@ -67,7 +67,7 @@ public class EpubV2PrecisionTests : IntegrationTestBase
         var proof = EpubV2Fixtures.Xhtml(epub).Values.SelectMany(d => d.Descendants(H + "div")).Single(d => ((string?)d.Attribute("class") ?? "").Contains("thm-proof"));
         proof.Descendants(M + "math").Should().Contain(m => (string?)m.Attribute("display") == "block", "the proof's equation* is displayed");
         Visible(proof).Should().NotContain("equation");
-        result.Warnings.Should().NotContain(w => w.Contains("unknown label"), string.Join("; ", result.Warnings));
+        result.Warnings.Should().NotContain(w => (w.Contains("unknown label") || w.Contains("not in this document")), string.Join("; ", result.Warnings));
     }
 
     [Fact]
@@ -83,7 +83,7 @@ public class EpubV2PrecisionTests : IntegrationTestBase
         var align = EpubV2Fixtures.Xhtml(epub).Values.SelectMany(d => d.Descendants(M + "mtr")).Where(r => r.Attribute("id") is not null).ToList();
         align.Select(r => r.Descendants(M + "mtext").Last().Value).Should().Contain(new[] { "(4)", "(5)" });
         EveryInternalLinkLands(epub);
-        result.Warnings.Should().NotContain(w => w.Contains("unknown label"));
+        result.Warnings.Should().NotContain(w => (w.Contains("unknown label") || w.Contains("not in this document")));
     }
 
     [Fact]
