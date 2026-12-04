@@ -2092,9 +2092,23 @@ public class LatexParser : ILatexParser
         text = SpacingCommand.Replace(text, " ");
         text = DeclarationGroups(text);
         text = NormaliseInlineCommandsOutsideMath(text);
-        return mathSpans.Count == 0
-            ? text
-            : Regex.Replace(text, $"\uE000{callId}:(\\d+)\uE001", m => mathSpans[int.Parse(m.Groups[1].Value)]);
+        return mathSpans.Count == 0 ? text : RestoreSetAside(text, callId, mathSpans);
+    }
+
+    /// <summary>
+    /// Puts this call's set-aside spans back (4 Dec 2026). A span can hold another: maths is set aside first, so a
+    /// command kept as written that holds maths (<c>\note{with $x$}</c>, <c>\SI{5 $\pm$ 1}{\gram}</c>) was stashed with
+    /// the maths placeholder inside it, and one pass put it back with that placeholder still there: U+E000 reached two
+    /// stored documents and stopped their compile. Restore until none of this call's placeholders is left (each pass
+    /// replaces at least one, and spans only hold earlier ones, so it ends); anything left after that is dropped rather
+    /// than stored, as a private-use character no TeX engine can print.
+    /// </summary>
+    private static string RestoreSetAside(string text, long callId, List<string> spans)
+    {
+        var placeholder = new Regex($"\uE000{callId}:(\\d+)\uE001");
+        for (var pass = 0; pass <= spans.Count && placeholder.IsMatch(text); pass++)
+            text = placeholder.Replace(text, m => spans[int.Parse(m.Groups[1].Value)]);
+        return placeholder.Replace(text, "");
     }
 
     // launch-bot #168 (18 Nov 2026): \vspace{…} / \hspace{…} in running text. Launch-bot #237 (19 Nov 2026): a \rule,
