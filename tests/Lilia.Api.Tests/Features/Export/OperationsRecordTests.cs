@@ -35,13 +35,24 @@ public class OperationsRecordTests : IntegrationTestBase
     {
         var (client, docId) = await AuthorWithDocumentAsync("ops_screens");
 
-        (await client.GetAsync($"/api/documents/{docId}/export/docx")).EnsureSuccessStatusCode();
+        (await client.GetAsync($"/api/documents/{docId}/export/markdown")).EnsureSuccessStatusCode();
         (await ExportsOfAsync("ops_screens")).Should().BeEmpty("a fetch that doesn't say it is a download isn't one");
 
         (await client.GetAsync($"/api/documents/{docId}/export/docx?download=true")).EnsureSuccessStatusCode();
         (await client.GetAsync($"/api/documents/{docId}/export/markdown?download=true")).EnsureSuccessStatusCode();
 
         (await ExportsOfAsync("ops_screens")).Should().Equal(("docx", "screens"), ("markdown", "screens"));
+    }
+
+    // 4 Dec 2026: Word has no preview, and Free's Word exports a month are counted from this record, so every .docx counts.
+    [Fact]
+    public async Task A_Word_file_counts_with_or_without_download()
+    {
+        var (client, docId) = await AuthorWithDocumentAsync("ops_word");
+
+        (await client.GetAsync($"/api/documents/{docId}/export/docx")).EnsureSuccessStatusCode();
+
+        (await ExportsOfAsync("ops_word")).Should().Equal(("docx", "screens"));
     }
 
     [Fact]

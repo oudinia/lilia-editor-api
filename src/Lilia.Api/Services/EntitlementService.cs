@@ -180,11 +180,12 @@ public class EntitlementService : IEntitlementService
             QuotaResource.Documents         => ("maxDocs",           await CountDocsAsync(userId, ct),         (DateTime?)null),
             QuotaResource.ImportsPerMonth   => ("maxImportsPerMonth", await CountImportsThisMonthAsync(userId, ct), NextMonthStart()),
             QuotaResource.AiCredits         => ("aiCreditsPerMonth", await GetAiCreditsSpentThisMonthAsync(userId, ct), NextMonthStart()),
+            QuotaResource.WordExportsPerMonth => (WordExportsCap, await CountWordExportsThisMonthAsync(userId, ct), NextMonthStart()),
             QuotaResource.TeamSeats         => ("maxTeamSeats",      await CountTeamSeatsAsync(userId, ct),    (DateTime?)null),
             _ => throw new ArgumentOutOfRangeException(nameof(resource)),
         };
 
-        var cap = ReadCap(plan.Caps, capKey);
+        var cap = ReadCap(plan.Caps, capKey, capKey == WordExportsCap ? -1 : 0);
         if (resource == QuotaResource.AiCredits && cap > 0)
             cap += await AskCarryAsync(userId, cap, ct);
         // Bought credits (AskCreditPack, 29 Nov 2026) are used once the month's allowance is: with some left, Ask Lilia
@@ -242,6 +243,17 @@ public class EntitlementService : IEntitlementService
         if (!_options.Enforce) return;
         await EnsureQuotaAsync(userId, QuotaResource.ImportsPerMonth, 1, ct);
         await EnsureQuotaAsync(userId, QuotaResource.Documents, 1, ct);
+    }
+
+    /// <summary>
+    /// The plans' Word exports a month (the owner, 4 Dec 2026). A plan without the key has no limit: Word was never
+    /// limited before, so a plan made later without it isn't suddenly refused.
+    /// </summary>
+    internal const string WordExportsCap = "wordExportsPerMonth";
+
+    public async Task EnsureCanExportWordAsync(string userId, CancellationToken ct = default)
+    {
+        if (_options.Enforce) await EnsureQuotaAsync(userId, QuotaResource.WordExportsPerMonth, 1, ct);
     }
 
     public async Task<bool> HasFiniteDocumentLimitAsync(string userId, CancellationToken ct = default)
@@ -338,7 +350,10 @@ public class EntitlementService : IEntitlementService
             ReadOnly: await ReadOnlyAsync(userId, plan, ct),
             // Staff aren't limited (PdfPagesLeftThisMonthAsync), so their meter says unlimited too: on 21 Nov 2026 the owner's
             // account showed "0 of 100 PDF pages left" and "See plans" after the launch bot's bulk-import tests.
-            PdfPages: new PlanMeterDto(await PdfPagesThisMonthAsync(userId, ct), IsStaff(userId) ? -1 : ReadCap(plan.Caps, "pdfPagesPerMonth"), NextMonthStart()));
+            PdfPages: new PlanMeterDto(await PdfPagesThisMonthAsync(userId, ct), IsStaff(userId) ? -1 : ReadCap(plan.Caps, "pdfPagesPerMonth"), NextMonthStart()),
+            // Word exports (4 Dec 2026): staff have no limit, so their meter says unlimited, as for PDF pages.
+            WordExports: new PlanMeterDto(await CountWordExportsThisMonthAsync(userId, ct),
+                IsStaff(userId) ? -1 : ReadCap(plan.Caps, WordExportsCap, -1), NextMonthStart()));
     }
 
     private async Task<PlanReadOnlyDto?> ReadOnlyAsync(string userId, ActivePlanDto plan, CancellationToken ct)
@@ -355,6 +370,8 @@ public class EntitlementService : IEntitlementService
     {
         "maxDocs" => $"Your plan holds {cap} documents. Move one to the Trash or upgrade to start another.",
         "maxImportsPerMonth" => $"Your plan includes {cap} imports a month; the next one is available on {resetsAt:d MMMM}.",
+        WordExportsCap => $"Your plan includes {cap} Word exports a month; the next one is available on {resetsAt:d MMMM}. "
+            + "PDF, LaTeX, HTML and Markdown exports have no limit, and Pro has no limit on Word.",
         "aiCreditsPerMonth" => $"This month's Ask Lilia allowance is used; it renews on {resetsAt:d MMMM}.",
         "aiSiteBudget" => $"Lilia's AI is resting until {resetsAt:d MMMM}: this month's AI is used up. Everything else works as usual.",
         "aiFreePool" => $"The free plan's AI is used up for this month; it's back on {resetsAt:d MMMM}. Pro includes Ask Lilia every month.",
@@ -545,15 +562,26 @@ public class EntitlementService : IEntitlementService
                 && j.Status != JobStatus.Failed && j.Status != JobStatus.Cancelled, ct);
     }
 
+    /// <summary>
+    /// Word files this account took this calendar month (UTC): every .docx export is an operation with its format
+    /// (<see cref="OperationLog"/>), from the export screens or the connector's link.
+    /// </summary>
+    private Task<int> CountWordExportsThisMonthAsync(string userId, CancellationToken ct)
+    {
+        var start = MonthStart();
+        return _context.Operations.AsNoTracking()
+            .CountAsync(o => o.UserId == userId && o.Format == "docx" && o.Kind.StartsWith("export.") && o.CreatedAt >= start, ct);
+    }
+
     private readonly Lilia.Api.Directories.ITeamDirectory _teams;
 
     private Task<int> CountTeamSeatsAsync(string userId, CancellationToken ct) => _teams.SeatsOwnedByAsync(userId, ct);
 
-    private static int ReadCap(JsonElement caps, string key)
+    private static int ReadCap(JsonElement caps, string key, int missing = 0)
     {
-        if (caps.ValueKind != JsonValueKind.Object) return 0;
-        if (!caps.TryGetProperty(key, out var v)) return 0;
-        return v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;
+        if (caps.ValueKind != JsonValueKind.Object) return missing;
+        if (!caps.TryGetProperty(key, out var v)) return missing;
+        return v.ValueKind == JsonValueKind.Number ? v.GetInt32() : missing;
     }
 
     private static DateTime NextMonthStart()

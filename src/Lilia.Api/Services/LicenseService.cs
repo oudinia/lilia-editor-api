@@ -8,17 +8,19 @@ public class LicenseService : ILicenseService
 {
     private readonly LiliaDbContext _context;
 
+    // Exports by plan (the owner, 4 Dec 2026): PDF, LaTeX, HTML and Markdown for everyone, and Word for everyone within
+    // the plan's Word exports a month (EntitlementService.EnsureCanExportWordAsync: Free 3). No edition gates an export.
     private static readonly string[] ExpressFeatures =
     [
         "documentEditing", "importMarkdown", "importLatex", "exportPdf",
-        "exportLatex", "basicVersionHistory", "lightTheme",
+        "exportLatex", "exportHtml", "exportMarkdown", "exportDocx", "basicVersionHistory", "lightTheme",
         "formulaBrowse", "formulaCopy", "formulaEditor"
     ];
 
     private static readonly string[] LatexLabFeatures =
     [
         "formulaLibrary", "formulaEditor", "formulaCopy",
-        "formulaCreate", "allThemes"
+        "formulaCreate", "allThemes", "exportPdf", "exportLatex", "exportHtml", "exportMarkdown", "exportDocx"
     ];
 
     private static readonly string[] ConverterFeatures =

@@ -34,6 +34,7 @@ public sealed class LiliaMcpTools(
     ConnectorTransfers transfers,
     CheckMemoStore checks,
     IVersionService versions,
+    IEntitlementService entitlements,
     ILogger<LiliaMcpTools> logger)
 {
     // check_document's last verdict per document (checks), for export_document's lastCheck (MCP-82: the
@@ -286,7 +287,7 @@ public sealed class LiliaMcpTools(
     }
 
     [McpServerTool(Name = "export_document", Title = "Export a document", ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("A download link for the document as pdf, tex (one LaTeX file; alias latex), zip (an Overleaf-style LaTeX project) or docx (Word; alias word). The file is not returned here: give the author the link (valid 15 minutes) to click. The reply also says whether the document last compiled (lastCheck); for a pdf, run check_document first if it never has; when that check found this version does not compile, no pdf link is given (tex and zip still are). Read access is enough.")]
+    [Description("A download link for the document as pdf, tex (one LaTeX file; alias latex), zip (an Overleaf-style LaTeX project) or docx (Word; alias word; Free has 3 Word exports a month, Pro unlimited). The file is not returned here: give the author the link (valid 15 minutes) to click. The reply also says whether the document last compiled (lastCheck); for a pdf, run check_document first if it never has; when that check found this version does not compile, no pdf link is given (tex and zip still are). Read access is enough.")]
     public async Task<object> ExportDocument(
         [Description("The document id.")] string documentId,
         [Description("pdf (default), tex, zip or docx.")] string? format = null)
@@ -297,6 +298,23 @@ public sealed class LiliaMcpTools(
         if (f is "word") f = "docx";
         if (!ConnectorTransfers.ExportFormats.Contains(f))
             return new { error = $"Unknown format '{format}'. Choose one of: {string.Join(", ", ConnectorTransfers.ExportFormats)}." };
+        // Word exports a month (the owner, 4 Dec 2026: Free 3, Pro unlimited): said now rather than on a link that
+        // would refuse. The download checks again, since a link can wait.
+        if (f == "docx")
+        {
+            try { await entitlements.EnsureCanExportWordAsync(UserId); }
+            catch (QuotaExceededException limit)
+            {
+                return new
+                {
+                    error = limit.Message,
+                    code = Lilia.Core.Exceptions.LiliaErrorCodes.PlanExportLimit,
+                    resetsAt = limit.ResetsAt,
+                    pricing = LiliaMcpAccountTools.PricingUrl,
+                    note = "pdf, tex and zip exports have no limit.",
+                };
+            }
+        }
         // MCP-88: a check of this document still compiling is the one to report.
         await checker.WaitForRunningAsync(d.Id, TimeSpan.FromSeconds(90));
         // MCP-72: a pdf link for a document the last check (of this version) found broken only led to

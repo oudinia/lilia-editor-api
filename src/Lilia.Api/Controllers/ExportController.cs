@@ -46,6 +46,7 @@ public class ExportController : ControllerBase
     private readonly IRenderService _renderService;
     private readonly LiliaDbContext _dbContext;
     private readonly IStorageService _storageService;
+    private readonly IEntitlementService _entitlements;
     private readonly ILogger<ExportController> _logger;
 
     public ExportController(
@@ -55,8 +56,10 @@ public class ExportController : ControllerBase
         IRenderService renderService,
         LiliaDbContext dbContext,
         IStorageService storageService,
+        IEntitlementService entitlements,
         ILogger<ExportController> logger)
     {
+        _entitlements = entitlements;
         _latexExportService = latexExportService;
         _documentExportService = documentExportService;
         _documentService = documentService;
@@ -219,7 +222,8 @@ public class ExportController : ControllerBase
     }
 
     /// <summary>
-    /// Export document as a DOCX file
+    /// Export document as a DOCX file. Free has 3 Word exports a calendar month (the owner, 4 Dec 2026): past them, 402
+    /// <c>PLAN_EXPORT_LIMIT</c> with the date the next one is available; Pro and above and staff have no limit.
     /// </summary>
     [HttpGet("docx")]
     [Lilia.Api.Filters.RecordsExport("docx")]
@@ -232,6 +236,8 @@ public class ExportController : ControllerBase
         var document = await _documentService.GetDocumentAsync(docId, userId);
         if (document == null)
             return NotFound();
+
+        await _entitlements.EnsureCanExportWordAsync(userId);
 
         _logger.LogInformation("[Export] DOCX export for document {DocId} by user {UserId}", docId, userId);
 
