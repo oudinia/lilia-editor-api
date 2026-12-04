@@ -1,0 +1,31 @@
+% Synthetic fixture (Lilia, 4 Dec 2026): the tester's stress batch, engine branches in the body. iftex's
+% \ifPDFTeX / \iftutex / \ifXeTeX / \ifLuaTeX with CJK, Arabic and Hebrew in the branch a Unicode engine runs,
+% and combining-mark entities. No real text.
+\documentclass{article}
+\usepackage{iftex}
+\begin{document}
+\section{Scripts}
+\ifPDFTeX
+Only Latin text here.
+\else
+Chinese: 你好世界. Arabic: مرحبا بالعالم. Hebrew: שלום עולם.
+\fi
+
+\iftutex
+Unicode engine: 日本語のテキスト.
+\else
+pdfTeX fallback.
+\fi
+
+\ifXeTeX
+XeTeX branch with 한국어.
+\fi
+
+\ifLuaTeX
+LuaTeX: עברית.
+\else
+Other engines.
+\fi
+
+Accents: \'{x}, \^{y}, \textcombiningacuteaccent{z}, and ^^^^0301 after a letter: a^^^^0301b.
+\end{document}

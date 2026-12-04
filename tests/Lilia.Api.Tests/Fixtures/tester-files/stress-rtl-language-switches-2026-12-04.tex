@@ -1,0 +1,29 @@
+% Synthetic fixture (Lilia, 4 Dec 2026): the tester's stress batch, an Arabic document with polyglossia switches to
+% English and an engine branch. No real text.
+\documentclass{article}
+\usepackage{iftex}
+\usepackage{polyglossia}
+\setmainlanguage{arabic}
+\setotherlanguage{english}
+\newfontfamily\arabicfont[Script=Arabic]{Amiri}
+\title{عنوان تجريبي}
+\begin{document}
+\maketitle
+\section{مقدمة}
+هذا نص عربي قصير \textenglish{with an English phrase} في وسطه.
+
+\begin{english}
+An English paragraph inside the Arabic document.
+\end{english}
+
+\ifPDFTeX
+This document needs XeLaTeX.
+\else
+نص عربي بعد الفرع.
+\fi
+
+\selectlanguage{english}
+Back in English with \foreignlanguage{arabic}{كلمة} inside.
+\selectlanguage{arabic}
+نهاية.
+\end{document}
