@@ -76,6 +76,21 @@ public sealed class EpubV2Exporter
         _tocDepth = Math.Clamp(configuration?.GetValue<int?>("EpubExport:TocDepth") ?? 3, 1, 6);
     }
 
+    /// <summary>
+    /// The maths macros with the preamble's pick macros added (<c>\DPchg{as printed}{corrected}</c> is <c>#2</c>, 4 Dec 2026:
+    /// KaTeX refused the formulas holding one), when the editor's list doesn't have them already.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string> WithPicks(IReadOnlyDictionary<string, string> macros, string? preamble)
+    {
+        var picks = EpubV2PreambleMacros.Read(preamble).Picks;
+        if (picks.Count == 0) return macros;
+        var all = macros.ToDictionary(m => m.Key, m => m.Value, StringComparer.Ordinal);
+        // KaTeX counts a string macro's arguments from #1 up, so each argument before the kept one is named and dropped.
+        static string Keep(int j, int k) => j == k ? "#" + k : $@"\@secondoftwo{{#{j}}}{{{Keep(j + 1, k)}}}";
+        foreach (var (name, k) in picks) all.TryAdd("\\" + name, Keep(1, k));
+        return all;
+    }
+
     /// <summary>The target named by <paramref name="version"/>, or why it can't be written.</summary>
     public async Task<(EpubV2Target? Target, string? Error)> ResolveTargetAsync(string? version, CancellationToken ct = default)
     {
@@ -92,8 +107,8 @@ public sealed class EpubV2Exporter
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var timings = new Dictionary<string, long>(StringComparer.Ordinal);
         var math = new EpubV2TimedMath(_math);
-        var macros = MathMacros.ForEditor(doc.CustomPreamble);
-        var parser = new EpubV2InlineParser(catalog);
+        var macros = WithPicks(MathMacros.ForEditor(doc.CustomPreamble), doc.CustomPreamble);
+        var parser = new EpubV2InlineParser(catalog, doc.CustomPreamble);
         // A first renderer only routes blocks to rows for the outline (no fragment is written by it).
         var router = new EpubV2BlockRenderer(catalog, target, math, _cache, macros, LanguageNames.English, null);
         var outline = await EpubV2Outline.BuildAsync(source, router, parser, ct);
@@ -381,6 +396,7 @@ public sealed class EpubV2Exporter
         private readonly List<(string Href, byte[] Data, string Mime, string? Props)> _pendingImages = new();
         private readonly HashSet<string> _imageProps = new(StringComparer.Ordinal);
         private readonly HashSet<int> _writtenFiles = new();
+        private readonly HashSet<string> _anchors = new(StringComparer.Ordinal);
         private Stream? _entryStream;
         private int _line;
         private readonly List<(int Block, Guid Id, string Type, string Variant, IReadOnlyList<(string, string)> Constructs)> _noteOwners = new();
@@ -555,9 +571,10 @@ public sealed class EpubV2Exporter
                 case "id": return $"b{block}-{arg}";
                 case "secno": return NumberOf(block) is { } s ? $"<span class=\"secno\">{EpubV2Xml.Text(s)}</span> " : "";
                 case "caption": return EpubV2Xml.Text(NumberOf(block) is { } c ? $"{arg} {c}" : arg);
-                case "eqno": return NumberOf(block) is { } e ? $"<span class=\"eq-number\">({EpubV2Xml.Text(e)})</span>" : "";
+                case "eqno": return NumberOf(block) is { } e ? $"<span class=\"eq-number\">{EpubV2Xml.Text(Outline.BareNumbers.Contains(block) ? e : $"({e})")}</span>" : "";
                 // A display line's number (4 Dec 2026): its text alone, written inside MathML or a span by the writer.
-                case "eqrow": return int.TryParse(arg, out var k) && Outline.RowNumbers.TryGetValue((block, k), out var r) ? EpubV2Xml.Text($"({r})") : "";
+                case "eqrow": return int.TryParse(arg, out var k) && Outline.RowNumbers.TryGetValue((block, k), out var r)
+                    ? EpubV2Xml.Text(Outline.BareRows.Contains((block, k)) ? r : $"({r})") : "";
                 case "num": return NumberOf(block) is { } n ? EpubV2Xml.Text(arg + n) : "";
                 case "doctitle": return EpubV2Xml.Text(Doc.Title);
                 case "fn":
@@ -567,6 +584,10 @@ public sealed class EpubV2Exporter
                 case "cite": return Cite(arg);
                 case "bib": return BibliographyList();
                 case "img": return await ImageAsync(arg, ct);
+                // A label in text: its target, once, in the block the outline placed it in.
+                case "anchor":
+                    return Outline.Labels.TryGetValue(arg, out var at) && at.Kind == "page" && at.Block == block && at.Anchor is { } aid && _anchors.Add(aid)
+                        ? $"<span id=\"{aid}\"></span>" : "";
                 default: return "";
             }
         }

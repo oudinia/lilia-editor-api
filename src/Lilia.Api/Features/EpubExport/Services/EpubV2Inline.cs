@@ -24,6 +24,8 @@ public sealed record EpubV2InlineDisplay(EpubV2Display Display) : EpubV2InlineNo
 /// one): the document's image when it has it, else a placeholder naming it (4 Dec 2026). <see cref="Number"/>: the figure
 /// number it carried, if any.</summary>
 public sealed record EpubV2InlineGraphic(string File, string? Number) : EpubV2InlineNode;
+/// <summary>A <c>\label</c> in text (a page label, <c>\Pagelabel{x}</c>): a link target, printing nothing (4 Dec 2026).</summary>
+public sealed record EpubV2InlineAnchor(string Key) : EpubV2InlineNode;
 
 /// <summary>
 /// Lilia's inline prose (the LML marks and the LaTeX commands authors type) read into <see cref="EpubV2InlineNode"/>s.
@@ -385,6 +387,21 @@ public sealed class EpubV2InlineParser
             // Struts and phantoms print nothing a reader reads: "\rule[-12pt]{0pt}{32pt}" wrote "0pt32pt" into a header
             // cell (4 Dec 2026, the tester's Gutenberg book); nor do page and layout commands, nor the document's own
             // macros that only set a label or a bookmark (\DPPageSep, \Pagelabel).
+            // A label in text, or a macro that sets one (\Pagelabel{x}): a target for the references to it (4 Dec 2026, the
+            // reader check: \pageref{diffrule1} and \Pagerange{stdforms1}{stdforms2} printed their keys).
+            case "label" when args.Count >= 1:
+                add(new EpubV2InlineAnchor(args[0].Trim()));
+                return true;
+            case var lm when _macros.Labels.TryGetValue(lm, out var li) && args.Count >= li:
+                add(new EpubV2InlineAnchor(args[li - 1].Trim()));
+                return true;
+            case var pr when _macros.PageRefs.TryGetValue(pr, out var refs) && refs.All(r => args.Count >= r):
+                for (var r = 0; r < refs.Count; r++)
+                {
+                    if (r > 0) add(new EpubV2InlineText("–"));
+                    add(new EpubV2InlineXref(args[refs[r] - 1].Trim(), "ref", null));
+                }
+                return true;
             case var silent when Silent.Contains(silent) || _macros.Silent.Contains(silent):
                 return true;
             case "includegraphics" when args.Count >= 1:
@@ -478,6 +495,7 @@ public sealed class EpubV2InlineParser
         EpubV2InlineDisplay d => string.IsNullOrWhiteSpace(d.Display.Tex),
         EpubV2InlineCite c => c.Keys.Count == 0,
         EpubV2InlineBreak => true,
+        EpubV2InlineAnchor => true,
         _ => false,
     });
 }
@@ -523,6 +541,9 @@ public sealed class EpubV2InlineWriter
                     break;
                 case EpubV2InlineDisplay d:
                     await WriteDisplayAsync(d.Display, sb, inText: true);
+                    break;
+                case EpubV2InlineAnchor a:
+                    sb.Append(EpubV2Tokens.T("anchor", a.Key));
                     break;
                 case EpubV2InlineGraphic g:
                     WriteGraphic(g, sb);

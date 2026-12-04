@@ -48,6 +48,8 @@ public class EpubV2ValidationTests : IntegrationTestBase
         { "katex", "3.4" }, { "katex", "3.0" }, { "katex", "2.0.1" },
         // The reader check's arXiv paper (2505.13991, 4 Dec 2026): EPUB 3 was refused, RSC-005 "element mo not allowed here".
         { "arxiv", "3.4" }, { "arxiv", "3.0" }, { "arxiv", "2.0.1" },
+        // The reader's second pass (4 Dec 2026): Calculus Made Easy's \tag* displays, refused in EPUB 3 (RSC-005, mtd width).
+        { "tags", "3.4" }, { "tags", "3.0" }, { "tags", "2.0.1" },
     };
 
     private async Task<string> WriteSampleAsync(string sample, string version) => (await ExportSampleAsync(sample, version)).Path;
@@ -69,6 +71,7 @@ public class EpubV2ValidationTests : IntegrationTestBase
             "precision" => new InMemoryEpubSource(EpubV2Fixtures.PrecisionDoc(), EpubV2Fixtures.Precision(), EpubV2Fixtures.Entries()),
             "katex" => new InMemoryEpubSource(EpubV2Fixtures.Doc("KaTeX environments"), EpubV2Fixtures.KatexSample()),
             "arxiv" => await EpubV2Fixtures.TesterFileAsync("arxiv-2505.13991-abcAMM.tex"),
+            "tags" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Calculus tags") with { CustomPreamble = EpubV2Fixtures.GutenbergPreamble() }, EpubV2Fixtures.TagStar()),
             _ => new InMemoryEpubSource(EpubV2Fixtures.Doc("A Long Book"), EpubV2Fixtures.Large(300)),
         };
         var (epub, result) = await EpubV2ExportTests.ExportAsync(catalog, source, version, pictures: pictures);

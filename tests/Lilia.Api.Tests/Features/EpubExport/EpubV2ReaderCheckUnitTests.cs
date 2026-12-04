@@ -115,3 +115,89 @@ public class EpubV2ReaderCheckUnitTests
         macros.Picks.Should().ContainKey("DPchg").WhoseValue.Should().Be(2);
     }
 }
+
+/// <summary>The second reader pass's pieces (4 Dec 2026): MathML attributes per element, \tag* and \displaybreak, page macros.</summary>
+public class EpubV2SecondPassUnitTests
+{
+    private const string Ns = "xmlns=\"http://www.w3.org/1998/Math/MathML\"";
+
+    [Fact]
+    public void An_attribute_its_element_cannot_have_is_found_and_taken_out()
+    {
+        var mathml = "<math " + Ns + " display=\"block\"><mtable width=\"100%\"><mtr><mtd width=\"50%\" class=\"x\" columnalign=\"left\"><mi>a</mi></mtd></mtr></mtable></math>";
+        EpubV2MathSchema.Problems(mathml).Should().Equal("attribute width on mtd");
+        var math = System.Xml.Linq.XElement.Parse(mathml);
+        EpubV2MathSchema.Repair(math, out var changed).Should().BeEmpty();
+        changed.Should().BeTrue();
+        math.ToString(System.Xml.Linq.SaveOptions.DisableFormatting).Should()
+            .Contain("<mtable width=\"100%\">").And.Contain("<mtd class=\"x\" columnalign=\"left\">");
+    }
+
+    [Fact]
+    public async Task KaTeXs_tagged_display_comes_out_with_no_refused_attribute()
+    {
+        var mathml = await EpubV2ExportTests.SharedMath.ToMathMLAsync(@"a = b \tag*{[A]}", true, new Dictionary<string, string>());
+        mathml.Should().NotBeNull();
+        EpubV2MathSchema.Problems(mathml!).Should().BeEmpty();
+        mathml.Should().NotContain("mtd width");
+    }
+
+    [Fact]
+    public void A_starred_tag_with_braces_inside_is_taken_out_of_the_formula_and_printed_as_is()
+    {
+        var display = EpubV2DisplayMath.Read("\\begin{align*}\nx &= 1 \\\\\n y &= 2. \\tag*{[\\textsc{a}]}\n\\end{align*}");
+        display.Tex.Should().NotContain(@"\tag");
+        var row = display.Rows[1];
+        (row.Tag, row.TagBare, row.Numbered).Should().Be(("[A]", true, true));
+        display.Rows[0].Numbered.Should().BeFalse();
+        EpubV2DisplayMath.Read(@"\begin{equation} E = mc^2 \tag{3a} \end{equation}").Rows[0].Should().Match<EpubV2MathRow>(r => r.Tag == "3a" && !r.TagBare);
+    }
+
+    [Fact]
+    public void Display_breaks_are_dropped_from_a_display()
+    {
+        EpubV2DisplayMath.Read("\\begin{align*}\na &= b \\displaybreak[1] \\\\\nc &= d \\allowdisplaybreaks\n\\end{align*}").Tex
+            .Should().NotContain("displaybreak");
+    }
+
+    [Fact]
+    public void A_preambles_page_label_and_page_reference_macros_are_known_by_their_arguments()
+    {
+        var macros = EpubV2PreambleMacros.Read("""
+            \newcommand{\Pagelabel}[1]
+              {\phantomsection\label{#1}}
+            \newcommand{\DPPageSep}[2]{\Pagelabel{#2}}
+            \newcommand{\Pageref}[2][p.]{\hyperref[#2]{#1~\pageref{#2}}}
+            \newcommand{\Pagerange}[2]{pp.~\hyperref[#1]{\pageref{#1}}--\hyperref[#2]{\pageref{#2}}}
+            \newcommand{\DPchg}[2]{#2}
+            \newcommand{\Opt}[2][x]{#2}
+            """);
+        macros.Labels.Should().BeEquivalentTo(new Dictionary<string, int> { ["Pagelabel"] = 1, ["DPPageSep"] = 2 });
+        macros.PageRefs["Pageref"].Should().Equal(1);
+        macros.PageRefs["Pagerange"].Should().Equal(1, 2);
+        macros.Picks.Should().ContainKey("DPchg").And.NotContainKey("Opt");
+    }
+
+    [Fact]
+    public void A_pick_macro_reaches_KaTeX_as_its_argument()
+    {
+        var macros = Lilia.Api.Features.EpubExport.Services.EpubV2Exporter.WithPicks(new Dictionary<string, string>(), @"\newcommand{\DPchg}[2]{#2}%");
+        macros.Should().Contain(@"\DPchg", @"\@secondoftwo{#1}{#2}");
+    }
+
+    [Fact]
+    public async Task A_formula_using_a_pick_macro_is_MathML()
+    {
+        var macros = Lilia.Api.Features.EpubExport.Services.EpubV2Exporter.WithPicks(new Dictionary<string, string>(), @"\newcommand{\DPchg}[2]{#2}%");
+        var mathml = await EpubV2ExportTests.SharedMath.ToMathMLAsync(@"l = \frac{\DPchg{\overset{-}{1}.6990}{-0.3010}}{-0.02 \times 0.4343}", true, macros);
+        mathml.Should().NotBeNull().And.Contain("0.3010").And.NotContain("6990</mn>");
+    }
+}
+
+public class EpubV2KatexBreakSpacingTests
+{
+    [Fact]
+    public void A_line_breaks_space_in_a_unit_KaTeX_lacks_is_a_plain_break() =>
+        EpubV2KatexTex.Normalize(@"\begin{aligned} y &= ax + b,\\[-0.6\baselineskip] c &= d \\[1ex] e \end{aligned}")
+            .Should().Be(@"\begin{aligned} y &= ax + b,\\ c &= d \\[1ex] e \end{aligned}");
+}

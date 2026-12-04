@@ -333,6 +333,72 @@ public static class EpubV2Fixtures
         return new InMemoryEpubSource(source, blocks);
     }
 
+
+    /// <summary>
+    /// The four <c>\tag*{[\textsc{a}]}</c> displays and the <c>\tag*{(i)}</c> align of Calculus Made Easy (Project Gutenberg
+    /// #33283, public domain), as the LaTeX import stores them (the test copy, 4 Dec 2026). EPUBCheck refused their EPUB 3:
+    /// the tag reached KaTeX, whose tagged layout writes <c>mtd width="50%"</c> (RSC-005 "attribute width not allowed here").
+    /// </summary>
+    /// <summary>Calculus Made Easy's preamble as the import keeps it (its maths macros: \efrac, \DPchg…).</summary>
+    public static string GutenbergPreamble() => Lilia.Api.Services.LatexPreambleExtractor.Extract(
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "tester-files", "gutenberg-33283-t-2026-12-04.tex"))).CustomPreamble ?? "";
+
+    public static List<(string, string)> TagStar() =>
+        new[] { ("heading", J(new { text = "Fourier", level = 1 })) }
+            .Concat(System.Text.Json.JsonDocument.Parse(TagStarJson).RootElement.EnumerateArray()
+                .Select(b => (b.GetProperty("type").GetString()!, b.GetProperty("content").GetRawText()))).ToList();
+
+    private const string TagStarJson = """""
+[
+ {
+  "type": "equation",
+  "content": {
+   "latex": "\\begin{align}\ny &= x^2 - 5x + 6, \\tag*{(i)}   \\\\\r\n  y &= ax + b,       \\tag*{(ii)}  \\\\[-0.6\\baselineskip]\n\\smash{\\left\\{\\begin{aligned} & \\\\ & \\\\ & \\\\ & \\\\ \\end{aligned} \\right.} \\phantom{-1} & \\\\[-1.5ex]\r\n -1 &= 2a + b,       \\tag*{(iii)} \\\\\r\n  a &= 2x - 5,       \\tag*{(iv)}\n\\end{align}",
+   "numbered": false,
+   "equationMode": "display"
+  }
+ },
+ {
+  "type": "embed",
+  "content": {
+   "code": "\\begin{DPalign*}\r\n  y \\epsilon^{\\efrac{a}{b} t}\r\n  &= \\frac{g}{b} \\int \\epsilon^{\\efrac{a}{b} t} · \\sin 2 \\pi nt · dt + C, \\\\\r\n\\lintertext{or}\r\ny &= \\frac{g}{b} \\epsilon^{-\\efrac{a}{b} t}\r\n     \\int \\epsilon^{ \\efrac{a}{b} t} · \\sin 2\\pi nt · dt\r\n       + C\\epsilon^{-\\efrac{a}{b} t}.\r\n\\tag*{[\\textsc{a}]}\n\\end{DPalign*}",
+   "engine": "latex"
+  }
+ },
+ {
+  "type": "equation",
+  "content": {
+   "latex": "\\begin{align}\n\\int \\epsilon^{\\efrac{a}{b} t} &{} · \\sin 2 \\pi n t · dt \\\\\r\n&= -\\frac{1}{2 \\pi n} · \\epsilon^{\\efrac{a}{b} t} · \\cos 2 \\pi nt\r\n   -\\int -\\frac{1}{2\\pi n} \\cos 2 \\pi nt · \\epsilon^{\\efrac{a}{b} t} · \\frac{a}{b}\\, dt \\\\\r\n&= -\\frac{1}{2 \\pi n} \\epsilon^{\\efrac{a}{b} t} \\cos 2 \\pi nt\r\n   +\\frac{a}{2 \\pi nb} \\int \\epsilon^{\\efrac{a}{b} t} · \\cos 2 \\pi nt · dt.\r\n\\tag*{[\\textsc{b}]}\n\\end{align}",
+   "numbered": false,
+   "equationMode": "display"
+  }
+ },
+ {
+  "type": "equation",
+  "content": {
+   "latex": "\\begin{align}\n\\int \\epsilon^{\\efrac{a}{b} t} &{} · \\sin 2 \\pi n t · dt\\\\\r\n&= \\frac{b}{a} · \\epsilon^{\\efrac{a}{b} t} · \\sin 2 \\pi n t -\r\n   \\frac{2 \\pi n b}{a} \\int \\epsilon^{\\efrac{a}{b} t} · \\cos 2 \\pi n t · dt. \\tag*{[\\textsc{c}]}\n\\end{align}",
+   "numbered": false,
+   "equationMode": "display"
+  }
+ },
+ {
+  "type": "equation",
+  "content": {
+   "latex": "\\begin{align}\n\\int \\epsilon^{\\efrac{a}{b} t} · \\sin 2 \\pi n t · dt\r\n  &= \\epsilon^{\\efrac{a}{b} t} \\left\\{\\frac{ ab · \\sin 2 \\pi nt - 2 \\pi n b^2 · \\cos 2 \\pi n t}{ a^2 + 4 \\pi^2 n^2 b^2 } \\right\\}\r\n\\tag*{[\\textsc{d}]} &\\\\\r\n\\intertext{\\indent Inserting this value in~[\\textsc{a}], we get}\r\ny &= g \\left\\{\\frac{ a · \\sin 2 \\pi n t - 2 \\pi n b · \\cos 2 \\pi nt}{ a^2 + 4 \\pi^2  n^2 b^2}\\right\\}. &\n\\end{align}",
+   "numbered": false,
+   "equationMode": "display"
+  }
+ },
+ {
+  "type": "embed",
+  "content": {
+   "code": "\\begin{DPgather*}\r\n\\log_\\epsilon (y + \\sqrt{y^2 + c^2} ) = nx + \\log_\\epsilon C, \\\\\r\ny + \\sqrt{y^2 + c^2} = C \\epsilon^{nx}.\r\n\\tag*{(1)} \\displaybreak[1] \\\\\r\n\\lintertext{\\indent Now} \\qquad ( y + \\sqrt{y^2 + c^2} ) × ( -y + \\sqrt{y^2 + c^2} ) = c^2 ;    \\\\\r\n\\lintertext{whence} \\qquad  -y + \\sqrt{y^2 + c^2} = \\dfrac{c^2}{C} \\epsilon^{-nx}.\r\n\\tag*{(2)}\r\n\\end{DPgather*}",
+   "engine": "latex"
+  }
+ }
+]
+""""";
+
     /// <summary>Every XHTML file of an EPUB, by name, parsed (throws on malformed XML).</summary>
     public static Dictionary<string, XDocument> Xhtml(byte[] epub)
     {

@@ -28,6 +28,9 @@ public static class EpubV2KatexTex
         if (string.IsNullOrEmpty(tex)) return tex;
         if (tex.Contains("break", StringComparison.Ordinal)) tex = Breaks.Replace(tex, "");
         if (tex.Contains(@"\textsc", StringComparison.Ordinal)) tex = System.Text.RegularExpressions.Regex.Replace(tex, @"\\textsc(?![A-Za-z])", @"\textrm");
+        // A line break's space given in a unit KaTeX doesn't know (\\[-0.6\baselineskip]): a plain break.
+        if (tex.Contains(@"\\[", StringComparison.Ordinal))
+            tex = System.Text.RegularExpressions.Regex.Replace(tex, @"\\\\\[[^\]]*\\[A-Za-z]+[^\]]*\]", @"\\");
         if (!tex.Contains(@"\begin{", StringComparison.Ordinal)) return tex;
         var sb = new StringBuilder(tex.Length);
         var i = 0;
