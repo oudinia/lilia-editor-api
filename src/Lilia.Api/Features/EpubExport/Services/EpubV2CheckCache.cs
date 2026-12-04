@@ -96,16 +96,16 @@ public static class EpubV2CheckCache
     private static void Remember(string key, EpubV2GateReport report, int size) =>
         Memory.Set(key, report, new MemoryCacheEntryOptions { Size = size + 256, SlidingExpiration = TimeSpan.FromHours(12) });
 
-    private sealed record Kept(int F, bool Passed, string Version, List<EpubV2Finding> Findings, Dictionary<string, string> Tools, int? AceRead, int? AceOf);
+    private sealed record KeptCheck(int F, bool Passed, string Version, List<EpubV2Finding> Findings, Dictionary<string, string> Tools, int? AceRead, int? AceOf);
 
-    internal static byte[] Write(EpubV2GateReport r) => JsonSerializer.SerializeToUtf8Bytes(new Kept(1, r.Passed, r.Version, r.Findings.ToList(),
+    internal static byte[] Write(EpubV2GateReport r) => JsonSerializer.SerializeToUtf8Bytes(new KeptCheck(1, r.Passed, r.Version, r.Findings.ToList(),
         r.Tools.ToDictionary(t => t.Key, t => t.Value, StringComparer.Ordinal), r.AceChapters?.Read, r.AceChapters?.Of));
 
     internal static EpubV2GateReport? Read(byte[] bytes)
     {
         try
         {
-            var k = JsonSerializer.Deserialize<Kept>(bytes);
+            var k = JsonSerializer.Deserialize<KeptCheck>(bytes);
             if (k is null || k.F != 1) return null;
             return new EpubV2GateReport(k.Passed, k.Version, k.Findings, k.Tools, null)
             {
