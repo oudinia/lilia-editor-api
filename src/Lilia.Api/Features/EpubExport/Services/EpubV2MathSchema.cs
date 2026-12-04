@@ -43,6 +43,52 @@ public static class EpubV2MathSchema
     // The attributes every MathML element has (the schema's CommonAtt and CommonPresAtt): kept when a token becomes an mrow.
     private static readonly HashSet<string> Common = new(StringComparer.Ordinal) { "id", "xref", "class", "style", "href", "mathcolor", "mathbackground" };
 
+    // The attributes each element may have beyond the common ones, as mathml3-presentation.rnc gives them (4 Dec 2026, the
+    // reader check: KaTeX's tagged display wrote mtd width="50%", RSC-005 "attribute width not allowed here"). math and
+    // mstyle take nearly every presentation attribute and are not checked; annotation-xml's content is not MathML.
+    private static readonly string[] TokenAtts = { "mathvariant", "mathsize", "dir", "fontfamily", "fontweight", "fontstyle", "fontsize", "color", "background" };
+    private static readonly string[] OpAtts =
+    {
+        "form", "fence", "separator", "lspace", "rspace", "stretchy", "symmetric", "maxsize", "minsize", "largeop", "movablelimits", "accent",
+        "linebreak", "lineleading", "linebreakstyle", "linebreakmultchar", "indentalign", "indentshift", "indenttarget", "indentalignfirst",
+        "indentshiftfirst", "indentalignlast", "indentshiftlast",
+    };
+    private static readonly Dictionary<string, HashSet<string>> Allowed = new(StringComparer.Ordinal)
+    {
+        ["mi"] = new(TokenAtts), ["mn"] = new(TokenAtts), ["mtext"] = new(TokenAtts),
+        ["mo"] = new(TokenAtts.Concat(OpAtts)),
+        ["ms"] = new(TokenAtts.Concat(new[] { "lquote", "rquote" })),
+        ["mspace"] = new(TokenAtts.Concat(new[] { "width", "height", "depth", "linebreak", "indentalign", "indentshift", "indenttarget",
+            "indentalignfirst", "indentshiftfirst", "indentalignlast", "indentshiftlast" })),
+        ["mglyph"] = new() { "src", "width", "height", "valign", "alt", "index", "mathvariant", "mathsize", "fontfamily" },
+        ["mrow"] = new() { "dir" }, ["merror"] = new(), ["mphantom"] = new(), ["msqrt"] = new(), ["mroot"] = new(),
+        ["mfrac"] = new() { "linethickness", "numalign", "denomalign", "bevelled" },
+        ["mpadded"] = new() { "height", "depth", "width", "lspace", "voffset" },
+        ["menclose"] = new() { "notation" },
+        ["mfenced"] = new() { "open", "close", "separators" },
+        ["msub"] = new() { "subscriptshift" }, ["msup"] = new() { "superscriptshift" },
+        ["msubsup"] = new() { "subscriptshift", "superscriptshift" }, ["mmultiscripts"] = new() { "subscriptshift", "superscriptshift" },
+        ["munder"] = new() { "accentunder", "align" }, ["mover"] = new() { "accent", "align" },
+        ["munderover"] = new() { "accent", "accentunder", "align" },
+        ["mtable"] = new()
+        {
+            "align", "rowalign", "columnalign", "groupalign", "alignmentscope", "columnwidth", "width", "rowspacing", "columnspacing",
+            "rowlines", "columnlines", "frame", "framespacing", "equalrows", "equalcolumns", "displaystyle", "side", "minlabelspacing",
+        },
+        ["mtr"] = new() { "rowalign", "columnalign", "groupalign" }, ["mlabeledtr"] = new() { "rowalign", "columnalign", "groupalign" },
+        ["mtd"] = new() { "rowspan", "columnspan", "rowalign", "columnalign", "groupalign" },
+        ["maligngroup"] = new() { "groupalign" }, ["malignmark"] = new() { "edge" },
+        ["maction"] = new() { "actiontype", "selection" },
+        ["semantics"] = new() { "definitionURL", "encoding", "cd", "name", "src" },
+        ["annotation"] = new() { "definitionURL", "encoding", "cd", "name", "src" },
+        ["none"] = new(), ["mprescripts"] = new(),
+    };
+
+    /// <summary>An attribute the schema refuses on its element (null namespace only; xmlns and xml:* are always fine).</summary>
+    private static bool Refused(XElement e, XAttribute a) =>
+        !a.IsNamespaceDeclaration && a.Name.Namespace == XNamespace.None && !Common.Contains(a.Name.LocalName)
+        && Allowed.TryGetValue(e.Name.LocalName, out var ok) && !ok.Contains(a.Name.LocalName);
+
     /// <summary>The structural problems of a <c>&lt;math&gt;</c> element (empty when it is valid), each naming the element.</summary>
     public static List<string> Problems(XElement math)
     {
@@ -69,6 +115,12 @@ public static class EpubV2MathSchema
         foreach (var e in math.DescendantsAndSelf().ToList())
         {
             if (e.Name.Namespace != M) continue;
+            // An attribute the element can't have is a layout hint the reader can do without: taken out.
+            foreach (var a in e.Attributes().Where(a => Refused(e, a)).ToList())
+            {
+                a.Remove();
+                changed = true;
+            }
             var name = e.Name.LocalName;
             if (Tokens.Contains(name) && e.Elements().Any(c => c.Name.LocalName is not ("mglyph" or "malignmark")))
             {
@@ -105,6 +157,7 @@ public static class EpubV2MathSchema
         if (problems.Count > 20) return;
         if (e.Name.Namespace != M) { problems.Add($"{e.Name} is not a MathML element"); return; }
         var name = e.Name.LocalName;
+        foreach (var a in e.Attributes().Where(a => Refused(e, a))) problems.Add($"attribute {a.Name.LocalName} on {name}");
         var children = e.Elements().ToList();
         bool TextOutside() => e.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value));
 

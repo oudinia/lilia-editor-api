@@ -37,6 +37,9 @@ public sealed class EpubV2Outline
     /// <summary>The number of each numbered display line, by block and line (k, 1-based, counted within the block as the
     /// writer counts them: an align's lines, a gather written inside a lemma).</summary>
     public Dictionary<(int Block, int Row), string> RowNumbers { get; } = new();
+    /// <summary>The display lines and blocks whose number is a <c>\tag*</c>: printed without parentheses.</summary>
+    public HashSet<(int Block, int Row)> BareRows { get; } = new();
+    public HashSet<int> BareNumbers { get; } = new();
     public Dictionary<int, string> Anchors { get; } = new();
     public Dictionary<string, EpubV2OutlineTarget> Labels { get; } = new(StringComparer.Ordinal);
     public List<string> CitedKeys { get; } = new();
@@ -91,6 +94,7 @@ public sealed class EpubV2Outline
         // Headings whose text holds a reference ("Proof of Theorem \ref{thm:deBr}"): their text is read again at the end,
         // when every label's number is known (4 Dec 2026, the reader check: the contents read "Proof of Theorem thm:deBr").
         var withRefs = new List<(int Heading, IReadOnlyList<EpubV2InlineNode> Nodes)>();
+        string? sectionNumber = null, sectionText = null;
 
         var index = -1;
         await foreach (var block in source.BlocksAsync(ct))
@@ -148,6 +152,11 @@ public sealed class EpubV2Outline
                     if (key.Length > 0 && compiled.TryGetValue(key, out var aux) && !string.IsNullOrEmpty(aux.Number) && !aux.Number.Contains('\\'))
                         n = aux.Number;
                     o.RowNumbers[(index, displayRow)] = n;
+                    if (line.TagBare && line.Tag is not null)
+                    {
+                        o.BareRows.Add((index, displayRow));
+                        if (first is null) o.BareNumbers.Add(index);
+                    }
                     first ??= n;
                     if (key.Length > 0 && rowAnchors)
                         o.Labels.TryAdd(key, new EpubV2OutlineTarget(index, BlockTypes.Equation, n, null, $"b{index}-eq{displayRow}"));
@@ -223,12 +232,30 @@ public sealed class EpubV2Outline
                     break;
             }
 
+            // A raw-LaTeX block written as maths (EpubV2DisplayMath.FromEmbed): its tagged lines are numbered as the writer
+            // writes them (4 Dec 2026: Calculus Made Easy's DPalign* with \tag*{[\textsc{a}]} lost its "[A]").
+            if (type == BlockTypes.Embed && EpubV2DisplayMath.FromEmbed(EpubV2Json.Str(content, "code") is { Length: > 0 } code ? code : EpubV2Json.Str(content, "latex")) is { } embedded)
+                NumberDisplay(embedded, rowAnchors: true);
+
             // Display environments written in a text block (a gather inside a lemma): numbered after the block's own
             // number, in the order the writer meets them.
             if (type is not (BlockTypes.Equation or BlockTypes.Code or BlockTypes.Bibliography or BlockTypes.Algorithm or BlockTypes.Embed))
                 foreach (var text in TextStrings(content))
+                {
                     foreach (var (_, _, display) in EpubV2DisplayMath.InText(text))
                         NumberDisplay(display, rowAnchors: true);
+                    // Labels in the text (a page label, 4 Dec 2026): targets named by the section they are in, as a page
+                    // reference has no page in an EPUB.
+                    if (text.Contains('\\'))
+                        foreach (var key in LabelsIn(parser.Parse(text)))
+                        {
+                            if (o.Labels.ContainsKey(key)) continue;
+                            var id = "lbl-" + EpubV2Xml.Id(key);
+                            var unique = id;
+                            for (var k = 2; !usedIds.Add(unique); k++) unique = $"{id}-{k}";
+                            o.Labels[key] = new EpubV2OutlineTarget(index, "page", sectionNumber, sectionText ?? o.TitleText, unique);
+                        }
+                }
 
             // The label index: the block's label, its number as the last compile printed it when there is one.
             var label = EpubV2Json.Str(content, "label").Trim();
@@ -281,6 +308,7 @@ public sealed class EpubV2Outline
                 if (text.Length == 0) text = number ?? "Section";
                 if (nodes.Any(n => n is EpubV2InlineXref)) withRefs.Add((o.Headings.Count, nodes));
                 o.Headings.Add(new EpubV2OutlineHeading(index, level, text, number, file));
+                (sectionNumber, sectionText) = (number, text);
                 o.Files[file].Title ??= text;
             }
         }
@@ -289,12 +317,30 @@ public sealed class EpubV2Outline
         {
             var text = EpubV2InlineParser.Plain(nodes, x =>
                 o.Labels.TryGetValue(x.Key, out var target) ? (x.Form == "eqref" ? $"({target.Number ?? target.Text ?? x.Key})" : target.Number ?? target.Text) : null);
-            if (text.Length > 0) o.Headings[h] = o.Headings[h] with { Text = text };
+            if (text.Length == 0) continue;
+            // The file's title (its <title>) was the heading's first text: it reads the number too (4 Dec 2026, the reader
+            // check: <title>Proof of Theorem thm:deBr</title>).
+            var heading = o.Headings[h];
+            if (o.Files[heading.File].Title == heading.Text) o.Files[heading.File].Title = text;
+            o.Headings[h] = heading with { Text = text };
         }
         if (o.Files.Count == 0) o.Files.Add(new EpubV2OutlineFile { Name = "ch001.xhtml" });
         if (o.TitleText is { Length: > 0 } t) o.Files[0].Title ??= t;
         o.ProseSample = prose.ToString();
         return o;
+    }
+
+    /// <summary>The labels set in inline nodes (marks, links and notes included).</summary>
+    private static IEnumerable<string> LabelsIn(IEnumerable<EpubV2InlineNode> nodes)
+    {
+        foreach (var n in nodes)
+            switch (n)
+            {
+                case EpubV2InlineAnchor a: yield return a.Key; break;
+                case EpubV2InlineMark m: foreach (var k in LabelsIn(m.Children)) yield return k; break;
+                case EpubV2InlineLink l: foreach (var k in LabelsIn(l.Children)) yield return k; break;
+                case EpubV2InlineNote x: foreach (var k in LabelsIn(x.Children)) yield return k; break;
+            }
     }
 
     /// <summary>Fields that hold no prose the writer reads as text (sources, paths, settings).</summary>

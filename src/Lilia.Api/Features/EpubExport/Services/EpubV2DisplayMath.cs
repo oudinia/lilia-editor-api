@@ -7,7 +7,11 @@ namespace Lilia.Api.Features.EpubExport.Services;
 
 /// <summary>One line of a displayed formula: its LaTeX (labels, tags and <c>\nonumber</c> taken out), whether LaTeX
 /// numbers it, its <c>\label</c> and its <c>\tag</c>.</summary>
-public sealed record EpubV2MathRow(string Tex, bool Numbered, string? Label, string? Tag);
+public sealed record EpubV2MathRow(string Tex, bool Numbered, string? Label, string? Tag)
+{
+    /// <summary>A <c>\tag*</c>: its text is printed as it is, without the parentheses (4 Dec 2026).</summary>
+    public bool TagBare { get; init; }
+}
 
 /// <summary>
 /// A displayed formula as LaTeX numbers it (4 Dec 2026, the comparison's fixes 1 and 2): <see cref="Kind"/> is
@@ -52,7 +56,11 @@ public static class EpubV2DisplayMath
         RegexOptions.Compiled | RegexOptions.Singleline);
 
     private static readonly Regex Label = new(@"\\label\s*\{(?<k>[^{}]*)\}", RegexOptions.Compiled);
-    private static readonly Regex Tag = new(@"\\tag\*?\s*\{(?<t>[^{}]*)\}", RegexOptions.Compiled);
+    // One level of braces inside the tag (\tag*{[\textsc{a}]}, 4 Dec 2026, the reader check: the regex stopped at the inner
+    // brace, the tag went to KaTeX, whose tagged layout (mtd width="50%") EPUBCheck refuses).
+    private static readonly Regex Tag = new(@"\\tag(?<star>\*?)\s*\{(?<t>(?:[^{}]|\{[^{}]*\})*)\}", RegexOptions.Compiled);
+    // Page-break hints print nothing, and inside aligned LaTeX itself refuses them (the pictures' compile failed on them).
+    private static readonly Regex DisplayBreak = new(@"\\(?:displaybreak|allowdisplaybreaks)(?![A-Za-z])(?:\s*\[\d\])?", RegexOptions.Compiled);
     private static readonly Regex NoNumber = new(@"\\(?:nonumber|notag)\b", RegexOptions.Compiled);
 
     /// <summary>
@@ -62,7 +70,7 @@ public static class EpubV2DisplayMath
     /// </summary>
     public static EpubV2Display Read(string source, string mode = "display", bool numbered = true)
     {
-        source = (source ?? "").Trim();
+        source = DisplayBreak.Replace(source ?? "", "").Trim();
         string kind;
         var body = source;
         string? cols = null;
@@ -96,8 +104,8 @@ public static class EpubV2DisplayMath
         {
             foreach (var (latex, rowNumbered) in EquationContent.SplitRows(body))
             {
-                var (clean, label, tag) = Strip(latex);
-                rows.Add(new EpubV2MathRow(clean, tag is not null || numbered && rowNumbered, label, tag));
+                var (clean, label, tag, bare) = Strip(latex);
+                rows.Add(new EpubV2MathRow(clean, tag is not null || numbered && rowNumbered, label, tag) { TagBare = bare });
             }
             if (rows.Count == 0) rows.Add(new EpubV2MathRow("", false, null, null));
             var joined = string.Join(@"\\", rows.Select(r => r.Tex));
@@ -108,10 +116,10 @@ public static class EpubV2DisplayMath
         }
         else
         {
-            var (clean, label, tag) = Strip(body);
+            var (clean, label, tag, bare) = Strip(body);
             var hasNoNumber = NoNumber.IsMatch(clean);
             clean = NoNumber.Replace(clean, "").Trim();
-            rows.Add(new EpubV2MathRow(clean, tag is not null || numbered && !hasNoNumber, label, tag));
+            rows.Add(new EpubV2MathRow(clean, tag is not null || numbered && !hasNoNumber, label, tag) { TagBare = bare });
             // KaTeX has no multline: its lines centred, one under the other, with the one number.
             tex = kind == "multline" ? @"\begin{gathered}" + Regex.Replace(clean, @"\\\\\s*$", "") + @"\end{gathered}"
                 : Lilia.Api.Services.DocumentExportService.AsWordDisplay(clean);
@@ -119,13 +127,22 @@ public static class EpubV2DisplayMath
         return new EpubV2Display(kind, rows, tex);
     }
 
-    /// <summary>The LaTeX without its labels and tags, the first label, and the tag.</summary>
-    private static (string Tex, string? Label, string? Tag) Strip(string latex)
+    /// <summary>The LaTeX without its labels and tags, the first label, the tag as text, and whether it is a <c>\tag*</c>.</summary>
+    private static (string Tex, string? Label, string? Tag, bool Bare) Strip(string latex)
     {
         var label = Label.Match(latex) is { Success: true } l ? l.Groups["k"].Value.Trim() : null;
-        var tag = Tag.Match(latex) is { Success: true } t ? t.Groups["t"].Value.Trim() : null;
+        var t = Tag.Match(latex);
+        var tag = t.Success ? TagText(t.Groups["t"].Value) : null;
         var clean = Tag.Replace(Label.Replace(latex, ""), "").Trim();
-        return (clean, string.IsNullOrEmpty(label) ? null : label, tag);
+        return (clean, string.IsNullOrEmpty(label) ? null : label, string.IsNullOrEmpty(tag) ? null : tag, t.Success && t.Groups["star"].Length > 0);
+    }
+
+    /// <summary>A tag's text as it prints: <c>[\textsc{a}]</c> is "[A]" (small capitals as capitals), <c>\text{x}</c> is "x".</summary>
+    public static string TagText(string tag)
+    {
+        tag = Regex.Replace(tag, @"\\textsc\s*\{([^{}]*)\}", m => m.Groups[1].Value.ToUpperInvariant());
+        tag = Regex.Replace(tag, @"\\(?:text|textrm|textup|textnormal|mathrm|textit|textbf|emph|mbox|hbox)\s*\{([^{}]*)\}", "$1");
+        return Regex.Replace(tag, @"\\[A-Za-z]+\s*|[{}$]", "").Trim();
     }
 
     /// <summary>

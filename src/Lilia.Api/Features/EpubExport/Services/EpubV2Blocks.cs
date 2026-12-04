@@ -1035,8 +1035,10 @@ public sealed class EpubV2BlockRenderer
     /// <summary>Bump when a writer changes what it writes for the same block, so cached fragments are not reused. 2026-12-04.2: raw-LaTeX pictures
     /// drawn in batches with the definitions they need; formula pictures with Lilia's Unicode list; a refused picture's reason by line.
     /// 2026-12-04.3 (the reader check): MathML repaired to EPUB's schema, array specs and \intertext for KaTeX, wrapping LaTeX
-    /// text, a dir per paragraph, page and layout commands silent, pictures in text, maths embeds as maths.</summary>
-    public const string WriterVersion = "2026-12-04.3";
+    /// text, a dir per paragraph, page and layout commands silent, pictures in text, maths embeds as maths.
+    /// 2026-12-04.4 (the second pass): MathML attributes checked per element, \tag* with braces as the line's label, page
+    /// labels as link targets and page references to them, pick macros for KaTeX.</summary>
+    public const string WriterVersion = "2026-12-04.4";
 
     private readonly EpubV2Catalog _catalog;
     private readonly EpubV2Target _target;
