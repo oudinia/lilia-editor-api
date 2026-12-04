@@ -22,12 +22,12 @@ namespace Lilia.Api.Features.EpubExport.Services;
 /// </summary>
 public sealed class EpubV2UserMacros
 {
-    private sealed record Definition(string Name, int Arity, string? Optional, string Body);
+    private sealed record UserMacro(string Name, int Arity, string? Optional, string Body);
 
     public const int MaxExpansions = 400;
     public const int MaxLength = 20_000;
 
-    private readonly Dictionary<string, Definition> _defs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, UserMacro> _defs = new(StringComparer.Ordinal);
     private readonly HashSet<string> _expand = new(StringComparer.Ordinal);
     private readonly Regex? _uses;
     private readonly HashSet<string> _pictures = new(StringComparer.Ordinal);
@@ -54,7 +54,7 @@ public sealed class EpubV2UserMacros
             if (EpubV2KatexTex.Group(text, m.Index + m.Length) is not { } body) continue;
             var name = m.Groups["name"].Value;
             var arity = m.Groups["n"].Success ? int.Parse(m.Groups["n"].Value) : 0;
-            _defs[name] = new Definition(name, arity, m.Groups["opt"].Success ? m.Groups["opt"].Value : null, body.Body);
+            _defs[name] = new UserMacro(name, arity, m.Groups["opt"].Success ? m.Groups["opt"].Value : null, body.Body);
         }
         foreach (var d in _defs.Values)
             if (d.Optional is not null || Enumerable.Range(1, d.Arity).Any(k => !d.Body.Contains("#" + k, StringComparison.Ordinal))

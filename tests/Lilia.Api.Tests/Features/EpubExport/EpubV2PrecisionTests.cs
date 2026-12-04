@@ -234,6 +234,6 @@ public class EpubV2PrecisionTests : IntegrationTestBase
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         response.Headers.GetValues("X-Lilia-Epub-Warnings").Single().Should().Be("2");
         var list = Uri.UnescapeDataString(response.Headers.GetValues("X-Lilia-Epub-Warning-List").Single()).Split('\n');
-        list.Should().HaveCount(2).And.Contain("a reference to an unknown label: nowhere").And.Contain(l => l.Contains("a link inside a link's text"));
+        list.Should().HaveCount(2).And.Contain("references to labels not in this document, written as plain text (1): nowhere").And.Contain(l => l.Contains("a link inside a link's text"));
     }
 }
