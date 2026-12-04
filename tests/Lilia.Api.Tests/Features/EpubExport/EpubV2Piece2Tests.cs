@@ -127,39 +127,7 @@ public class EpubV2Piece2Tests : IntegrationTestBase
         result.FragmentsWritten.Should().Be(41, "the pre-pass counts every block once");
     }
 
-    /// <summary>
-    /// Lilia's renderer draws a batch in one compile; a compile that fails (one formula LaTeX refuses too) is split in two
-    /// until the bad formula is alone, which takes the single route and keeps its reason; the others are still drawn.
-    /// </summary>
-    [Fact]
-    public async Task A_batch_with_one_formula_LaTeX_refuses_still_draws_the_others()
-    {
-        var tag = Guid.NewGuid().ToString("N")[..8];
-        var latex = new Moq.Mock<Lilia.Api.Services.ILaTeXRenderService>();
-        var batches = new List<int>();
-        latex.Setup(l => l.RenderFormulasToSvgAsync(Moq.It.IsAny<IReadOnlyList<string>>(), Moq.It.IsAny<string?>()))
-            .Returns((IReadOnlyList<string> f, string? _) =>
-            {
-                batches.Add(f.Count);
-                if (f.Any(x => x.Contains("bad"))) throw new InvalidOperationException("LaTeX compilation failed");
-                return Task.FromResult(f.Select(_ => "<svg xmlns=\"http://www.w3.org/2000/svg\" height='14pt'/>").ToArray());
-            });
-        latex.Setup(l => l.RenderToSvgAsync(Moq.It.IsAny<string>(), Moq.It.IsAny<bool>()))
-            .Returns((string tex, bool _) => tex.Contains("bad")
-                ? Task.FromException<string>(new InvalidOperationException("LaTeX compilation failed"))
-                : Task.FromResult("<svg xmlns=\"http://www.w3.org/2000/svg\" height='14pt'/>"));
-        var renderer = new EpubV2LatexPictures(latex.Object, new Moq.Mock<Lilia.Api.Services.ITikzFigureService>().Object,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<EpubV2LatexPictures>.Instance);
-        var formulas = Enumerable.Range(0, 8).Select(i => (Tex: i == 5 ? $@"\bad{tag}" : $@"x_{{{i}}}^{tag.Length}{tag}", Display: i % 2 == 0)).ToList();
-
-        var results = await renderer.MathManyAsync(formulas, new Dictionary<string, string>(), png: false);
-
-        results.Where((r, i) => i != 5).Should().OnlyContain(r => r.Picture != null && r.Picture.HeightEm == 1.0);
-        results[5].Picture.Should().BeNull();
-        results[5].Error.Should().Be("the formula did not compile with LaTeX either");
-        batches.First().Should().Be(8, "all in one compile first");
-        batches.Count.Should().BeLessThan(8, "split in halves, not one compile per formula");
-    }
+    // A batch with a formula LaTeX refuses: EpubV2PictureBatchTests (4 Dec 2026, the log names the bad formulas; no halving).
 
     // ── TikZ and raw LaTeX ──
 
