@@ -29,6 +29,17 @@ public class ExportController : ControllerBase
     /// <summary>The seconds the browser is asked to wait before asking again for an accessible PDF still compiling.</summary>
     internal const int AccessibleRetryAfterSeconds = 15;
 
+    /// <summary>
+    /// PDF downloads being compiled (4 Dec 2026, War and Peace: a 500 "Process timed out after 60s" after a minute). A
+    /// download (<c>download=true</c>, the Export dialog's) compiles apart from the request, as the accessible PDF does:
+    /// 202 with Retry-After while it runs past <c>Export:PdfWaitSeconds</c> (60 s), the PDF once it is done. A failed one
+    /// is kept two minutes, so the next ask gets its error instead of starting the compile again. The preview (no
+    /// <c>download</c>) is unchanged.
+    /// </summary>
+    private static readonly ConcurrentDictionary<string, Task<(byte[] Pdf, string Engine, IReadOnlyList<string> Problems)>> DownloadRunning = new();
+
+    internal const int DownloadRetryAfterSeconds = 10;
+
     private readonly ILaTeXExportService _latexExportService;
     private readonly IDocumentExportService _documentExportService;
     private readonly IDocumentService _documentService;
@@ -311,6 +322,25 @@ public class ExportController : ControllerBase
                 }
                 compiled = await job;
             }
+            else if (bool.TryParse(Request.Query["download"], out var download) && download)
+            {
+                var job = DownloadJob(outputKey ?? $"{docId}|{engine}|{look}|{printSafe}|{userId}", docId, engine, look, printSafe);
+                var wait = TimeSpan.FromSeconds(HttpContext.RequestServices.GetService<IConfiguration>()?
+                    .GetValue("Export:PdfWaitSeconds", 60d) ?? 60d);
+                if (await Task.WhenAny(job, Task.Delay(wait, HttpContext.RequestAborted)) != job)
+                {
+                    Response.Headers.RetryAfter = DownloadRetryAfterSeconds.ToString();
+                    return StatusCode(StatusCodes.Status202Accepted, new
+                    {
+                        status = "preparing",
+                        message = "Your PDF is still being made. A long document takes a few minutes.",
+                        retryAfterSeconds = DownloadRetryAfterSeconds,
+                    });
+                }
+                var made = await job;
+                compiled = (made.Pdf, made.Engine);
+                problems = made.Problems;
+            }
             else
             {
                 var made = await _documentExportService.ExportToPdfWithProblemsAsync(docId, engine, look, printSafe);
@@ -357,6 +387,18 @@ public class ExportController : ControllerBase
             Response.Headers.RetryAfter = CompileController.RetryAfterSeconds.ToString();
             return StatusCode(StatusCodes.Status503ServiceUnavailable,
                 new { message = busy.Message, error = "compile_busy", retryAfterSeconds = CompileController.RetryAfterSeconds });
+        }
+        catch (TimeoutException slow)
+        {
+            // A LaTeX pass ran past its time (DocumentExportService.PassTimeoutSeconds): said as that, not as a server
+            // failure (4 Dec 2026, a 500 "Process timed out after 60s").
+            _logger.LogWarning("[Export] PDF of {DocId} stopped: {Reason}", docId, slow.Message);
+            return StatusCode(StatusCodes.Status504GatewayTimeout, new
+            {
+                message = "The PDF took too long to make and was stopped: LaTeX couldn't finish a document this long in time. " +
+                          "Export it as LaTeX or EPUB, or export a part of it.",
+                error = "pdf_timed_out",
+            });
         }
         catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
         {
@@ -600,6 +642,26 @@ public class ExportController : ControllerBase
             </body>
             </html>
             """;
+    }
+
+    /// <summary>A PDF download's compile for this key, started once in a scope of its own, detached from the request.</summary>
+    private Task<(byte[] Pdf, string Engine, IReadOnlyList<string> Problems)> DownloadJob(string key, Guid docId, string engine, string? look, bool printSafe)
+    {
+        var scopes = HttpContext.RequestServices.GetRequiredService<IServiceScopeFactory>();
+        var job = DownloadRunning.GetOrAdd(key, _ => Task.Run(async () =>
+        {
+            Lilia.Engines.CompileSlots.Detach();
+            using var scope = scopes.CreateScope();
+            return await scope.ServiceProvider.GetRequiredService<IDocumentExportService>()
+                .ExportToPdfWithProblemsAsync(docId, engine, look, printSafe);
+        }));
+        // A finished PDF is in the compile cache: gone at once. A failure stays two minutes for the next ask to read.
+        _ = job.ContinueWith(async done =>
+        {
+            if (done.IsFaulted) await Task.Delay(TimeSpan.FromMinutes(2));
+            DownloadRunning.TryRemove(new KeyValuePair<string, Task<(byte[] Pdf, string Engine, IReadOnlyList<string> Problems)>>(key, job));
+        }, TaskScheduler.Default);
+        return job;
     }
 
     /// <summary>The accessible PDF's compile for this key, started once in a scope of its own, detached from the request.</summary>

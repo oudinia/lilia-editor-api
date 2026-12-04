@@ -1539,7 +1539,7 @@ public class LaTeXRenderService : ILaTeXRenderService
                 throw new InvalidOperationException(
                     errorLines.Any()
                         ? $"LaTeX compilation failed:\n{string.Join("\n", errorLines)}"
-                        : "PDF was not generated"
+                        : "LaTeX compilation failed: no PDF was made and LaTeX wrote no error. The end of its log:\n" + LogTail(logContent)
                 );
             }
 
@@ -1551,7 +1551,10 @@ public class LaTeXRenderService : ILaTeXRenderService
             if (!System.Text.Encoding.ASCII.GetString(pdf, Math.Max(0, pdf.Length - 1024), Math.Min(1024, pdf.Length)).Contains("%%EOF"))
             {
                 var errorLines = CompileErrorLines(log, latex);
-                throw new InvalidOperationException($"LaTeX compilation failed:\n{string.Join("\n", errorLines)}");
+                // No error in the log (4 Dec 2026: the tester's poetry book gave a bare "LaTeX compilation failed:"): its end.
+                throw new InvalidOperationException(errorLines.Count > 0
+                    ? $"LaTeX compilation failed:\n{string.Join("\n", errorLines)}"
+                    : "LaTeX compilation failed: the PDF was left unfinished and LaTeX wrote no error. The end of its log:\n" + LogTail(log));
             }
 
             // Read the .aux before the finally block deletes the directory. It
@@ -1801,6 +1804,13 @@ public class LaTeXRenderService : ILaTeXRenderService
             if (loads.IsMatch(text)) return text.Length > 100 ? text[..100] + "…" : text;
         }
         return null;
+    }
+
+    /// <summary>The last lines of a TeX log that say something (at most <paramref name="lines"/>), for a failure with no "!" line.</summary>
+    internal static string LogTail(string log, int lines = 4)
+    {
+        var kept = log.Replace("\r", "").Split('\n').Select(l => l.TrimEnd()).Where(l => l.Length > 0).TakeLast(lines).ToList();
+        return kept.Count == 0 ? "(LaTeX wrote no log)" : string.Join("\n", kept);
     }
 
     internal const string InterruptedMessage =

@@ -158,6 +158,8 @@ public sealed class EpubV2Importer : IEpubV2Importer
             }
         }
         walker.Finish();
+        // Its own budget: the chapters are read a second time, which must not count against the book's.
+        repairs.Outside += OutsideReferences(zip, new ZipBudget(limits), spine.Select(i => Resolve(opfDir, i.Href!)));
         diagnostics.AddRange(Repaired(zip, opf, opfDir, manifest.Values.Select(i => i.Href!), metadata, repairs));
 
         return new EpubV2ImportResult
@@ -244,6 +246,39 @@ public sealed class EpubV2Importer : IEpubV2Importer
                 "The book has no title: the document is named after the file.", "Rename the document if needed.");
     }
 
+    private static readonly System.Text.RegularExpressions.Regex Reference = new(
+        @"\b(?:href|src|xlink:href|poster|data)\s*=\s*[""']([^""']+)[""']", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// References that climb out of the book (4 Dec 2026, the tester's bad-path-traversal.epub had no row for its
+    /// <c>../</c> entry): zip entries whose own name holds <c>..</c> or starts at the root, and any link, picture, style or
+    /// media source in a chapter (its head included, which the walker skips) whose path goes above the book's root.
+    /// </summary>
+    internal static int OutsideReferences(ZipArchive zip, ZipBudget budget, IEnumerable<string> chapters)
+    {
+        var count = zip.Entries.Count(e => e.FullName.StartsWith('/') || e.FullName.Replace('\\', '/').Split('/').Contains(".."));
+        foreach (var path in chapters.Distinct(StringComparer.Ordinal))
+        {
+            if (zip.GetEntry(path) is not { } entry) continue;
+            string text;
+            try
+            {
+                using var s = SafeZip.OpenBounded(entry, budget);
+                using var reader = new StreamReader(s, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                text = reader.ReadToEnd();
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException) { continue; }
+            var dir = path.Contains('/') ? path[..path.LastIndexOf('/')] : "";
+            foreach (System.Text.RegularExpressions.Match m in Reference.Matches(text))
+            {
+                var href = WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
+                if (href.Length == 0 || href.StartsWith('#') || href.Contains(':', StringComparison.Ordinal)) continue;
+                if (Escapes(dir, href)) count++;
+            }
+        }
+        return count;
+    }
+
     private static bool IsRemote(string href) => Uri.TryCreate(href.Trim(), UriKind.Absolute, out var u) && u.Scheme is "http" or "https";
 
     /// <summary>Whether <paramref name="href"/>, relative to <paramref name="baseDir"/>, climbs above the book's root.</summary>
@@ -273,7 +308,6 @@ public sealed class EpubV2Importer : IEpubV2Importer
             return new(null, "A picture on the web, not in the book: it was not fetched.");
         }
         var dir = chapter.Contains('/') ? chapter[..chapter.LastIndexOf('/')] : "";
-        if (Escapes(dir, src)) repairs.Outside++;
         var path = Resolve(dir, src);
         var entry = zip.GetEntry(path);
         if (entry is null) return new(null, $"The picture {path} isn't in the book.");

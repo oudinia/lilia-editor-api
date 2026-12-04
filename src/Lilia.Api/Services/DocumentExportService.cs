@@ -628,12 +628,19 @@ public class DocumentExportService : IDocumentExportService
         using (PassState.ForDocument(documentId))
         using (Lilia.Core.Diagnostics.Timing.Measure("pdf.compile"))
             (pdflatexPdf, aux, problems) = await _latexRenderService.RenderToPdfTolerantWithProblemsAsync(
-                latex, timeout: tagged ? TaggedPdf.PassTimeoutSeconds : 60, engine: engine,
+                latex, timeout: tagged ? TaggedPdf.PassTimeoutSeconds : PassTimeoutSeconds(latex.Length), engine: engine,
                 materialiseAssets: dir => WriteProjectAssetsAsync(archive, dir));
         using (Lilia.Core.Diagnostics.Timing.Measure("pdf.labels"))
             await KeepLabelNumbersAsync(documentId, aux);
         return (pdflatexPdf, engine, problems);
     }
+
+    /// <summary>
+    /// A LaTeX pass's time for a document of <paramref name="chars"/> characters of LaTeX (4 Dec 2026): 60 s, plus a second
+    /// per 25,000 characters, at most 300 s. War and Peace (about 3.3 MB) ran past a flat 60 s and the PDF was a 500
+    /// "Process timed out after 60s"; a download that long is a job (ExportController, 202 while it runs).
+    /// </summary>
+    internal static int PassTimeoutSeconds(int chars) => Math.Clamp(60 + chars / 25_000, 60, 300);
 
     /// <summary>
     /// Keep the number every label got in this compile, dated, so the

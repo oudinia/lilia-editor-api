@@ -192,6 +192,58 @@ public class TexProcessRunnerTests
         }
     }
 
+    /// <summary>
+    /// Chinese, Arabic and DejaVu in one document, compiled in the real sandbox under both Unicode engines (4 Dec 2026, after
+    /// the luaotfload database binds changed, #757): the fonts Lilia names (Fandol, Amiri, DejaVu) resolve, the PDF is made,
+    /// no LaTeX error, and LuaLaTeX's log has no "Error writing cache". The tester's unicode-torture.tex failed on
+    /// "Noto Serif CJK SC", a font this server doesn't have (not in fontconfig, not in luaotfload's database): that is the
+    /// document's font, not the sandbox's.
+    /// </summary>
+    [Trait("Category", "RequiresTeX")]
+    [Trait("Category", "Nightly")]
+    [Theory]
+    [InlineData("xelatex")]
+    [InlineData("lualatex")]
+    public async Task In_the_sandbox_CJK_Arabic_and_DejaVu_compile_under_both_Unicode_engines(string engine)
+    {
+        if (!File.Exists("/usr/bin/bwrap")) return;
+        var work = Path.Combine(Path.GetTempPath(), $"lilia-sandbox-fonts-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(work);
+        try
+        {
+            var cjk = Lilia.Engines.LaTeXPreamble.CjkAddendum(engine == "lualatex" ? Lilia.Engines.LatexEngine.Lualatex : Lilia.Engines.LatexEngine.Xelatex);
+            var arabic = engine == "lualatex" ? "\\newfontfamily\\arabicfont[Script=Arabic,Renderer=HarfBuzz]{Amiri-Regular.ttf}" : "\\newfontfamily\\arabicfont[Script=Arabic]{Amiri-Regular.ttf}";
+            await File.WriteAllTextAsync(Path.Combine(work, "doc.tex"), $$"""
+                \documentclass{article}
+                \usepackage{fontspec}
+                \setmainfont{DejaVu Serif}
+                \setsansfont{DejaVu Sans}
+                \setmonofont{DejaVu Sans Mono}
+                {{cjk}}
+                {{arabic}}
+                \begin{document}
+                Latin and DejaVu: \textbf{bold} \textit{italic} \textsf{sans} \texttt{mono}.
+
+                中文测试：你好，世界。かなカナ。
+
+                {\arabicfont مرحبا بالعالم}
+                \end{document}
+                """);
+            var psi = TexProcessRunner.Build(engine, "-interaction=nonstopmode doc.tex", work, sandbox: true, readOnly: TexProcessRunner.SandboxReadOnly);
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            var err = p.StandardError.ReadToEndAsync();
+            var output = await p.StandardOutput.ReadToEndAsync();
+            await p.WaitForExitAsync();
+            if ((await err).Contains("bwrap:") && (await err).Contains("Permission denied")) return; // user namespaces blocked
+            var log = File.Exists(Path.Combine(work, "doc.log")) ? await File.ReadAllTextAsync(Path.Combine(work, "doc.log")) : "";
+
+            File.Exists(Path.Combine(work, "doc.pdf")).Should().BeTrue($"{engine} makes the PDF: {log[^Math.Min(2000, log.Length)..]}");
+            log.Split('\n').Where(l => l.StartsWith('!')).Should().BeEmpty($"{engine} compiles without an error");
+            (output + log).Should().NotContain("Error writing cache");
+        }
+        finally { Directory.Delete(work, true); }
+    }
+
     // ── review of 5 Oct: there is no group called "nobody" on Debian or Ubuntu ──
 
     [Fact]

@@ -734,6 +734,30 @@ public static partial class LaTeXPreamble
 \newunicodechar{ℍ}{\ensuremath{\mathbb{H}}}
 \newunicodechar{ℙ}{\ensuremath{\mathbb{P}}}
 \newunicodechar{ℓ}{\ensuremath{\ell}}
+% Script capitals and symbols of the tester's linear-algebra EPUB (4 Dec 2026: ℒ, ℛ, ℰ, ∕, ⊠ each stopped the PDF), and
+% the angle brackets U+2329, U+232A, U+27E8, U+27E9 (not U+3008/U+3009: CJK punctuation, which would make every
+% document load the Chinese, Japanese and Korean setup): \langle in maths, after \left and \right too (so no \ensuremath there, which \left can't read:
+% Missing delimiter), textcomp's in text.
+\newunicodechar{ℬ}{\ensuremath{\mathscr{B}}}
+\newunicodechar{ℰ}{\ensuremath{\mathscr{E}}}
+\newunicodechar{ℱ}{\ensuremath{\mathscr{F}}}
+\newunicodechar{ℋ}{\ensuremath{\mathscr{H}}}
+\newunicodechar{ℐ}{\ensuremath{\mathscr{I}}}
+\newunicodechar{ℒ}{\ensuremath{\mathscr{L}}}
+\newunicodechar{ℳ}{\ensuremath{\mathscr{M}}}
+\newunicodechar{ℛ}{\ensuremath{\mathscr{R}}}
+\newunicodechar{℘}{\ensuremath{\wp}}
+\newunicodechar{∕}{\ensuremath{/}}
+\newunicodechar{⊠}{\ensuremath{\boxtimes}}
+\newunicodechar{■}{\ensuremath{\blacksquare}}
+\newunicodechar{♦}{\ensuremath{\blacklozenge}}
+\newunicodechar{▴}{\ensuremath{\blacktriangle}}
+\newunicodechar{⊈}{\ensuremath{\nsubseteq}}
+\newunicodechar{⊄}{\ensuremath{\not\subset}}
+\newunicodechar{〈}{\ifmmode\langle\else\textlangle\fi}
+\newunicodechar{〉}{\ifmmode\rangle\else\textrangle\fi}
+\newunicodechar{⟨}{\ifmmode\langle\else\textlangle\fi}
+\newunicodechar{⟩}{\ifmmode\rangle\else\textrangle\fi}
 \newunicodechar{️}{}
 ";
 
