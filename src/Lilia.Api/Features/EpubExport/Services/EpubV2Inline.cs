@@ -17,6 +17,9 @@ public sealed record EpubV2InlineCite(IReadOnlyList<string> Keys) : EpubV2Inline
 public sealed record EpubV2InlineXref(string Key, string Form, string? Kind) : EpubV2InlineNode;
 public sealed record EpubV2InlineNote(IReadOnlyList<EpubV2InlineNode> Children) : EpubV2InlineNode;
 public sealed record EpubV2InlineBreak : EpubV2InlineNode;
+/// <summary>A display environment written in text (<c>\begin{gather}…\end{gather}</c> in a lemma): displayed and numbered
+/// as LaTeX does (4 Dec 2026; before, its command was dropped and its LaTeX printed as text).</summary>
+public sealed record EpubV2InlineDisplay(EpubV2Display Display) : EpubV2InlineNode;
 
 /// <summary>
 /// Lilia's inline prose (the LML marks and the LaTeX commands authors type) read into <see cref="EpubV2InlineNode"/>s.
@@ -228,6 +231,14 @@ public sealed class EpubV2InlineParser
 
     private bool TryCommand(string s, ref int i, Action<EpubV2InlineNode> add, StringBuilder text)
     {
+        // A display environment (equation, align, gather, multline… and their starred forms) is a display, not a
+        // command whose arguments are text: "\begin{gather} \sum_{k=0}^{n-1} q^k …" printed "gather _k=0 n-1 q k …".
+        if (string.CompareOrdinal(s, i, @"\begin{", 0, 7) == 0 && EpubV2DisplayMath.EnvironmentAt(s, i) is { } env)
+        {
+            add(new EpubV2InlineDisplay(env.Display));
+            i = env.End;
+            return true;
+        }
         var next = s[i + 1];
         if (next == '(' || next == '[')
         {
@@ -367,6 +378,7 @@ public sealed class EpubV2InlineParser
                     case EpubV2InlineMark m: Walk(m.Children); break;
                     case EpubV2InlineLink l: Walk(l.Children); break;
                     case EpubV2InlineMath x: sb.Append(x.Tex.Trim()); break;
+                    case EpubV2InlineDisplay d: sb.Append(' ').Append(d.Display.Tex.Trim()).Append(' '); break;
                     case EpubV2InlineXref r: sb.Append(r.Kind is null ? r.Key : r.Kind + " " + r.Key); break;
                     case EpubV2InlineCite: break;
                     case EpubV2InlineBreak: sb.Append(' '); break;
@@ -387,6 +399,7 @@ public sealed class EpubV2InlineParser
         EpubV2InlineMark m => IsBlank(m.Children),
         EpubV2InlineLink l => IsBlank(l.Children),
         EpubV2InlineMath x => string.IsNullOrWhiteSpace(x.Tex),
+        EpubV2InlineDisplay d => string.IsNullOrWhiteSpace(d.Display.Tex),
         EpubV2InlineCite c => c.Keys.Count == 0,
         EpubV2InlineBreak => true,
         _ => false,
@@ -401,6 +414,15 @@ public sealed class EpubV2InlineParser
 public sealed class EpubV2InlineWriter
 {
     private readonly EpubV2BlockContext _ctx;
+
+    /// <summary>
+    /// Inside a link's text (4 Dec 2026, EPUBCheck RSC-005, blocking): XHTML has no link inside a link, and
+    /// <c>\href{…}{see \url{…}}</c>, or a <c>\cite</c>, <c>\eqref</c> or <c>\footnote</c> in a link's text, wrote one. There
+    /// the inner part is written as text (a link's words, a citation's "[1]", a reference's number), and a note is
+    /// written after the link closes; each with a warning.
+    /// </summary>
+    private bool _inLink;
+    private List<IReadOnlyList<EpubV2InlineNode>>? _notesAfterLink;
 
     public EpubV2InlineWriter(EpubV2BlockContext ctx) => _ctx = ctx;
 
@@ -422,16 +444,30 @@ public sealed class EpubV2InlineWriter
                 case EpubV2InlineMath x:
                     await WriteMathAsync(x.Tex, x.Display, sb);
                     break;
+                case EpubV2InlineDisplay d:
+                    await WriteDisplayAsync(d.Display, sb, inText: true);
+                    break;
+                case EpubV2InlineLink l when _inLink:
+                    _ctx.Warn($"{_ctx.BlockType}: a link inside a link's text is written as text ({Short(l.Url.Trim())}); a link can't hold another");
+                    await WriteAsync(l.Children, sb, inNote);
+                    break;
                 case EpubV2InlineLink l:
                     await WriteLinkAsync(l, sb, inNote);
                     break;
                 case EpubV2InlineCite c:
                     Row("cite");
-                    sb.Append(EpubV2Tokens.T("cite", string.Join(",", c.Keys)));
+                    if (_inLink) _ctx.Warn($"{_ctx.BlockType}: a citation inside a link's text is written as text, not linked ({string.Join(", ", c.Keys)})");
+                    sb.Append(EpubV2Tokens.T("cite", string.Join(",", c.Keys) + (_inLink ? "\u001Fplain" : "")));
                     break;
                 case EpubV2InlineXref r:
                     Row("xref");
-                    sb.Append(EpubV2Tokens.T("xref", $"{r.Form}\u001F{r.Key}\u001F{r.Kind}"));
+                    if (_inLink) _ctx.Warn($"{_ctx.BlockType}: a reference inside a link's text is written as text, not linked ({r.Key})");
+                    sb.Append(EpubV2Tokens.T("xref", $"{r.Form}\u001F{r.Key}\u001F{r.Kind}" + (_inLink ? "\u001Fplain" : "")));
+                    break;
+                case EpubV2InlineNote n when !inNote && _inLink:
+                    // Its mark after the link (a note's mark is a link too).
+                    _ctx.Warn($"{_ctx.BlockType}: a note inside a link's text is marked after the link");
+                    (_notesAfterLink ??= new()).Add(n.Children);
                     break;
                 case EpubV2InlineNote n when !inNote:
                     await WriteNoteAsync(n.Children, sb);
@@ -493,7 +529,7 @@ public sealed class EpubV2InlineWriter
     /// alt text, or for EPUB 2 a simple formula as text (<see cref="EpubV2MathText"/>); <c>alttext</c> (or no picture)
     /// is the LaTeX as text, with a warning (piece 2, 3 Dec 2026; piece 1 had only the text).
     /// </summary>
-    public async Task WriteMathAsync(string tex, bool display, StringBuilder sb)
+    public async Task<bool> WriteMathAsync(string tex, bool display, StringBuilder sb, Func<string, string?>? decorate = null)
     {
         var row = Row("math", properties: false);
         var construct = row is null ? null : _ctx.Catalog.Construct(row.ElementId);
@@ -505,8 +541,12 @@ public sealed class EpubV2InlineWriter
             _ctx.HasMath = true;
             AddProperties(row!);
             if (!_ctx.Target.Attribute("alttext")) mathml = Regex.Replace(mathml, @"\salttext=""[^""]*""", "");
-            sb.Append(mathml);
-            return;
+            if (_ctx.LabelMaths && _ctx.Target.Attribute("role") && SpokenText(mathml) is { Length: > 0 } spoken)
+                mathml = mathml.Insert(mathml.IndexOf('>'), $" aria-label=\"{EpubV2Xml.Attr(spoken)}\"");
+            // A per-row display's numbers go inside its table (EpubV2DisplayMath.WithRowNumbers) when they can.
+            var decorated = decorate?.Invoke(mathml);
+            sb.Append(decorated ?? mathml);
+            return decorated is not null;
         }
 
         if (construct?.Fallback == "altimg")
@@ -515,7 +555,7 @@ public sealed class EpubV2InlineWriter
             if (element is null && EpubV2MathText.TryXhtml(mathml) is { } text)
             {
                 sb.Append(text);
-                return;
+                return false;
             }
             if (await _ctx.PictureAsync(tex, display) is { } picture)
             {
@@ -526,7 +566,7 @@ public sealed class EpubV2InlineWriter
                 {
                     src = picture.DataUri, alt = tex, cls = display ? "math-image display" : "math-image", style,
                 })));
-                return;
+                return false;
             }
         }
 
@@ -535,7 +575,7 @@ public sealed class EpubV2InlineWriter
             // No MathML and no picture: the LaTeX as text.
             _ctx.Warn($"maths kept as LaTeX text (no picture could be made): {Short(tex)}");
             sb.Append("<code class=\"tex\">").Append(EpubV2Xml.Text(tex)).Append("</code>");
-            return;
+            return false;
         }
         _ctx.HasMath = true;
         AddProperties(row!);
@@ -543,6 +583,74 @@ public sealed class EpubV2InlineWriter
         var alt = _ctx.Target.Attribute("alttext") ? $" alttext=\"{EpubV2Xml.Attr(tex)}\"" : "";
         sb.Append($"<math xmlns=\"http://www.w3.org/1998/Math/MathML\"{alt}{(display ? " display=\"block\"" : "")}>" +
                   $"<semantics><mtext>{EpubV2Xml.Text(tex)}</mtext><annotation encoding=\"application/x-tex\">{EpubV2Xml.Text(tex)}</annotation></semantics></math>");
+        return false;
+    }
+
+    /// <summary>
+    /// A displayed formula as LaTeX numbers it (4 Dec 2026, the comparison's fixes 1 and 2). In text (a proof's
+    /// <c>gather</c>) it is a <c>span.equation</c>, valid inside a paragraph, a list item or a cell; in an equation
+    /// block the block's own element holds it. Its maths sit in <c>span.eq-body</c> (which scrolls when wide), the
+    /// number beside it in <c>span.eq-number</c>. A per-row display (<c>align</c>, <c>gather</c>) numbers each line:
+    /// inside the MathML table, each numbered line with its own id, so <c>\eqref</c> to a line lands on it; a formula
+    /// written as a picture or text gets the numbers beside it, one per line, with the ids. The numbers and ids are
+    /// tokens (<c>eqrow</c>, <c>id eqN</c>) the outline fills, counted per block (<see cref="EpubV2BlockContext.DisplayRows"/>).
+    /// </summary>
+    public async Task WriteDisplayAsync(EpubV2Display d, StringBuilder sb, bool inText)
+    {
+        if (d.PerRow)
+        {
+            var first = _ctx.DisplayRows;
+            var count = d.Rows.Count(r => r.Numbered);
+            _ctx.DisplayRows += count;
+            string No(int k) => EpubV2Tokens.T("eqrow", (first + k).ToString());
+            string Id(int k) => EpubV2Tokens.T("id", $"eq{first + k}");
+            if (inText) sb.Append("<span class=\"equation equation-rows\">");
+            sb.Append("<span class=\"eq-body\">");
+            var inside = await WriteMathAsync(d.Tex, true, sb, count == 0 ? null : m => EpubV2DisplayMath.WithRowNumbers(m, d, No, Id));
+            sb.Append("</span>");
+            if (count > 0 && !inside)
+            {
+                sb.Append("<span class=\"eq-number eq-numbers\">");
+                var br = _ctx.Target.ElementNamed("br") is { } b ? $"<{b}/>" : " ";
+                for (var k = 1; k <= count; k++)
+                {
+                    if (k > 1) sb.Append(br);
+                    sb.Append("<span id=\"").Append(Id(k)).Append("\">").Append(No(k)).Append("</span>");
+                }
+                sb.Append("</span>");
+            }
+            if (inText) sb.Append("</span>");
+            return;
+        }
+        var numbered = d.NumberedRows.Any();
+        if (!inText)
+        {
+            sb.Append("<span class=\"eq-body\">");
+            await WriteMathAsync(d.Tex, true, sb);
+            sb.Append("</span>").Append(EpubV2Tokens.T("eqno"));
+            return;
+        }
+        var row = numbered ? ++_ctx.DisplayRows : 0;
+        sb.Append("<span class=\"equation\"");
+        if (numbered) sb.Append(" id=\"").Append(EpubV2Tokens.T("id", $"eq{row}")).Append('"');
+        sb.Append("><span class=\"eq-body\">");
+        await WriteMathAsync(d.Tex, true, sb);
+        sb.Append("</span>");
+        if (numbered) sb.Append("<span class=\"eq-number\">").Append(EpubV2Tokens.T("eqrow", row.ToString())).Append("</span>");
+        sb.Append("</span>");
+    }
+
+    /// <summary>What a formula reads as: its MathML's characters without the LaTeX annotation ("Δx", "3.2×10−3").</summary>
+    public static string? SpokenText(string mathml)
+    {
+        try
+        {
+            var root = System.Xml.Linq.XElement.Parse(mathml);
+            var text = string.Concat(root.DescendantNodes().OfType<System.Xml.Linq.XText>()
+                .Where(t => t.Parent?.Name.LocalName is not ("annotation" or "annotation-xml")).Select(t => t.Value));
+            return Regex.Replace(text, @"\s+", " ").Trim();
+        }
+        catch (System.Xml.XmlException) { return null; }
     }
 
     private static string Short(string s) => s.Length <= 60 ? s : s[..57] + "...";
@@ -570,8 +678,18 @@ public sealed class EpubV2InlineWriter
             _ctx.Warn($"{_ctx.BlockType}: a link without text shows its address instead ({Short(url)}); give it words that say where it leads");
             sb.Append(EpubV2Xml.Text(LinkLabel(url, uri)));
         }
-        else await WriteAsync(l.Children, sb, inNote);
+        else
+        {
+            _inLink = true;
+            try { await WriteAsync(l.Children, sb, inNote); }
+            finally { _inLink = false; }
+        }
         sb.Append("</").Append(element).Append('>');
+        if (_notesAfterLink is { Count: > 0 } after)
+        {
+            _notesAfterLink = null;
+            foreach (var note in after) await WriteNoteAsync(note, sb);
+        }
     }
 
     /// <summary>

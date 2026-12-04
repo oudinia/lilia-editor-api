@@ -22,7 +22,8 @@ namespace Lilia.Api.Features.EpubExport.Controllers;
 ///
 /// <para>The book is written to a temporary file as it is made (memory stays flat), then sent; the count of warnings
 /// (blocks shown as placeholders, maths kept as LaTeX, unknown references, links without text given their address,
-/// empty column headers written as plain cells) is in <c>X-Lilia-Epub-Warnings</c>.</para>
+/// empty column headers written as plain cells) is in <c>X-Lilia-Epub-Warnings</c>, and since 4 Dec 2026 the warnings
+/// themselves in <c>X-Lilia-Epub-Warning-List</c> (<see cref="EpubV2WarningList"/>; <c>exportWarnings</c> in a 422 or 503).</para>
 ///
 /// <para>Since 3 Dec 2026 the export is a job (<see cref="EpubV2ExportJobs"/>): a book not ready within
 /// <c>EpubExport:WaitSeconds</c> (60 s) is answered 202 with <c>Retry-After</c>, and the same URL asked again gives it
@@ -135,6 +136,8 @@ public sealed class EpubExportV2Controller : ControllerBase
             }
             headers["X-Lilia-Epub-Version"] = result.Target;
             headers["X-Lilia-Epub-Warnings"] = result.Warnings.Count.ToString();
+            // The warnings themselves (4 Dec 2026), so the writer sees why: short lines, URL-encoded, capped.
+            if (result.Warnings.Count > 0) headers["X-Lilia-Epub-Warning-List"] = EpubV2WarningList.Header(result.Warnings);
             headers["X-Lilia-Epub-Seconds"] = (result.Timings.Where(t => t.Key is "outline" or "prepass" or "write" or "package").Sum(t => t.Value) / 1000.0)
                 .ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
             if (runCheck)
@@ -146,7 +149,7 @@ public sealed class EpubExportV2Controller : ControllerBase
                     return new EpubV2JobOutcome
                     {
                         Headers = headers, Status = StatusCodes.Status503ServiceUnavailable,
-                        Body = new { error = "epub_check_unavailable", message = why, version = result.Target },
+                        Body = new { error = "epub_check_unavailable", message = why, version = result.Target, exportWarnings = EpubV2WarningList.Lines(result.Warnings) },
                     };
                 }
                 if (!report.Passed)
@@ -160,6 +163,7 @@ public sealed class EpubExportV2Controller : ControllerBase
                             error = "epub_check_failed",
                             message = $"The EPUB was made but didn't pass the checks ({report.Errors} blocking, {report.Warnings} other): it isn't offered.",
                             version = result.Target, tools = report.Tools, errors = report.Errors, warnings = report.Warnings,
+                            exportWarnings = EpubV2WarningList.Lines(result.Warnings),
                             findings = report.Findings.Select(f => new
                             {
                                 f.Tool, f.Severity, f.Id, f.Message, f.File, f.Line, f.Block, f.BlockId, f.BlockType, f.Variant, f.Construct, blocking = f.Blocks,
@@ -179,6 +183,42 @@ public sealed class EpubExportV2Controller : ControllerBase
         {
             try { System.IO.File.Delete(path); } catch { /* a temp file */ }
             throw;
+        }
+    }
+}
+
+/// <summary>
+/// The export's warnings as a short list (4 Dec 2026, the comparison's fix 9): the count alone
+/// (<c>X-Lilia-Epub-Warnings: 2</c>) didn't say what to fix. At most <see cref="MaxLines"/> distinct lines of at most
+/// <see cref="MaxLength"/> characters, then "… and N more". In a header it is URL-encoded, lines joined by a newline
+/// (<c>decodeURIComponent(h).split("\n")</c>), and kept under 4 KB.
+/// </summary>
+public static class EpubV2WarningList
+{
+    public const int MaxLines = 20;
+    public const int MaxLength = 160;
+    private const int MaxHeader = 4000;
+
+    public static List<string> Lines(IReadOnlyList<string> warnings)
+    {
+        var distinct = warnings.Distinct(StringComparer.Ordinal).ToList();
+        var lines = distinct.Take(MaxLines).Select(w => w.Length <= MaxLength ? w : w[..(MaxLength - 1)] + "…").ToList();
+        if (distinct.Count > lines.Count) lines.Add($"… and {distinct.Count - lines.Count} more");
+        return lines;
+    }
+
+    public static string Header(IReadOnlyList<string> warnings)
+    {
+        var lines = Lines(warnings);
+        var more = lines.Count > 0 && lines[^1].StartsWith("… and ", StringComparison.Ordinal) ? lines.Count - 1 : lines.Count;
+        var total = warnings.Distinct(StringComparer.Ordinal).Count();
+        while (true)
+        {
+            var kept = lines.Take(more).ToList();
+            if (total > more) kept.Add($"… and {total - more} more");
+            var encoded = Uri.EscapeDataString(string.Join("\n", kept));
+            if (encoded.Length <= MaxHeader || more == 0) return encoded;
+            more--;
         }
     }
 }

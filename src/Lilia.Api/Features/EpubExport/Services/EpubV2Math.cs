@@ -247,6 +247,8 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
         if (!math[..head].Contains("alttext=", StringComparison.Ordinal)) attrs.Append(" alttext=\"").Append(EpubV2Xml.Attr(tex.Trim())).Append('"');
         if (display && !math[..head].Contains("display=", StringComparison.Ordinal)) attrs.Append(" display=\"block\"");
         math = math[..head] + attrs + math[head..];
+        // ℝ, 𝒪, 𝖳 as letters, for readers that ignore mathvariant (4 Dec 2026).
+        math = EpubV2MathVariants.Apply(math);
         try
         {
             using var reader = XmlReader.Create(new StringReader(math), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
@@ -360,7 +362,11 @@ public static class EpubV2MathText
             case "mi":
             {
                 var t = e.Value;
-                var italic = t.Length == 1 && (string?)e.Attribute("mathvariant") is null or "italic";
+                // A letter beyond the Latin and Greek ones (ℝ, 𝒜 from \mathbb, \mathcal) is a picture: an EPUB 2 reader may
+                // have no font for it; a Letterlike one (ℝ, ℕ) reads as text, never slanted.
+                if (t.Any(char.IsSurrogate)) return false;
+                var italic = t.Length == 1 && (char.IsAsciiLetter(t[0]) || t[0] is >= 'α' and <= 'ω' or >= 'Α' and <= 'Ω')
+                             && (string?)e.Attribute("mathvariant") is null or "italic";
                 if ((string?)e.Attribute("mathvariant") is { } v && v is not "normal" and not "italic") return false;
                 sb.Append(italic ? $"<i>{EpubV2Xml.Text(t)}</i>" : EpubV2Xml.Text(t));
                 return true;
@@ -395,5 +401,76 @@ public static class EpubV2MathText
             default:
                 return false;
         }
+    }
+}
+
+/// <summary>
+/// Styled maths letters as the Unicode mathematical letters themselves (4 Dec 2026, the comparison's fix 3): KaTeX
+/// writes <c>\mathbb{R}</c> as <c>&lt;mi mathvariant="double-struck"&gt;R&lt;/mi&gt;</c>, and MathML Core (Chromium,
+/// so Thorium and Readium) ignores <c>mathvariant</c> on anything but "normal": the reader saw R, O, T for ℝ, 𝒪, 𝖳.
+/// Pandoc writes the letter itself, which every reader shows. Here too: a letter or digit whose variant has a Unicode
+/// form (double-struck, script, fraktur, sans-serif, bold, italic, monospace and their combinations) is written as
+/// that character and the <c>mathvariant</c> goes; anything else (Greek in bold, a variant with no form) stays as it was.
+/// </summary>
+public static class EpubV2MathVariants
+{
+    // Capital A, small a and digit 0 in each alphabet of the Mathematical Alphanumeric Symbols block (U+1D400).
+    private static readonly Dictionary<string, (int Upper, int Lower, int? Digit)> Alphabets = new(StringComparer.Ordinal)
+    {
+        ["bold"] = (0x1D400, 0x1D41A, 0x1D7CE),
+        ["italic"] = (0x1D434, 0x1D44E, null),
+        ["bold-italic"] = (0x1D468, 0x1D482, null),
+        ["script"] = (0x1D49C, 0x1D4B6, null),
+        ["bold-script"] = (0x1D4D0, 0x1D4EA, null),
+        ["fraktur"] = (0x1D504, 0x1D51E, null),
+        ["double-struck"] = (0x1D538, 0x1D552, 0x1D7D8),
+        ["bold-fraktur"] = (0x1D56C, 0x1D586, null),
+        ["sans-serif"] = (0x1D5A0, 0x1D5BA, 0x1D7E2),
+        ["bold-sans-serif"] = (0x1D5D4, 0x1D5EE, 0x1D7EC),
+        ["sans-serif-italic"] = (0x1D608, 0x1D622, null),
+        ["sans-serif-bold-italic"] = (0x1D63C, 0x1D656, null),
+        ["monospace"] = (0x1D670, 0x1D68A, 0x1D7F6),
+    };
+
+    // The letters Unicode had before the block (Letterlike Symbols): the block leaves their places empty.
+    private static readonly Dictionary<(string, char), char> Holes = new()
+    {
+        [("italic", 'h')] = 'ℎ',
+        [("script", 'B')] = 'ℬ', [("script", 'E')] = 'ℰ', [("script", 'F')] = 'ℱ', [("script", 'H')] = 'ℋ', [("script", 'I')] = 'ℐ',
+        [("script", 'L')] = 'ℒ', [("script", 'M')] = 'ℳ', [("script", 'R')] = 'ℛ', [("script", 'e')] = 'ℯ', [("script", 'g')] = 'ℊ',
+        [("script", 'o')] = 'ℴ',
+        [("fraktur", 'C')] = 'ℭ', [("fraktur", 'H')] = 'ℌ', [("fraktur", 'I')] = 'ℑ', [("fraktur", 'R')] = 'ℜ', [("fraktur", 'Z')] = 'ℨ',
+        [("double-struck", 'C')] = 'ℂ', [("double-struck", 'H')] = 'ℍ', [("double-struck", 'N')] = 'ℕ', [("double-struck", 'P')] = 'ℙ',
+        [("double-struck", 'Q')] = 'ℚ', [("double-struck", 'R')] = 'ℝ', [("double-struck", 'Z')] = 'ℤ',
+    };
+
+    private static readonly System.Text.RegularExpressions.Regex Styled = new(
+        @"<(?<el>mi|mn)(?<before>[^>]*?)\smathvariant=""(?<v>[a-z-]+)""(?<after>[^>]*)>(?<text>[A-Za-z0-9]+)</\k<el>>",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>The letter in <paramref name="variant"/>'s alphabet, or null when Unicode has no such character.</summary>
+    public static string? Letter(string variant, char c)
+    {
+        if (!Alphabets.TryGetValue(variant, out var a)) return null;
+        if (Holes.TryGetValue((variant, c), out var hole)) return hole.ToString();
+        int? code = c is >= 'A' and <= 'Z' ? a.Upper + (c - 'A') : c is >= 'a' and <= 'z' ? a.Lower + (c - 'a') : c is >= '0' and <= '9' && a.Digit is { } d ? d + (c - '0') : null;
+        return code is { } cp ? char.ConvertFromUtf32(cp) : null;
+    }
+
+    public static string Apply(string mathml)
+    {
+        if (!mathml.Contains("mathvariant=", StringComparison.Ordinal)) return mathml;
+        return Styled.Replace(mathml, m =>
+        {
+            var variant = m.Groups["v"].Value;
+            var sb = new StringBuilder();
+            foreach (var c in m.Groups["text"].Value)
+            {
+                if (Letter(variant, c) is not { } letter) return m.Value;
+                sb.Append(letter);
+            }
+            var el = m.Groups["el"].Value;
+            return $"<{el}{m.Groups["before"].Value}{m.Groups["after"].Value}>{sb}</{el}>";
+        });
     }
 }

@@ -11,6 +11,28 @@ namespace Lilia.Api.Features.EpubExport.Services;
 public sealed record EpubV2Picture(byte[] Data, string MediaType, double? HeightEm = null)
 {
     public string DataUri => $"data:{MediaType};base64,{Convert.ToBase64String(Data)}";
+
+    private static readonly Regex SvgWidth = new(@"<svg\b[^>]*?\swidth=['""](?<w>[0-9.]+)(?<unit>pt|px)?['""]", RegexOptions.Compiled);
+
+    /// <summary>
+    /// A drawn picture's width in em, as it prints in the PDF (4 Dec 2026, the comparison's fix 5): the TikZ compile's
+    /// SVG gives its size in TeX points without a unit, which a reader takes as pixels, so a 6 cm picture showed at
+    /// 75% and its labels were too small on a phone. The picture is drawn on 10 pt text, so 10 pt is 1 em: its labels
+    /// print at the size of the text around them. Null for a picture that isn't an SVG or names no width.
+    /// </summary>
+    public double? WidthEm
+    {
+        get
+        {
+            if (MediaType != "image/svg+xml") return null;
+            var head = Encoding.UTF8.GetString(Data, 0, Math.Min(Data.Length, 2048));
+            if (SvgWidth.Match(head) is not { Success: true } m
+                || !double.TryParse(m.Groups["w"].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var w)
+                || w <= 0) return null;
+            var pt = m.Groups["unit"].Value == "px" ? w * 0.75 : w;
+            return Math.Round(pt / 10, 2);
+        }
+    }
 }
 
 /// <summary>A picture, or why there is none. <see cref="Transient"/>: not the source's fault (the line of compiles was

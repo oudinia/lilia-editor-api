@@ -40,6 +40,10 @@ public class EpubV2ValidationTests : IntegrationTestBase
         // table notes and groups) drawn by the real LaTeX routes.
         { "academic", "2.0.1" }, { "every-block-type", "2.0.1" }, { "arabic", "2.0.1" }, { "large-300", "2.0.1" },
         { "pictures", "3.4" }, { "pictures", "3.3" }, { "pictures", "3.0" }, { "pictures", "2.0.1" },
+        // 4 Dec 2026, the comparison's precision fixes: displays in a lemma and a proof, an align with a label per
+        // line (ids inside MathML), styled letters, TikZ at its size, theorem heads, maths-only header cells, and
+        // links that held links.
+        { "precision", "3.4" }, { "precision", "3.3" }, { "precision", "3.0" }, { "precision", "2.0.1" },
     };
 
     private async Task<string> WriteSampleAsync(string sample, string version) => (await ExportSampleAsync(sample, version)).Path;
@@ -58,6 +62,7 @@ public class EpubV2ValidationTests : IntegrationTestBase
             "arabic" => new InMemoryEpubSource(EpubV2Fixtures.Doc("كتاب", "auto"), EpubV2Fixtures.Arabic()),
             "pictures" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Pictures and Tables"), EpubV2Fixtures.PicturesAndTables()),
             "known-bad" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Known bad cases"), EpubV2Fixtures.KnownBad()),
+            "precision" => new InMemoryEpubSource(EpubV2Fixtures.PrecisionDoc(), EpubV2Fixtures.Precision(), EpubV2Fixtures.Entries()),
             _ => new InMemoryEpubSource(EpubV2Fixtures.Doc("A Long Book"), EpubV2Fixtures.Large(300)),
         };
         var (epub, result) = await EpubV2ExportTests.ExportAsync(catalog, source, version, pictures: pictures);
@@ -102,6 +107,7 @@ public class EpubV2ValidationTests : IntegrationTestBase
     [InlineData("arabic", "3.4")]
     [InlineData("every-block-type", "3.4")]
     [InlineData("pictures", "3.4")]
+    [InlineData("precision", "3.4")]
     public async Task Ace_finds_no_serious_or_critical_violation(string sample, string version)
     {
         // Ace's headless runner (piece 2): the Electron one ("ace") needs an X display, which a service or CI run hasn't.
@@ -134,6 +140,8 @@ public class EpubV2ValidationTests : IntegrationTestBase
 
         violations.Where(v => v.Impact is "serious" or "critical").Select(v => $"{v.Impact} {v.Rule} ({v.Where})")
             .Should().BeEmpty($"Ace reports no serious or critical violation on the {sample} sample");
+        // Header cells holding only maths have a name (4 Dec 2026): not even Ace's minor "empty-table-header".
+        if (sample == "precision") violations.Select(v => v.Rule).Should().NotContain(r => r.Contains("empty-table-header") || r.Contains("Table header text"));
     }
 
     /// <summary>

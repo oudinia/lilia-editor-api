@@ -43,6 +43,8 @@ public sealed class EpubV2BlockContext
     public required IReadOnlyDictionary<string, string> Macros { get; init; }
     public required LanguageNames Names { get; init; }
     public IReadOnlyDictionary<string, string>? TheoremNames { get; init; }
+    /// <summary>The document's theorem kinds (style, counter), from its preamble.</summary>
+    public IReadOnlyDictionary<string, EpubV2TheoremKind>? Theorems { get; init; }
     public required EpubV2InlineParser Parser { get; init; }
     /// <summary>Piece 2: pictures from Lilia's LaTeX pipeline (maths fallback, TikZ, raw LaTeX); null: none are made.</summary>
     public EpubV2PictureBudget? Pictures { get; init; }
@@ -54,6 +56,11 @@ public sealed class EpubV2BlockContext
     public List<string> Warnings { get; } = new();
     public HashSet<string> InlineMarksUsed { get; } = new(StringComparer.Ordinal);
     public int NoteCount { get; set; }
+    /// <summary>The numbered display lines written so far in this block (the k of the <c>eqrow</c> and <c>id eqK</c>
+    /// tokens), counted as <see cref="EpubV2Outline"/> counts them.</summary>
+    public int DisplayRows { get; set; }
+    /// <summary>While set, a formula gets an accessible name (a table header cell holding only maths, 4 Dec 2026).</summary>
+    public bool LabelMaths { get; set; }
     public bool HasMath { get; set; }
     public int Images { get; set; }
     public int ImagesWithoutAlt { get; set; }
@@ -292,24 +299,30 @@ public static class EpubV2BlockWriters
 
     private static readonly Regex NotForKatex = new(@"\\label\s*\{[^{}]*\}|\\nonumber\b|\\notag\b", RegexOptions.Compiled);
 
+    /// <summary>
+    /// An equation block. Its source is read as LaTeX numbers it (<see cref="EpubV2DisplayMath"/>, 4 Dec 2026): a whole
+    /// <c>\begin{align}…\end{align}</c> with a <c>\label</c> per line gets a number per line and an id per line, as an
+    /// align block of rows does; before, it got one number and its labels printed as text ("[eq:flux]").
+    /// </summary>
     private static async Task Equation(EpubV2BlockContext ctx)
     {
-        var (mode, _) = EquationContent.ReadMode(ctx.Content);
+        var (mode, numbered) = EquationContent.ReadMode(ctx.Content);
         var source = EquationContent.ReadMathSource(ctx.Content);
         if (string.IsNullOrWhiteSpace(source)) source = ctx.Str("text");
-        source = NotForKatex.Replace(source, "").Trim();
         if (string.IsNullOrWhiteSpace(source)) return;
         if (mode == "inline")
         {
+            source = NotForKatex.Replace(source, "").Trim();
+            if (string.IsNullOrWhiteSpace(source)) return;
             var p = ctx.OpenNamed("p");
             await new EpubV2InlineWriter(ctx).WriteMathAsync(source, false, ctx.Out);
             ctx.Close(p);
             return;
         }
-        source = Lilia.Api.Services.DocumentExportService.AsWordDisplay(source);
-        var div = ctx.OpenRow(id: SelfId);
-        await new EpubV2InlineWriter(ctx).WriteMathAsync(source, true, ctx.Out);
-        ctx.Out.Append(EpubV2Tokens.T("eqno"));
+        var display = EpubV2DisplayMath.Read(source, mode, numbered);
+        if (string.IsNullOrWhiteSpace(display.Tex)) return;
+        var div = ctx.OpenRow(id: SelfId, extraClass: display.PerRow ? "equation-rows" : null);
+        await new EpubV2InlineWriter(ctx).WriteDisplayAsync(display, ctx.Out, inText: false);
         ctx.Close(div);
         // Only when MathML was written: a formula drawn as a picture makes no MathML page.
         if (ctx.HasMath) foreach (var p in ctx.Row.ManifestProperties) if (ctx.Target.ManifestProperty(p)) ctx.Properties.Add(p);
@@ -424,7 +437,9 @@ public static class EpubV2BlockWriters
         ctx.Images++;
         if (alt.Length == 0) alt = captionPlain;
         if (alt.Length == 0) { ctx.ImagesWithoutAlt++; ctx.Warn($"a {what} has no alt text and no caption"); }
-        ctx.Out.Append(EpubV2Tokens.T("img", JsonSerializer.Serialize(new { src = picture.DataUri, alt, cls = "drawn" })));
+        // At the size it prints in the PDF (its labels as large as the text), never wider than the page.
+        var style = picture.WidthEm is { } em ? $"width:{em.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}em" : null;
+        ctx.Out.Append(EpubV2Tokens.T("img", JsonSerializer.Serialize(new { src = picture.DataUri, alt, cls = "drawn", style })));
     }
 
     private static string Short(string? s) => s is null ? "" : s.Length <= 120 ? s : s[..117] + "...";
@@ -484,6 +499,9 @@ public static class EpubV2BlockWriters
         }
         return null;
     }
+
+    private static bool OnlyMaths(IReadOnlyList<EpubV2InlineNode> nodes) =>
+        nodes.Any(n => n is EpubV2InlineMath) && nodes.All(n => n is EpubV2InlineMath || n is EpubV2InlineText t && string.IsNullOrWhiteSpace(t.Text));
 
     private static int Span(JsonElement cell, string name) =>
         cell.ValueKind == JsonValueKind.Object && cell.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) && n > 1 ? n : 1;
@@ -567,7 +585,11 @@ public static class EpubV2BlockWriters
                             + (Span(cell, "rowspan") is var rs and > 1 ? $" rowspan=\"{rs}\"" : "");
                 var scope = th ? (spans.Length > 0 ? spans + " scope=\"col\"" : "scope=\"col\"") : spans;
                 var td = ctx.OpenNamed(th ? "th" : "td", extra: scope.Trim().Length > 0 ? scope.Trim() : null);
+                // A header cell of maths alone ($\Delta x$) has no text a checker can read (axe takes MathML as embedded
+                // content: Ace's "empty-table-header"), so its formulas carry their spoken text as a name.
+                ctx.LabelMaths = th && OnlyMaths(ctx.Parser.Parse(TableColumnFormat.CellText(cell)));
                 await ctx.InlineAsync(TableColumnFormat.CellText(cell));
+                ctx.LabelMaths = false;
                 if (notesWritten && markSlot is { } ms && layout.MarkAt(row.Index, at) is { } mark)
                 {
                     var sup = ctx.OpenSlot(ms);
@@ -754,6 +776,13 @@ public static class EpubV2BlockWriters
         ctx.Close(outer);
     }
 
+    /// <summary>
+    /// A theorem, lemma, definition or proof, as amsthm prints it (4 Dec 2026, the comparison's fix 7): a run-in head
+    /// ("<b>Theorem 2.1</b> (Gelfand). <i>For every…</i>") at the start of the first paragraph, the body in italic for
+    /// the plain style and upright for the definition and remark styles (the style the document's preamble gives the
+    /// kind, <see cref="EpubV2Theorems"/>; Lilia's own kinds are plain, as in the PDF). A remark's head and a proof's
+    /// are italic. Before, the head was a paragraph of its own and every body upright.
+    /// </summary>
     private static async Task Theorem(EpubV2BlockContext ctx)
     {
         var kind = ctx.Str("theoremType");
@@ -761,21 +790,30 @@ public static class EpubV2BlockWriters
         var proof = kind.Equals("proof", StringComparison.OrdinalIgnoreCase);
         var name = ctx.TheoremNames?.GetValueOrDefault(kind.ToLowerInvariant().TrimEnd('*'))
                    ?? (ctx.Str("name") is { Length: > 0 } custom ? custom : char.ToUpperInvariant(kind[0]) + kind[1..].TrimEnd('*'));
-        var div = ctx.OpenRow(id: SelfId, extraClass: proof ? null : Regex.Replace(kind.ToLowerInvariant(), "[^a-z0-9-]", ""));
-        var head = ctx.OpenNamed("p", "theorem-head");
-        ctx.Out.Append(proof ? "<em>" : "<strong>").Append(EpubV2Xml.Text(name));
-        if (!proof) ctx.Out.Append(EpubV2Tokens.T("num", " "));
-        ctx.Out.Append(proof ? "</em>" : "</strong>");
+        var style = EpubV2Theorems.StyleOf(ctx.Theorems, kind);
+        var div = ctx.OpenRow(id: SelfId, extraClass: EpubV2BlockContext.Join(proof ? null : Regex.Replace(kind.ToLowerInvariant(), "[^a-z0-9-]", ""), "thm-" + style));
+        var head = new StringBuilder("<span class=\"theorem-head\">");
+        var italicHead = style is "remark" or "proof";
+        head.Append(italicHead ? "<em>" : "<strong>").Append(EpubV2Xml.Text(name));
+        if (!proof) head.Append(EpubV2Tokens.T("num", " "));
+        head.Append(italicHead ? "</em>" : "</strong>");
         var title = ctx.Str("title");
         if (!string.IsNullOrWhiteSpace(title))
         {
-            ctx.Out.Append(" (");
-            await ctx.InlineAsync(title);
-            ctx.Out.Append(')');
+            head.Append(" (<span class=\"theorem-note\">");
+            await ctx.InlineAsync(title, head);
+            head.Append("</span>)");
         }
-        ctx.Out.Append('.');
-        ctx.Close(head);
-        await ctx.ParagraphsAsync(ctx.Str("text"));
+        head.Append(".</span> ");
+        var paragraphs = Regex.Split(ctx.Str("text") ?? "", @"\r?\n\s*\r?\n").Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+        if (paragraphs.Count == 0) paragraphs.Add("");
+        for (var i = 0; i < paragraphs.Count; i++)
+        {
+            var p = ctx.OpenNamed("p");
+            if (i == 0) ctx.Out.Append(head);
+            await ctx.InlineAsync(paragraphs[i].Trim());
+            ctx.Close(p);
+        }
         if (proof) ctx.Out.Append("<p class=\"qed\">∎</p>");
         ctx.Close(div);
     }
@@ -944,7 +982,7 @@ public static class EpubV2BlockWriters
 public sealed class EpubV2BlockRenderer
 {
     /// <summary>Bump when a writer changes what it writes for the same block, so cached fragments are not reused.</summary>
-    public const string WriterVersion = "2026-12-03.3";
+    public const string WriterVersion = "2026-12-04.1";
 
     private readonly EpubV2Catalog _catalog;
     private readonly EpubV2Target _target;
@@ -957,6 +995,7 @@ public sealed class EpubV2BlockRenderer
     private readonly string _contextKey;
     private readonly EpubV2PictureBudget? _pictures;
     private readonly EpubV2SourceDocument? _document;
+    private readonly IReadOnlyDictionary<string, EpubV2TheoremKind> _theorems;
 
     public EpubV2Target Target => _target;
     public int Hits { get; private set; }
@@ -968,6 +1007,7 @@ public sealed class EpubV2BlockRenderer
     {
         _pictures = pictures;
         _document = document;
+        _theorems = EpubV2Theorems.Read(document?.CustomPreamble);
         _catalog = catalog;
         _target = target;
         _math = math;
@@ -1050,6 +1090,7 @@ public sealed class EpubV2BlockRenderer
     {
         Catalog = _catalog, Target = target, Row = row, BlockType = type, Content = content, Math = _math, Macros = _macros,
         Names = _names, TheoremNames = _theoremNames, Parser = _parser, Pictures = _pictures, Document = _document,
+        Theorems = _theorems,
     };
 
     private static void Placeholder(EpubV2BlockContext ctx, string reason)
