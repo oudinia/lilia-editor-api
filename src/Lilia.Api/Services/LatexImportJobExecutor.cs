@@ -119,13 +119,35 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
             await MarkJobAsync(jobId, JobStatus.Processing, progress: 10, ct);
 
             // Phase 2 — Parse. Regex-walk the source once (unavoidable).
+            // The parser takes no cancellation token and runs on its own; the import waits for it at most ParseLimit
+            // (4 Dec 2026, the tester's 5,000-block stress file: a parse past Wolverine's 60 s message timeout left the
+            // job "processing" for ever, see the catch below).
             await tracker.ReportParsingAsync("Parsing LaTeX source...");
-            var parsed = await _latexParser.ParseTextAsync(loaded.RawImportData, new LatexImportOptions
+            var parseClock = System.Diagnostics.Stopwatch.StartNew();
+            var parsing = _latexParser.ParseTextAsync(loaded.RawImportData, new LatexImportOptions
             {
                 ExtractDocumentTitle = true,
                 ConvertEquationEnvironments = true,
                 ConvertDisplayMath = true,
             });
+            var limit = ParseLimit(_config);
+            if (await Task.WhenAny(parsing, Task.Delay(limit, ct)) != parsing)
+            {
+                ct.ThrowIfCancellationRequested();
+                throw new ImportFailedException(
+                    $"Reading this LaTeX took longer than {limit.TotalMinutes:0} minutes and was stopped. " +
+                    "Try importing it in parts (a chapter at a time).");
+            }
+            var parsed = await parsing;
+            _logger.LogInformation("[LatexImport] Parsed {Count} elements from {Bytes} characters in {Ms} ms for session {Session}",
+                parsed.Elements.Count, loaded.RawImportData.Length, parseClock.ElapsedMilliseconds, sessionId);
+            // Never an empty review in silence (4 Dec 2026): a source with text that gives no block is a failure with a reason.
+            // An empty document (nothing but commands in its body) still imports as one: exported and imported again, it is.
+            var hasText = HasText(loaded.RawImportData);
+            if (parsed.Elements.Count == 0 && hasText)
+                throw new ImportFailedException(
+                    "No content could be read from this LaTeX: no sections, paragraphs or equations were found. " +
+                    "Check that the file has its text between \\begin{document} and \\end{document}.");
 
             tracker.SetTotalBlocks(parsed.Elements.Count);
             await MarkJobAsync(jobId, JobStatus.Processing, progress: 40, ct);
@@ -136,6 +158,8 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
                 EnumerateBlockReviews(sessionId, parsed),
                 ct);
             _logger.LogInformation("[LatexImport] Staged {Count} block reviews for session {Session}", stagedBlocks, sessionId);
+            if (stagedBlocks == 0 && hasText)
+                throw new ImportFailedException("No blocks could be made from this LaTeX, so there is nothing to review.");
 
             // Phase 3.5 — Optional rev_* mirror dual-write (FT-IMP-001 §5 #1).
             // Off by default; flip Features:ImportRevDualWrite=true in appsettings
@@ -237,16 +261,53 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
         catch (Exception ex)
         {
             _logger.LogError(ex, "[LatexImport] Job {JobId} failed for session {Session}", jobId, sessionId);
-            await MarkJobAsync(jobId, JobStatus.Failed, progress: 0, ct, errorMessage: ex.Message);
+            // The failure is recorded without the message's token (4 Dec 2026). When Wolverine's time for the message ran
+            // out, that token was already cancelled: these writes threw too, and the job stayed "processing" and the session
+            // "parsing" for ever (the import page waited on "Processing document", then showed an empty review).
+            var reason = FailureReason(ex, ct);
+            await MarkJobAsync(jobId, JobStatus.Failed, progress: 0, CancellationToken.None, errorMessage: reason);
             await _context.ImportReviewSessions
                 .Where(s => s.Id == sessionId)
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(x => x.Status, "cancelled")
-                    .SetProperty(x => x.UpdatedAt, DateTime.UtcNow), ct);
-            await tracker.ReportFailedAsync(ex.Message);
+                    .SetProperty(x => x.UpdatedAt, DateTime.UtcNow), CancellationToken.None);
+            await tracker.ReportFailedAsync(reason);
+            // A failure with its reason is final: thrown again it would only be retried into the same failure.
+            if (ex is ImportFailedException) return;
             throw;
         }
     }
+
+    /// <summary>How long the parse may take: <c>Imports:LatexParseSeconds</c>, 10 minutes by default (the message's own
+    /// time, <see cref="Lilia.Api.Features.Imports.Handlers.RunImportJobHandler"/>, is longer).</summary>
+    internal static TimeSpan ParseLimit(IConfiguration config) =>
+        TimeSpan.FromSeconds(Math.Clamp(config.GetValue<int?>("Imports:LatexParseSeconds") ?? 600, 10, 1800));
+
+    /// <summary>
+    /// Whether the document's body (between <c>\begin{document}</c> and <c>\end{document}</c>, or the whole source without
+    /// them) holds any text once comments, commands and braces are taken out: an import of it that gives no block lost
+    /// something. <c>\maketitle</c> alone is no text.
+    /// </summary>
+    internal static bool HasText(string source)
+    {
+        var body = source;
+        var begin = body.IndexOf(@"\begin{document}", StringComparison.Ordinal);
+        if (begin >= 0) body = body[(begin + @"\begin{document}".Length)..];
+        var end = body.IndexOf(@"\end{document}", StringComparison.Ordinal);
+        if (end >= 0) body = body[..end];
+        body = System.Text.RegularExpressions.Regex.Replace(body, @"(?<!\\)%.*", "");
+        body = System.Text.RegularExpressions.Regex.Replace(body, @"\\[A-Za-z@]+\*?|[{}\[\]\s~]", "");
+        return body.Length > 0;
+    }
+
+    /// <summary>The job's error message, in words the import page can show.</summary>
+    internal static string FailureReason(Exception ex, CancellationToken ct) => ex switch
+    {
+        ImportFailedException failed => failed.Message,
+        OperationCanceledException when ct.IsCancellationRequested =>
+            "The import was stopped before it finished (it ran out of time or the server restarted). Try again; a very large file can be imported in parts.",
+        _ => ex.Message,
+    };
 
     /// <summary>
     /// FT-IMP-001 dual-write: insert a RevDocument for the instance and
@@ -689,3 +750,6 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
         _logger.LogInformation("[LatexImport] Recorded {DistinctTokens} distinct tokens for session {Session}", usages.Count, sessionId);
     }
 }
+
+/// <summary>An import that can't go on, with the reason to show the author (4 Dec 2026).</summary>
+public sealed class ImportFailedException(string message) : Exception(message);

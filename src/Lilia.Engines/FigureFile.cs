@@ -95,6 +95,13 @@ public static class FigureFile
         return looksRight ? (bytes, ext) : null;
     }
 
+    /// <summary>
+    /// A stored picture with nothing in it: an empty file, or one of only zero bytes. Packed, it stopped the PDF
+    /// ("!pdfTeX error", a 500: the tester's EPUB with a zero-byte image, 4 Dec 2026); left out, the figure prints its
+    /// "Missing figure" frame. Only that: a picture whose bytes are something is packed as before.
+    /// </summary>
+    public static bool Unreadable(byte[] bytes, string fileName) => bytes.Length == 0 || !bytes.AsSpan().ContainsAnyExcept((byte)0);
+
     /// <summary>".png" or ".jpg" for a base64 PNG or JPEG data: source, from its header alone; null otherwise.</summary>
     private static string? EmbeddedExtension(string? src)
     {

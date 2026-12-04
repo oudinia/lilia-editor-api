@@ -105,12 +105,15 @@ public sealed class EpubV2Importer : IEpubV2Importer
         var router = new EpubV2ImportRouter(catalog);
         EpubV2ImportContext? ctx = null;
         var imageBytes = new long[1];
+        // What the import repaired quietly (4 Dec 2026, the tester's 13 broken books: all imported with no word): one
+        // diagnostic per kind, below.
+        var repairs = new Repairs();
         // A picture's path is relative to the page that names it: the chapter being read.
         ctx = new EpubV2ImportContext
         {
             Router = router,
             Epub2 = version.StartsWith('2'),
-            Image = src => LookUpImage(zip, budget, mediaTypes, ctx!.Chapter, src, imageBytes),
+            Image = src => LookUpImage(zip, budget, mediaTypes, ctx!.Chapter, src, imageBytes, repairs),
         };
         var walker = new EpubV2BookWalker(ctx);
 
@@ -155,6 +158,7 @@ public sealed class EpubV2Importer : IEpubV2Importer
             }
         }
         walker.Finish();
+        diagnostics.AddRange(Repaired(zip, opf, opfDir, manifest.Values.Select(i => i.Href!), metadata, repairs));
 
         return new EpubV2ImportResult
         {
@@ -199,18 +203,85 @@ public sealed class EpubV2Importer : IEpubV2Importer
         return string.Join('/', parts);
     }
 
+    /// <summary>What a book's pictures needed, counted while it is read.</summary>
+    internal sealed class Repairs
+    {
+        public int Outside, Remote, Empty;
+    }
+
+    /// <summary>
+    /// One diagnostic per kind of repair the import made without a word before (4 Dec 2026): paths that climb out of the
+    /// book, encrypted files, files on the web, empty pictures, no language, no title. Info when nothing is lost,
+    /// a warning when something isn't in the import.
+    /// </summary>
+    internal static IEnumerable<EpubV2ImportDiagnostic> Repaired(ZipArchive zip, XDocument opf, string opfDir, IEnumerable<string> hrefs,
+        EpubMetadata metadata, Repairs repairs)
+    {
+        var list = hrefs.ToList();
+        var outside = repairs.Outside + list.Count(h => !IsRemote(h) && Escapes(opfDir, h));
+        if (outside > 0)
+            yield return new EpubV2ImportDiagnostic("parse_ambiguity", "warning", "EPUB.PATH_OUTSIDE_BOOK",
+                $"The book referred to files outside itself (paths with ../ beyond its root), {outside} time(s): they were read inside the book, or left out.",
+                "Check the pictures and chapters near those references.");
+        if (zip.GetEntry("META-INF/encryption.xml") is not null)
+            yield return new EpubV2ImportDiagnostic("parse_ambiguity", "warning", "EPUB.ENCRYPTED_FILES",
+                "The book declares encrypted files (META-INF/encryption.xml, DRM or obfuscated fonts): Lilia doesn't decrypt them, so any encrypted font or picture was not used.",
+                "If text or pictures are missing, import a copy of the book without DRM.");
+        var remote = repairs.Remote + list.Count(IsRemote);
+        if (remote > 0)
+            yield return new EpubV2ImportDiagnostic("missing_asset", "warning", "EPUB.REMOTE_RESOURCES",
+                $"The book refers to {remote} file(s) on the web (pictures, styles or fonts): they were not fetched.",
+                "Add those pictures in the editor if they matter.");
+        if (repairs.Empty > 0)
+            yield return new EpubV2ImportDiagnostic("missing_asset", "warning", "EPUB.EMPTY_IMAGE",
+                $"{repairs.Empty} picture(s) in the book were empty files: each is shown as a placeholder, in the editor and in every export.",
+                "Add the pictures again in the editor.");
+        if (metadata.Language is null)
+            yield return new EpubV2ImportDiagnostic("auto_shimmed", "info", "EPUB.NO_LANGUAGE",
+                "The book doesn't say its language: Lilia detects it from the text.", "Set the language in the document's settings if it is wrong.");
+        if (string.IsNullOrWhiteSpace(metadata.Title) || metadata.Title == "Unknown")
+            yield return new EpubV2ImportDiagnostic("auto_shimmed", "info", "EPUB.NO_TITLE",
+                "The book has no title: the document is named after the file.", "Rename the document if needed.");
+    }
+
+    private static bool IsRemote(string href) => Uri.TryCreate(href.Trim(), UriKind.Absolute, out var u) && u.Scheme is "http" or "https";
+
+    /// <summary>Whether <paramref name="href"/>, relative to <paramref name="baseDir"/>, climbs above the book's root.</summary>
+    internal static bool Escapes(string baseDir, string href)
+    {
+        if (href.StartsWith('/')) return false;
+        var cut = href.IndexOfAny(new[] { '#', '?' });
+        if (cut >= 0) href = href[..cut];
+        var depth = baseDir.Split('/', StringSplitOptions.RemoveEmptyEntries).Length;
+        foreach (var p in Uri.UnescapeDataString(href).Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (p == "..") { if (--depth < 0) return true; }
+            else if (p != ".") depth++;
+        }
+        return false;
+    }
+
     private static EpubV2ImageLookup LookUpImage(ZipArchive zip, ZipBudget budget, IReadOnlyDictionary<string, string> mediaTypes, string chapter, string src,
-        long[] used)
+        long[] used, Repairs repairs)
     {
         src = src.Trim();
         if (src.Length == 0) return new(null, "An image without a source.");
         if (src.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return new(src, null);
         if (Uri.TryCreate(src, UriKind.Absolute, out var abs) && abs.Scheme is "http" or "https")
+        {
+            repairs.Remote++;
             return new(null, "A picture on the web, not in the book: it was not fetched.");
+        }
         var dir = chapter.Contains('/') ? chapter[..chapter.LastIndexOf('/')] : "";
+        if (Escapes(dir, src)) repairs.Outside++;
         var path = Resolve(dir, src);
         var entry = zip.GetEntry(path);
         if (entry is null) return new(null, $"The picture {path} isn't in the book.");
+        if (entry.Length == 0)
+        {
+            repairs.Empty++;
+            return new(null, $"The picture {path} is an empty file: it is shown as a placeholder.", Drop: true);
+        }
         if (entry.Length > MaxImageBytes) return new(null, $"The picture {path} is over {MaxImageBytes / 1024 / 1024} MB and was left out.");
         var type = mediaTypes.GetValueOrDefault(path) is { Length: > 0 } t && t.StartsWith("image/", StringComparison.Ordinal) ? t
             : Path.GetExtension(path).ToLowerInvariant() switch
@@ -244,6 +315,21 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
     private readonly List<XNode> _loose = new();
     private readonly EpubBlockMapping? _paragraph;
     private readonly EpubBlockMapping? _chapterBreak;
+    // The containers the stream is inside (a section, a poem's article), innermost last.
+    private readonly List<EpubV2ElementInfo> _open = new();
+
+    /// <summary>
+    /// The longest text a paragraph block takes (4 Dec 2026, the tester's linear-algebra textbook, whose lists of theorems
+    /// came in as paragraphs of 19,000 characters and froze the review and the editor). A longer one is split at line
+    /// breaks, else at sentence ends, with a warning on its first part.
+    /// </summary>
+    public const int MaxBlockChars = 6000;
+
+    private static readonly HashSet<string> PoemTypes = new(StringComparer.Ordinal)
+        { "z3998:poem", "z3998:verse", "z3998:song", "z3998:hymn", "z3998:lyrics", "z3998:stanza" };
+    private static readonly HashSet<string> PoemClasses = new(StringComparer.OrdinalIgnoreCase) { "poem", "poetry", "verse", "stanza", "song", "lyrics" };
+
+    public bool InPoem => _open.Any(i => i.EpubTypes.Any(PoemTypes.Contains) || i.Classes.Any(PoemClasses.Contains));
 
     public List<EpubV2ImportedBlock> Blocks { get; } = new();
 
@@ -279,7 +365,58 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
             PendingCaption = null;
             _chapter.Add(Make(_paragraph, new Dictionary<string, object?> { ["text"] = waiting }));
         }
+        if (block.Type == "paragraph" && block.Content.GetValueOrDefault("text") is string { Length: > MaxBlockChars } giant && _paragraph is not null)
+        {
+            var parts = SplitText(giant, MaxBlockChars);
+            block.Content["text"] = parts[0];
+            _ctx.Warn(block, "EPUB.BLOCK_SPLIT", "parse_ambiguity", "warning",
+                $"A paragraph of {giant.Length:N0} characters was split into {parts.Count} paragraphs, so the editor stays quick.",
+                "Check where it was split.", giant[..Math.Min(200, giant.Length)]);
+            _chapter.Add(block);
+            foreach (var part in parts.Skip(1)) _chapter.Add(Make(_paragraph, new Dictionary<string, object?> { ["text"] = part }));
+            return;
+        }
         _chapter.Add(block);
+    }
+
+    /// <summary>A long text in parts of at most <paramref name="max"/> characters: at line breaks, else after a sentence,
+    /// else at a space; never inside a formula (<c>$…$</c>) or a command's braces when that can be avoided.</summary>
+    internal static List<string> SplitText(string text, int max)
+    {
+        var parts = new List<string>();
+        var rest = text;
+        while (rest.Length > max)
+        {
+            var window = rest[..max];
+            var cut = Safe(window, window.LastIndexOf('\n'));
+            if (cut < max / 3) cut = Math.Max(cut, Safe(window, LastSentenceEnd(window)));
+            if (cut < max / 3) cut = Math.Max(cut, Safe(window, window.LastIndexOf(' ')));
+            if (cut <= 0) cut = max;
+            parts.Add(rest[..cut].TrimEnd());
+            rest = rest[cut..].TrimStart();
+        }
+        if (rest.Length > 0 || parts.Count == 0) parts.Add(rest);
+        return parts;
+
+        static int LastSentenceEnd(string s)
+        {
+            for (var i = s.Length - 2; i > 0; i--)
+                if (s[i] is '.' or '!' or '?' && s[i + 1] == ' ') return i + 1;
+            return -1;
+        }
+        // A cut inside $…$ or inside braces moves back before it.
+        static int Safe(string s, int at)
+        {
+            while (at > 0)
+            {
+                var head = s[..at];
+                var dollars = head.Count(c => c == '$') - System.Text.RegularExpressions.Regex.Matches(head, @"\\\$").Count;
+                var depth = head.Count(c => c == '{') - head.Count(c => c == '}');
+                if (dollars % 2 == 0 && depth <= 0) return at;
+                at = s.LastIndexOfAny(new[] { ' ', '\n' }, at - 1);
+            }
+            return at;
+        }
     }
 
     public EpubV2ImportedBlock? Last => _chapter.Count > 0 ? _chapter[^1] : null;
@@ -292,6 +429,7 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
     /// <summary>Reads one chapter's body; false when it has none.</summary>
     public bool ReadChapter(XmlReader r)
     {
+        _open.Clear();
         try
         {
             while (r.Read())
@@ -314,6 +452,8 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
                     case XmlNodeType.EndElement:
                         FlushLoose();
                         if (r.Depth == depth) return true;
+                        // Only a container's end reaches here: a block's element was read whole.
+                        if (_open.Count > 0) _open.RemoveAt(_open.Count - 1);
                         break;
                 }
             }
@@ -338,6 +478,7 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
                 return true;
             case EpubV2WalkKind.Container:
                 FlushLoose();
+                if (!r.IsEmptyElement) _open.Add(info);
                 return false; // its children follow in the stream; its end flushes what they leave
             case EpubV2WalkKind.Phrasing:
                 _loose.Add(XNode.ReadFrom(r));
@@ -363,6 +504,14 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
         if (route is not null) return (route.Container ? EpubV2WalkKind.Container : EpubV2WalkKind.Leaf, route);
         if (_ctx.Router.IsNavigation(info))
         {
+            // The book's contents (epub:type="toc" on a page's section or nav that no row took): Lilia's own table of
+            // contents block in its place (4 Dec 2026), once per book; the rest of the navigation is left out.
+            if (info.EpubTypes.Contains("toc") && _ctx.Router.RowByTemplate("toc") is { } toc)
+            {
+                FlushLoose();
+                EpubV2BlockReaders.Contents(toc, this, null);
+                return (EpubV2WalkKind.Skip, null);
+            }
             _ctx.Count("EPUB.NAVIGATION_SKIPPED", $"nav {string.Join(' ', info.EpubTypes)}", "parse_ambiguity", "info",
                 "The book's own navigation (landmarks, page list) was skipped: Lilia makes its own contents.");
             return (EpubV2WalkKind.Skip, null);
@@ -435,7 +584,9 @@ public sealed class EpubV2BookWalker : IEpubV2Walker
                 case EpubV2WalkKind.Phrasing: _loose.Add(e); break;
                 case EpubV2WalkKind.Container:
                     FlushLoose();
-                    Children(e.Nodes());
+                    _open.Add(info);
+                    try { Children(e.Nodes()); }
+                    finally { _open.RemoveAt(_open.Count - 1); }
                     FlushLoose();
                     break;
                 default:

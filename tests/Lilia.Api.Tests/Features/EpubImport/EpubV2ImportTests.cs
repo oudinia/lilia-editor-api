@@ -209,7 +209,8 @@ public class EpubV2ImportTests : IntegrationTestBase
             "<p>Second file, a note in another file<a href=\"c0.xhtml#n1\" epub:type=\"noteref\">1</a>.</p>",
         }, epub2Doctype: true));
         result.PackageVersion.Should().Be("2.0");
-        result.Blocks[0].Content["text"].Should().Be("Chapter~One");
+        // A heading is one line: its no-break space is a space, not a tie the heading would show as "~" (4 Dec 2026).
+        result.Blocks[0].Content["text"].Should().Be("Chapter One");
         result.Blocks[1].Content["text"].Should().Be(@"Café — AT&T… a note\footnote{The note's *text*.}.");
         var list = result.Blocks.Single(b => b.Type == "list");
         Text(list).Should().Contain("Nested").And.Contain("children");
