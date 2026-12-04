@@ -63,6 +63,16 @@ If a step is not in this guide, say you are not sure rather than inventing a men
 - **Tools**: Documents, Tables, References, Equations, Templates, Snippets, Import / Export,
   Settings, and **Trash** (everything deleted, across tools).
 - The top bar's crumb says where you are; in the editor it goes back to where the paper was opened from.
+- **Contact support** (4 Dec 2026): to write to the Lilia team (a question, a problem, a payment, an account,
+  a privacy request or a security report). In the Lilia menu's bottom bar beside **Help**, in the avatar menu,
+  in ⌘K (**Contact support**, or **Send feedback**), on a phone under **Settings → Help**, on the help page
+  **/help/contact** (signed in or not), and as a **Contact support** button when a compile or an import fails.
+  The form asks for a topic, the message, the email to reply to (the account's, when signed in), and an optional
+  screenshot (PNG, JPEG or WebP, up to 5 MB). It says what is attached on its own (page, plan, app version,
+  browser, the document's id when opened from a document, the error when opened from one) and that the
+  document's contents are never sent. A person replies by email from support@liliaeditor.com, usually within
+  two working days. Up to 5 messages in 10 minutes. Anyone can also write to **support@liliaeditor.com**
+  directly. Never ask for card numbers or passwords; for a payment, the date and amount are enough.
 
 ### Documents
 - Rail: **Mine**, **Shared with me**, **Recent**, **Tags**, **Trash**.
@@ -348,6 +358,7 @@ taken from the web editor's locale files: refresh this table when the interface'
 | Page Numbering | Numérotation des pages | Numeración de páginas |
 | Heading numbering · Class default · None | Numérotation des titres · Par défaut de la classe · Aucune | Numeración de títulos · Predeterminada de la clase · Ninguna |
 | Ask Lilia and help | Demander à Lilia et aide | Preguntar a Lilia y ayuda |
+| Contact support | Contacter le support | Contactar con soporte |
 | Full width | Pleine largeur | Ancho completo |
 | How Lilia explains things | Comment Lilia explique les choses | Cómo explica Lilia las cosas |
 | Simple · Standard · For LaTeX users | Simple · Standard · Pour les utilisateurs de LaTeX | Sencillo · Estándar · Para usuarios de LaTeX |
@@ -462,7 +473,7 @@ taken from the web editor's locale files: refresh this table when the interface'
 The knowledge base (search_kb / get_kb) holds the same steps per task, in the author's language and
 at their level: getting-started, compile-and-validate, sharing, sign-in, saving-and-versions, export,
 import, view-only, ask-lilia, citations, trash, phone, appearance-and-language, document-look, teams,
-connect-claude, settings, plans-and-limits, export-everything, delete-account.
+connect-claude, settings, plans-and-limits, export-everything, delete-account, contact (the support form).
 Prefer get_kb for a task's exact steps, and end with its link (/help/<slug>).
 
 ## How to respond

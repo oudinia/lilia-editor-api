@@ -25,6 +25,11 @@ public class EmailService : IEmailService
     public Task SendAccountEmailAsync(string to, string subject, string htmlBody, string? textBody = null) =>
         SendEmailCoreAsync(to, subject, htmlBody, textBody, null, EmailKind.Account);
 
+    /// <summary>The support form's message to the support inbox: an account email (no Unsubscribe), Reply-To the person.</summary>
+    public Task SendSupportRequestAsync(string to, string replyTo, string subject, string htmlBody, string textBody, string logSubject, string? triggeredBy) =>
+        _gateway.SendAsync(new OutgoingEmail(to, subject, htmlBody, textBody, replyTo, EmailKind.Account,
+            TemplateKey: "support", LogSubject: logSubject, TriggeredBy: triggeredBy));
+
     /// <summary>Send, with an optional Reply-To (the owner, when they allow replies), through the gateway.</summary>
     private async Task SendEmailCoreAsync(string to, string subject, string htmlBody, string? textBody, string? replyTo, EmailKind kind,
         IReadOnlyDictionary<string, string>? headers = null, RenderedEmail? rendered = null, string? templateKey = null)
