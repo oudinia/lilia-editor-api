@@ -105,12 +105,15 @@ public sealed class EpubV2Importer : IEpubV2Importer
         var router = new EpubV2ImportRouter(catalog);
         EpubV2ImportContext? ctx = null;
         var imageBytes = new long[1];
+        // What the import repaired quietly (4 Dec 2026, the tester's 13 broken books: all imported with no word): one
+        // diagnostic per kind, below.
+        var repairs = new Repairs();
         // A picture's path is relative to the page that names it: the chapter being read.
         ctx = new EpubV2ImportContext
         {
             Router = router,
             Epub2 = version.StartsWith('2'),
-            Image = src => LookUpImage(zip, budget, mediaTypes, ctx!.Chapter, src, imageBytes),
+            Image = src => LookUpImage(zip, budget, mediaTypes, ctx!.Chapter, src, imageBytes, repairs),
         };
         var walker = new EpubV2BookWalker(ctx);
 
@@ -155,6 +158,7 @@ public sealed class EpubV2Importer : IEpubV2Importer
             }
         }
         walker.Finish();
+        diagnostics.AddRange(Repaired(zip, opf, opfDir, manifest.Values.Select(i => i.Href!), metadata, repairs));
 
         return new EpubV2ImportResult
         {
@@ -199,18 +203,85 @@ public sealed class EpubV2Importer : IEpubV2Importer
         return string.Join('/', parts);
     }
 
+    /// <summary>What a book's pictures needed, counted while it is read.</summary>
+    internal sealed class Repairs
+    {
+        public int Outside, Remote, Empty;
+    }
+
+    /// <summary>
+    /// One diagnostic per kind of repair the import made without a word before (4 Dec 2026): paths that climb out of the
+    /// book, encrypted files, files on the web, empty pictures, no language, no title. Info when nothing is lost,
+    /// a warning when something isn't in the import.
+    /// </summary>
+    internal static IEnumerable<EpubV2ImportDiagnostic> Repaired(ZipArchive zip, XDocument opf, string opfDir, IEnumerable<string> hrefs,
+        EpubMetadata metadata, Repairs repairs)
+    {
+        var list = hrefs.ToList();
+        var outside = repairs.Outside + list.Count(h => !IsRemote(h) && Escapes(opfDir, h));
+        if (outside > 0)
+            yield return new EpubV2ImportDiagnostic("parse_ambiguity", "warning", "EPUB.PATH_OUTSIDE_BOOK",
+                $"The book referred to files outside itself (paths with ../ beyond its root), {outside} time(s): they were read inside the book, or left out.",
+                "Check the pictures and chapters near those references.");
+        if (zip.GetEntry("META-INF/encryption.xml") is not null)
+            yield return new EpubV2ImportDiagnostic("parse_ambiguity", "warning", "EPUB.ENCRYPTED_FILES",
+                "The book declares encrypted files (META-INF/encryption.xml, DRM or obfuscated fonts): Lilia doesn't decrypt them, so any encrypted font or picture was not used.",
+                "If text or pictures are missing, import a copy of the book without DRM.");
+        var remote = repairs.Remote + list.Count(IsRemote);
+        if (remote > 0)
+            yield return new EpubV2ImportDiagnostic("missing_asset", "warning", "EPUB.REMOTE_RESOURCES",
+                $"The book refers to {remote} file(s) on the web (pictures, styles or fonts): they were not fetched.",
+                "Add those pictures in the editor if they matter.");
+        if (repairs.Empty > 0)
+            yield return new EpubV2ImportDiagnostic("missing_asset", "warning", "EPUB.EMPTY_IMAGE",
+                $"{repairs.Empty} picture(s) in the book were empty files: each is shown as a placeholder, in the editor and in every export.",
+                "Add the pictures again in the editor.");
+        if (metadata.Language is null)
+            yield return new EpubV2ImportDiagnostic("auto_shimmed", "info", "EPUB.NO_LANGUAGE",
+                "The book doesn't say its language: Lilia detects it from the text.", "Set the language in the document's settings if it is wrong.");
+        if (string.IsNullOrWhiteSpace(metadata.Title) || metadata.Title == "Unknown")
+            yield return new EpubV2ImportDiagnostic("auto_shimmed", "info", "EPUB.NO_TITLE",
+                "The book has no title: the document is named after the file.", "Rename the document if needed.");
+    }
+
+    private static bool IsRemote(string href) => Uri.TryCreate(href.Trim(), UriKind.Absolute, out var u) && u.Scheme is "http" or "https";
+
+    /// <summary>Whether <paramref name="href"/>, relative to <paramref name="baseDir"/>, climbs above the book's root.</summary>
+    internal static bool Escapes(string baseDir, string href)
+    {
+        if (href.StartsWith('/')) return false;
+        var cut = href.IndexOfAny(new[] { '#', '?' });
+        if (cut >= 0) href = href[..cut];
+        var depth = baseDir.Split('/', StringSplitOptions.RemoveEmptyEntries).Length;
+        foreach (var p in Uri.UnescapeDataString(href).Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (p == "..") { if (--depth < 0) return true; }
+            else if (p != ".") depth++;
+        }
+        return false;
+    }
+
     private static EpubV2ImageLookup LookUpImage(ZipArchive zip, ZipBudget budget, IReadOnlyDictionary<string, string> mediaTypes, string chapter, string src,
-        long[] used)
+        long[] used, Repairs repairs)
     {
         src = src.Trim();
         if (src.Length == 0) return new(null, "An image without a source.");
         if (src.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return new(src, null);
         if (Uri.TryCreate(src, UriKind.Absolute, out var abs) && abs.Scheme is "http" or "https")
+        {
+            repairs.Remote++;
             return new(null, "A picture on the web, not in the book: it was not fetched.");
+        }
         var dir = chapter.Contains('/') ? chapter[..chapter.LastIndexOf('/')] : "";
+        if (Escapes(dir, src)) repairs.Outside++;
         var path = Resolve(dir, src);
         var entry = zip.GetEntry(path);
         if (entry is null) return new(null, $"The picture {path} isn't in the book.");
+        if (entry.Length == 0)
+        {
+            repairs.Empty++;
+            return new(null, $"The picture {path} is an empty file: it is shown as a placeholder.", Drop: true);
+        }
         if (entry.Length > MaxImageBytes) return new(null, $"The picture {path} is over {MaxImageBytes / 1024 / 1024} MB and was left out.");
         var type = mediaTypes.GetValueOrDefault(path) is { Length: > 0 } t && t.StartsWith("image/", StringComparison.Ordinal) ? t
             : Path.GetExtension(path).ToLowerInvariant() switch

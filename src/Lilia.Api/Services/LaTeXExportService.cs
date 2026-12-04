@@ -1544,6 +1544,14 @@ public class LaTeXExportService : ILaTeXExportService
                 await using var imageStream = await _storageService.DownloadAsync(storageKey);
                 using var copy = new MemoryStream();
                 await imageStream.CopyToAsync(copy);
+                // An empty picture is left out (its figure prints the "Missing figure" frame): packed, it
+                // stopped pdflatex and the PDF was a 500 (4 Dec 2026).
+                if (FigureFile.Unreadable(copy.ToArray(), filename))
+                {
+                    _logger.LogWarning("Image for block {BlockId} is empty or unreadable ({Bytes} bytes): left out", block.Id, copy.Length);
+                    missing.Add(filename);
+                    continue;
+                }
                 images.Add(($"figures/{filename}", copy.ToArray()));
             }
             catch (Exception ex)
@@ -1583,6 +1591,11 @@ public class LaTeXExportService : ILaTeXExportService
                 await using var stream = await _storageService.DownloadAsync(asset.StorageKey);
                 using var copy = new MemoryStream();
                 await stream.CopyToAsync(copy);
+                if (FigureFile.Unreadable(copy.ToArray(), match.Path))
+                {
+                    missing.Add(name);
+                    continue;
+                }
                 images.Add(($"figures/{match.Path}", copy.ToArray()));
             }
             catch (Exception ex)

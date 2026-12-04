@@ -318,7 +318,11 @@ public static class EpubV2BlockReaders
         var found = w.Ctx.Image(src);
         problem = found.Problem;
         if (found.DataUrl is not null) w.Ctx.Images++;
-        return found.DataUrl ?? (src.Length > 0 ? src : null);
+        // A picture without a description (4 Dec 2026, the tester's broken books): kept, and said once for the book.
+        if (string.IsNullOrWhiteSpace((string?)img.Attribute("alt")) && !EpubV2Xhtml.HasClass(img, "cover"))
+            w.Ctx.Count("EPUB.IMAGE_NO_ALT", "img", "auto_shimmed", "info",
+                "Pictures without a description (alt text) were kept as they are.", "Add a description in the editor, so the book stays accessible.", src);
+        return found.DataUrl ?? (found.Drop || src.Length == 0 ? null : src);
     }
 
     private static object Cell(IEpubV2Walker w, XElement cell)

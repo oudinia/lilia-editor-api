@@ -61,7 +61,9 @@ public sealed class EpubV2ImportContext
     }
 }
 
-public sealed record EpubV2ImageLookup(string? DataUrl, string? Problem);
+/// <param name="Drop">The picture can't be shown at all (an empty file): the figure keeps its place and caption, without a
+/// source, so every export draws its placeholder.</param>
+public sealed record EpubV2ImageLookup(string? DataUrl, string? Problem, bool Drop = false);
 
 /// <summary>
 /// Inline XHTML read into Lilia's inline LML (<c>**bold**</c>, <c>$x^2$</c>, <c>\href{…}{…}</c>, <c>@cite{key}</c>,

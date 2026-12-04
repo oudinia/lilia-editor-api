@@ -150,4 +150,39 @@ public class PdfExportImageTests : IntegrationTestBase
 
         pdf.Should().NotBeEmpty("one unresolvable figure must not cost the document");
     }
+
+    // ── an empty picture (4 Dec 2026) ─────────────────────────────────────
+
+    [Trait("Category", "RequiresTeX")]
+    [Theory]
+    [InlineData(0)]
+    [InlineData(37)]
+    public async Task AnEmptyOrBrokenPictureIsAPlaceholderNotAFailedPdf(int length)
+    {
+        // The tester's EPUB with a zero-byte image: packed into figures/, it stopped pdflatex ("!pdfTeX error") and the
+        // PDF export was a 500. Now the figure prints its "Missing figure" frame.
+        var doc = await SeedDocumentAsync(_userId, "With an empty picture");
+        var storage = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+            .GetRequiredService<Lilia.Core.Interfaces.IStorageService>(Fixture.Factory.Services);
+        var key = $"{_userId}/documents/{doc.Id}/import-assets/empty-{length}.png";
+        await storage.UploadAsync(key, new MemoryStream(new byte[length]), "image/png");
+        await SeedBlockAsync(doc.Id, "figure", $$"""{"src":"/uploads/{{key}}","caption":"An empty picture.","alt":"empty"}""", 0);
+        await SeedBlockAsync(doc.Id, "paragraph", """{"text":"Body after the figure."}""", 1);
+
+        var pdf = await ExportPdfAsync(doc.Id);
+
+        Encoding.Latin1.GetString(pdf, 0, 5).Should().Be("%PDF-");
+    }
+
+    [Theory]
+    [InlineData(0, "a.png", true)]
+    [InlineData(37, "a.png", true)]
+    public void UnreadableSaysWhichPicturesLaTeXCannotRead(int length, string name, bool unreadable) =>
+        Lilia.Engines.FigureFile.Unreadable(new byte[length], name).Should().Be(unreadable);
+
+    [Fact]
+    public void APictureWithBytesIsPackedAsBefore() => Lilia.Engines.FigureFile.Unreadable("%PDF"u8.ToArray(), "fig.pdf").Should().BeFalse();
+
+    [Fact]
+    public void ARealPngIsReadable() => Lilia.Engines.FigureFile.Unreadable(OnePixelPng(), "a.png").Should().BeFalse();
 }

@@ -162,4 +162,71 @@ public class EpubV2ImportTesterBooksTests : IntegrationTestBase
         var maths = string.Join(" ", Enumerable.Range(1, 3000).Select(i => $"so $a_{{{i}}} + b = c$ holds"));
         EpubV2BookWalker.SplitText(maths, 6000).Should().OnlyContain(p => p.Count(c => c == '$') % 2 == 0, "never cut inside a formula");
     }
+
+    /// <summary>A deliberately broken book (the tester's set of 13): no title or language, a path out of the book, encryption,
+    /// files on the web, an empty picture without a description.</summary>
+    private static byte[] BrokenBook()
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            void Put(string name, string text)
+            {
+                using var w = new StreamWriter(zip.CreateEntry(name).Open(), new System.Text.UTF8Encoding(false));
+                w.Write(text);
+            }
+            Put("mimetype", "application/epub+zip");
+            Put("META-INF/container.xml", """
+                <?xml version="1.0"?>
+                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+                </container>
+                """);
+            Put("META-INF/encryption.xml", """<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"/>""");
+            Put("OEBPS/content.opf", """
+                <?xml version="1.0"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">x</dc:identifier></metadata>
+                  <manifest>
+                    <item id="c0" href="text/c0.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="css" href="https://example.org/style.css" media-type="text/css"/>
+                    <item id="out" href="../../outside.css" media-type="text/css"/>
+                    <item id="img" href="images/empty.png" media-type="image/png"/>
+                  </manifest>
+                  <spine><itemref idref="c0"/></spine>
+                </package>
+                """);
+            Put("OEBPS/text/c0.xhtml", """
+                <?xml version="1.0" encoding="utf-8"?>
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><title>c0</title></head><body>
+                <p>Opening words.</p>
+                <figure><img src="../images/empty.png"/><figcaption>An empty picture</figcaption></figure>
+                <figure><img src="https://example.org/far.png" alt="far away"/><figcaption>On the web</figcaption></figure>
+                <figure><img src="../../../../climb.png" alt="climbing"/><figcaption>Outside</figcaption></figure>
+                </body></html>
+                """);
+            zip.CreateEntry("OEBPS/images/empty.png");
+        }
+        return ms.ToArray();
+    }
+
+    [Fact]
+    public async Task A_broken_book_imports_and_says_what_was_repaired()
+    {
+        await using var db = CreateDbContext();
+        var catalog = await EpubV2CatalogProvider.LoadAsync(db);
+        var result = EpubV2Importer.Read(catalog, new MemoryStream(BrokenBook()));
+
+        result.NotABook.Should().BeNull();
+        var codes = result.Diagnostics.Select(d => d.Code).ToList();
+        codes.Should().Contain(new[]
+        {
+            "EPUB.PATH_OUTSIDE_BOOK", "EPUB.ENCRYPTED_FILES", "EPUB.REMOTE_RESOURCES", "EPUB.EMPTY_IMAGE", "EPUB.NO_LANGUAGE",
+            "EPUB.NO_TITLE", "EPUB.IMAGE_NO_ALT",
+        });
+        codes.Count(c => c == "EPUB.EMPTY_IMAGE").Should().Be(1, "one row per kind of repair");
+        var empty = result.Blocks.First(b => b.Type == "figure");
+        empty.Content.GetValueOrDefault("src").Should().BeNull("an empty picture is a placeholder, in the editor and every export");
+        empty.Content["caption"].Should().Be("An empty picture");
+    }
 }
