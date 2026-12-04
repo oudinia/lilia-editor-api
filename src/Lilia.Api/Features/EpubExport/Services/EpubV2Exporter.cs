@@ -91,6 +91,12 @@ public sealed class EpubV2Exporter
         return all;
     }
 
+    /// <summary>One line for every reference to a label this document doesn't hold (a part of a book imported on its own
+    /// refers to the other parts): they read as plain text (4 Dec 2026, the third reader pass: one "unknown label" warning
+    /// each, as if the document were wrong).</summary>
+    internal static string LabelsElsewhereNote(IReadOnlyCollection<string> keys) =>
+        $"references to labels not in this document, written as plain text ({keys.Count}): {string.Join(", ", keys.Take(12))}{(keys.Count > 12 ? ", …" : "")}";
+
     /// <summary>The target named by <paramref name="version"/>, or why it can't be written.</summary>
     public async Task<(EpubV2Target? Target, string? Error)> ResolveTargetAsync(string? version, CancellationToken ct = default)
     {
@@ -107,7 +113,7 @@ public sealed class EpubV2Exporter
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var timings = new Dictionary<string, long>(StringComparer.Ordinal);
         var math = new EpubV2TimedMath(_math);
-        var macros = WithPicks(MathMacros.ForEditor(doc.CustomPreamble), doc.CustomPreamble);
+        var macros = new EpubV2MathMacros(WithPicks(MathMacros.ForEditor(doc.CustomPreamble), doc.CustomPreamble), EpubV2UserMacros.Read(doc.CustomPreamble));
         var parser = new EpubV2InlineParser(catalog, doc.CustomPreamble);
         // A first renderer only routes blocks to rows for the outline (no fragment is written by it).
         var router = new EpubV2BlockRenderer(catalog, target, math, _cache, macros, LanguageNames.English, null);
@@ -191,6 +197,7 @@ public sealed class EpubV2Exporter
         }
 
         timings["write"] = clock.ElapsedMilliseconds - timings["outline"] - timings["prepass"];
+        if (state.LabelsElsewhere.Count > 0) state.Warnings.Add(LabelsElsewhereNote(state.LabelsElsewhere));
         if (pictures is { Late: > 0 } late)
             state.Warnings.Add($"pictures: the export's {late.Time.TotalSeconds:0} s for pictures ran out; {late.Late} were left as text or placeholders (export again: the pictures drawn so far are kept)");
         // EPUB 2 has no navigation document: its NCX (and guide) do that job.
@@ -611,13 +618,36 @@ public sealed class EpubV2Exporter
             var (form, key, kind) = (parts[0], parts.Length > 1 ? parts[1] : "", parts.Length > 2 && parts[2].Length > 0 ? parts[2] : null);
             // Inside a link's text (4 Dec 2026): the number alone, no link inside the link.
             var plain = parts.Length > 3 && parts[3] == "plain";
-            if (!Outline.Labels.TryGetValue(key, out var target))
-                foreach (var p in BarePrefixes)
-                    if (Outline.Labels.TryGetValue(p + key, out target)) break;
+            if (form == "range")
+            {
+                // A page range: each end as a reference, once when both name the same section (4 Dec 2026, the third pass:
+                // "Table of Standard Forms–Table of Standard Forms").
+                var ends = key.Split(EpubV2InlineParser.RangeSeparator)
+                    .Select(k => (Key: k, Target: TargetOf(k)))
+                    .DistinctBy(e => e.Target is { } t ? t.Number ?? t.Text ?? e.Key : e.Key).ToList();
+                return string.Join("–", ends.Select(e => XrefText(e.Key, e.Target, "ref", null, plain)));
+            }
+            return XrefText(key, TargetOf(key), form, kind, plain);
+        }
+
+        private EpubV2OutlineTarget? TargetOf(string key)
+        {
+            if (Outline.Labels.TryGetValue(key, out var target)) return target;
+            foreach (var p in BarePrefixes)
+                if (Outline.Labels.TryGetValue(p + key, out target)) return target;
+            return null;
+        }
+
+        /// <summary>The labels referred to that the document doesn't hold (a chapter imported on its own refers to the
+        /// others): each written as plain text, all named in one line of the warnings (4 Dec 2026, the third reader pass).</summary>
+        public SortedSet<string> LabelsElsewhere { get; } = new(StringComparer.Ordinal);
+
+        private string XrefText(string key, EpubV2OutlineTarget? target, string form, string? kind, bool plain)
+        {
             if (target is null)
             {
-                Warnings.Add($"a reference to an unknown label: {key}");
-                return EpubV2Xml.Text(kind is null ? $"[{key}]" : $"{kind} [{key}]");
+                LabelsElsewhere.Add(key);
+                return EpubV2Xml.Text(kind is null ? key : $"{kind} {key}");
             }
             var number = target.Number ?? target.Text ?? key;
             var text = form == "eqref" ? $"({number})" : number;

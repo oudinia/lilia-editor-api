@@ -345,7 +345,7 @@ public static class LatexDefinitions
         return -1;
     }
 
-    private static bool InComment(string s, int pos)
+    internal static bool InComment(string s, int pos)
     {
         var lineStart = s.LastIndexOf('\n', Math.Max(0, pos - 1)) + 1;
         for (var i = lineStart; i < pos; i++)

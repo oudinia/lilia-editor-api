@@ -111,8 +111,10 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
         _idle.TryTake(out var worker);
         try
         {
-            // KaTeX reads a normalized copy (array column specs it refuses, 4 Dec 2026); alttext keeps the source.
-            return worker is null ? null : await worker.RenderAsync(EpubV2KatexTex.Normalize(tex), tex, display, set, ct);
+            // KaTeX reads a normalized copy (array column specs it refuses, 4 Dec 2026), with the document's macros it can't
+            // expand itself expanded first (EpubV2UserMacros, the third reader pass); alttext keeps the source.
+            var forKatex = macros is EpubV2MathMacros own ? own.User.Expand(tex).Tex : tex;
+            return worker is null ? null : await worker.RenderAsync(EpubV2KatexTex.Normalize(forKatex), tex, display, set, ct);
         }
         finally
         {

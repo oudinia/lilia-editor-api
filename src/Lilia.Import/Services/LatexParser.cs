@@ -1128,7 +1128,7 @@ public class LatexParser : ILatexParser
         // Language switches keep their text (4 Dec 2026, the tester's Arabic document: \begin{english}…, \textenglish{…},
         // \selectlanguage stayed raw, and the PDF compiled "with problems"). Lilia sets each script in its own language
         // and direction from its letters (DocumentLanguage), so the switch itself has nothing left to say.
-        documentContent = LanguageSwitches(documentContent);
+        documentContent = LanguageSwitches(documentContent, mark: true);
         // \tableofcontents is kept: it becomes a contents block (the dispatcher's "toc"). Stripped here, every imported
         // document lost its contents (the document sweep's chunk 7, 16 Nov 2026).
         // A numbered list that starts later (\setcounter{enumi}{4} first, the usual way) as enumitem's [start=5], which the
@@ -1190,6 +1190,7 @@ public class LatexParser : ILatexParser
         // a list item) goes back into that text exactly as it was written.
         if (tikz.Count > 0) RestoreTikzInElements(document, tikz);
         if (verbs.Count > 0) RestoreVerbInElements(document, verbs);
+        if (documentContent.IndexOf(LangOpen) >= 0) ApplyLanguageMarks(document);
 
         // Walk all text-bearing elements and harvest citation keys + reference labels.
         // The editor uses these to validate "you cited X but it's not in your bibliography"
@@ -2636,8 +2637,9 @@ public class LatexParser : ILatexParser
             if (ruleMatch.Success)
                 matches.Add((ruleMatch, "rule"));
             // An image on its own line, outside any figure (a title page's logo): a figure without a caption. Its file name
-            // was a paragraph (2 Dec 2026).
-            var bareImageMatch = Regex.Match(remaining, @"(?m)^[ \t]*\\includegraphics\*?(?:\[([^\]]*)\])?\{([^{}]+)\}[ \t]*(?:\\\\)?[ \t]*$");
+            // was a paragraph (2 Dec 2026). The line break after it may carry its space (\\[3\MySkip]: Calculus Made Easy's
+            // publisher's mark, its \Graphic read as the picture it places, 4 Dec 2026, the third reader pass).
+            var bareImageMatch = Regex.Match(remaining, @"(?m)^[ \t]*\\includegraphics\*?(?:\[([^\]]*)\])?\{([^{}]+)\}[ \t]*(?:\\\\\*?(?:[ \t]*\[[^\]\n]*\])?)?[ \t]*%?[ \t]*\r?$");
             if (bareImageMatch.Success && options.PreserveFigures)
                 matches.Add((bareImageMatch, "image"));
 
@@ -3972,15 +3974,134 @@ public class LatexParser : ILatexParser
     /// <c>\begin{otherlanguage}{english}</c>, <c>\textenglish{…}</c>, <c>\foreignlanguage{arabic}{…}</c>; <c>\selectlanguage</c>
     /// goes.
     /// </summary>
-    internal static string LanguageSwitches(string body)
+    internal static string LanguageSwitches(string body, bool mark = false)
     {
         if (body.IndexOf("language", StringComparison.Ordinal) < 0 && !Regex.IsMatch(body, @"\\(?:begin\{|text)(?:" + LanguageNames + ")")) return body;
-        body = LanguageEnvironment.Replace(body, "");
+        // Marked (4 Dec 2026, the third reader pass): the text keeps where each switch began and ended, so the paragraph or the
+        // phrase it holds is stored with its language (ApplyLanguageMarks) and the EPUB writes lang for it.
+        string Open(string name) => mark && LanguageCode(name) is { } code ? $"{LangOpen}{code}{LangMid}" : "";
+        string Close() => mark ? LangClose.ToString() : "";
+        body = LanguageEnvironment.Replace(body, m =>
+        {
+            if (m.Value.StartsWith(@"\end", StringComparison.Ordinal)) return Close();
+            var name = Regex.Match(m.Value, @"^\\begin\{otherlanguage\*?\}\s*(?:\[[^\]]*\])?\s*\{([A-Za-z]+)\}") is { Success: true } other
+                ? other.Groups[1].Value : Regex.Match(m.Value, @"^\\begin\{([A-Za-z]+)\}").Groups[1].Value;
+            // Every begin writes a close at its end: one with no known code opens an empty mark, closed and dropped as one.
+            return mark ? (LanguageCode(name) is { } code ? $"{LangOpen}{code}{LangMid}" : $"{LangOpen}{LangMid}") : "";
+        });
         body = Regex.Replace(body, @"\\selectlanguage\s*\{[A-Za-z]+\}\s*", "");
         // One level of braces inside the text, as everywhere a command's argument is read here.
-        body = Regex.Replace(body, @"\\foreignlanguage\s*(?:\[[^\]]*\])?\s*\{[A-Za-z]+\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}", "$1");
-        body = Regex.Replace(body, @"\\text(?:" + LanguageNames + @")(?![A-Za-z@])\s*(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}", "$1");
+        body = Regex.Replace(body, @"\\foreignlanguage\s*(?:\[[^\]]*\])?\s*\{([A-Za-z]+)\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}",
+            m => Open(m.Groups[1].Value) is { Length: > 0 } o ? o + m.Groups[2].Value + Close() : m.Groups[2].Value);
+        body = Regex.Replace(body, @"\\text(" + LanguageNames + @")(?![A-Za-z@])\s*(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}",
+            m => Open(m.Groups[1].Value) is { Length: > 0 } o ? o + m.Groups[2].Value + Close() : m.Groups[2].Value);
         return body;
+    }
+
+    // The language marks in the text between LanguageSwitches and ApplyLanguageMarks (private-use characters, never in a source).
+    internal const char LangOpen = '\uE0E0', LangMid = '\uE0E1', LangClose = '\uE0E2';
+
+    /// <summary>The BCP 47 code of a babel or polyglossia language name; null when not known.</summary>
+    internal static string? LanguageCode(string name) => name.ToLowerInvariant() switch
+    {
+        "english" => "en", "american" => "en-US", "british" => "en-GB", "arabic" => "ar", "hebrew" => "he", "persian" or "farsi" => "fa",
+        "urdu" => "ur", "french" => "fr", "german" or "ngerman" => "de", "spanish" => "es", "italian" => "it", "portuguese" => "pt",
+        "dutch" => "nl", "russian" => "ru", "ukrainian" => "uk", "greek" => "el", "polish" => "pl", "czech" => "cs", "turkish" => "tr",
+        "swedish" => "sv", "danish" => "da", "norwegian" => "nb", "finnish" => "fi", "catalan" => "ca", "latin" => "la",
+        "chinese" => "zh", "japanese" => "ja", "korean" => "ko", "hindi" => "hi", _ => null,
+    };
+
+    /// <summary>
+    /// The language marks LanguageSwitches left, read into the elements (4 Dec 2026, the third reader pass): a paragraph or a
+    /// heading wholly inside one switch (<c>\begin{english}…\end{english}</c>) takes its <see cref="ImportElement.Language"/>; a
+    /// phrase inside one (<c>\textenglish{…}</c>) gives the element its <see cref="ImportElement.SpanLanguage"/> (the first, when
+    /// the phrases differ). A switch over several paragraphs gives each its language. Every mark then goes, in every element.
+    /// </summary>
+    internal static void ApplyLanguageMarks(ImportDocument document)
+    {
+        var open = new Stack<string>();
+        foreach (var element in document.Elements)
+        {
+            var text = element switch
+            {
+                ImportParagraph p => p.Text, ImportHeading h => h.Text, ImportListItem li => li.Text, ImportBlockquote bq => bq.Text,
+                _ => null,
+            };
+            if (text is not null && text.IndexOfAny(new[] { LangOpen, LangClose }) >= 0 || text is not null && open.Count > 0)
+            {
+                var (whole, phrase) = LanguagesOf(text!, open);
+                element.Language = whole;
+                element.SpanLanguage = phrase;
+            }
+            else if (text is null) TrackMarks(element, open);
+            StripLanguageMarks(element);
+        }
+    }
+
+    /// <summary>The language the whole text is in, and the first phrase's, reading the marks from the switches open before it.</summary>
+    private static (string? Whole, string? Phrase) LanguagesOf(string text, Stack<string> open)
+    {
+        var inherited = open.Count > 0 && open.Peek().Length > 0 ? open.Peek() : null;
+        string? whole = null, phrase = null;
+        var wholeSoFar = true;
+        var sawText = false;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == LangOpen)
+            {
+                var mid = text.IndexOf(LangMid, i + 1);
+                var code = mid < 0 ? "" : text[(i + 1)..mid];
+                open.Push(code);
+                if (mid > 0) i = mid;
+                continue;
+            }
+            if (c == LangClose)
+            {
+                if (open.Count > 0) open.Pop();
+                continue;
+            }
+            if (char.IsWhiteSpace(c)) continue;
+            var current = open.Count > 0 && open.Peek().Length > 0 ? open.Peek() : null;
+            if (!sawText) { whole = current; sawText = true; }
+            else if (current != whole) wholeSoFar = false;
+            if (current is not null && current != inherited && phrase is null) phrase = current;
+        }
+        if (!sawText || !wholeSoFar) whole = null;
+        return (whole, whole is not null ? null : phrase);
+    }
+
+    private static void TrackMarks(object element, Stack<string> open)
+    {
+        foreach (var prop in element.GetType().GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            if (prop.PropertyType == typeof(string) && prop.CanRead && prop.GetIndexParameters().Length == 0 && prop.GetValue(element) is string v
+                && v.IndexOfAny(new[] { LangOpen, LangClose }) >= 0)
+                LanguagesOf(v, open);
+    }
+
+    private static readonly Regex LanguageMark = new("\uE0E0[^\uE0E1]*\uE0E1|\uE0E2", RegexOptions.Compiled);
+
+    private static void StripLanguageMarks(ImportElement element)
+    {
+        static void Strip(object target)
+        {
+            foreach (var prop in target.GetType().GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            {
+                if (prop.PropertyType != typeof(string) || !prop.CanRead || !prop.CanWrite || prop.GetIndexParameters().Length > 0) continue;
+                if (prop.GetValue(target) is string v && v.IndexOfAny(new[] { LangOpen, LangMid, LangClose }) >= 0)
+                    prop.SetValue(target, LanguageMark.Replace(v, ""));
+            }
+        }
+        Strip(element);
+        if (element is ImportTable table)
+            foreach (var row in table.Rows)
+                foreach (var cell in row)
+                    Strip(cell);
+        if (element is ImportAlgorithm algorithm)
+            foreach (var line in algorithm.Lines)
+                Strip(line);
+        if (element is ImportListItem item && item.Children is { } children)
+            foreach (var child in children) Strip(child);
     }
 
     /// <summary>Whether a theorem's body holds structure its text can't: a tabular, a minipage holding an environment, or a list holding a display.</summary>

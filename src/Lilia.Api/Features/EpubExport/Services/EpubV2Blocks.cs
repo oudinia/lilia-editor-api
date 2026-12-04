@@ -190,14 +190,34 @@ public sealed class EpubV2BlockContext
     /// left, full stop on the left): its first strong character's, as the Unicode bidirectional algorithm reads a
     /// paragraph (<c>dir="auto"</c>, written out because EPUB 2's XHTML has only ltr and rtl). Returns the attribute when
     /// it differs from the book's, null otherwise (nothing to say), and sets <see cref="TextRtl"/> for the runs inside.
-    /// The import keeps no language per paragraph, so no <c>lang</c> is guessed.
+    /// No <c>lang</c> is guessed from the letters; the block's own (<c>lang</c>, from the import of
+    /// <c>\begin{english}</c>, 4 Dec 2026, the third reader pass) is written with it, and its phrases' (<c>spanLang</c>,
+    /// <c>\textenglish{…}</c>) on the runs of the other direction (<see cref="SpanLang"/>).
     /// </summary>
     public string? DirAttribute(string? text)
     {
         var rtl = EpubV2Direction.FirstStrong(Parser.Parse(text));
         TextRtl = rtl ?? BookRtl;
-        if (rtl is null || rtl == BookRtl || !Target.Attribute("dir")) return null;
-        return rtl.Value ? "dir=\"rtl\"" : "dir=\"ltr\"";
+        SpanLang = LangAttributes(Language("spanLang"));
+        var lang = LangAttributes(Language("lang"));
+        var dir = rtl is null || rtl == BookRtl || !Target.Attribute("dir") ? null : rtl.Value ? "dir=\"rtl\"" : "dir=\"ltr\"";
+        return dir is null ? lang : lang is null ? dir : dir + " " + lang;
+    }
+
+    /// <summary>The <c>lang</c> (and <c>xml:lang</c>) attributes of the text of a run of the other direction, or null.</summary>
+    public string? SpanLang { get; private set; }
+
+    private string? Language(string name) =>
+        Content.ValueKind == JsonValueKind.Object && EpubV2Json.Str(Content, name) is { Length: > 0 } code
+        && Regex.IsMatch(code, @"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$") ? code : null;
+
+    private string? LangAttributes(string? code)
+    {
+        if (code is null) return null;
+        var parts = new List<string>();
+        if (Target.Attribute("lang")) parts.Add($"lang=\"{code}\"");
+        if (Target.Attribute("xml:lang")) parts.Add($"xml:lang=\"{code}\"");
+        return parts.Count == 0 ? null : string.Join(' ', parts);
     }
 
     public static string? Join(params string?[] classes)
@@ -1037,8 +1057,11 @@ public sealed class EpubV2BlockRenderer
     /// 2026-12-04.3 (the reader check): MathML repaired to EPUB's schema, array specs and \intertext for KaTeX, wrapping LaTeX
     /// text, a dir per paragraph, page and layout commands silent, pictures in text, maths embeds as maths.
     /// 2026-12-04.4 (the second pass): MathML attributes checked per element, \tag* with braces as the line's label, page
-    /// labels as link targets and page references to them, pick macros for KaTeX.</summary>
-    public const string WriterVersion = "2026-12-04.4";
+    /// labels as link targets and page references to them, pick macros for KaTeX.
+    /// 2026-12-04.5 (the third pass): the document's own maths macros KaTeX can't expand (optional arguments, skipped
+    /// parameters, layout) expanded before it, references in maths, a page range once, labels elsewhere as plain text, a
+    /// block's and a phrase's language as lang.</summary>
+    public const string WriterVersion = "2026-12-04.5";
 
     private readonly EpubV2Catalog _catalog;
     private readonly EpubV2Target _target;

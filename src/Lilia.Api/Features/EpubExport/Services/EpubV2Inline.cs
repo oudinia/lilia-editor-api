@@ -77,6 +77,9 @@ public sealed class EpubV2InlineParser
         "P", "textdagger", "dag", "textdaggerdbl", "ddag", "textbullet", "textohm",
     };
 
+    /// <summary>Between the two keys of a range reference (<see cref="EpubV2InlineXref"/> of form "range").</summary>
+    public const char RangeSeparator = '\u001E';
+
     private static readonly HashSet<string> RefForms = new(StringComparer.Ordinal) { "ref", "cref", "Cref", "autoref", "nameref", "pageref", "vref" };
     private static readonly Regex CiteCommand = new(@"^(?:no)?cite[a-zA-Z]*$|^(?:paren|text|auto|foot)cite$", RegexOptions.Compiled);
 
@@ -395,12 +398,17 @@ public sealed class EpubV2InlineParser
             case var lm when _macros.Labels.TryGetValue(lm, out var li) && args.Count >= li:
                 add(new EpubV2InlineAnchor(args[li - 1].Trim()));
                 return true;
+            // A page range (\Pagerange{a}{b}) is one reference to both ends: written once when both are the same section
+            // (4 Dec 2026, the third reader pass: "Table of Standard Forms–Table of Standard Forms").
             case var pr when _macros.PageRefs.TryGetValue(pr, out var refs) && refs.All(r => args.Count >= r):
-                for (var r = 0; r < refs.Count; r++)
-                {
-                    if (r > 0) add(new EpubV2InlineText("–"));
-                    add(new EpubV2InlineXref(args[refs[r] - 1].Trim(), "ref", null));
-                }
+                if (refs.Count == 2)
+                    add(new EpubV2InlineXref(args[refs[0] - 1].Trim() + RangeSeparator + args[refs[1] - 1].Trim(), "range", null));
+                else
+                    for (var r = 0; r < refs.Count; r++)
+                    {
+                        if (r > 0) add(new EpubV2InlineText("–"));
+                        add(new EpubV2InlineXref(args[refs[r] - 1].Trim(), "ref", null));
+                    }
                 return true;
             case var silent when Silent.Contains(silent) || _macros.Silent.Contains(silent):
                 return true;
@@ -468,6 +476,10 @@ public sealed class EpubV2InlineParser
                     case EpubV2InlineLink l: Walk(l.Children); break;
                     case EpubV2InlineMath x: sb.Append(x.Tex.Trim()); break;
                     case EpubV2InlineDisplay d: sb.Append(' ').Append(d.Display.Tex.Trim()).Append(' '); break;
+                    case EpubV2InlineXref { Form: "range" } range:
+                        sb.Append(string.Join("–", range.Key.Split(RangeSeparator)
+                            .Select(k => reference?.Invoke(new EpubV2InlineXref(k, "ref", null)) ?? k).Distinct()));
+                        break;
                     case EpubV2InlineXref r:
                         var shown = reference?.Invoke(r) ?? r.Key;
                         sb.Append(r.Kind is null ? shown : r.Kind + " " + shown);
@@ -528,7 +540,7 @@ public sealed class EpubV2InlineWriter
             {
                 case EpubV2InlineText t:
                     // Inside a paragraph of known direction, a run of the other direction keeps its own (4 Dec 2026).
-                    sb.Append(_ctx.TextRtl is { } rtl && _ctx.Target.Attribute("dir") ? EpubV2Direction.Write(t.Text, rtl) : EpubV2Xml.Text(t.Text));
+                    sb.Append(_ctx.TextRtl is { } rtl && _ctx.Target.Attribute("dir") ? EpubV2Direction.Write(t.Text, rtl, _ctx.SpanLang) : EpubV2Xml.Text(t.Text));
                     break;
                 case EpubV2InlineBreak:
                     sb.Append(_ctx.Target.ElementNamed("br") is { } br ? $"<{br}/>" : " ");
@@ -666,7 +678,7 @@ public sealed class EpubV2InlineWriter
                 mathml = mathml.Insert(mathml.IndexOf('>'), $" aria-label=\"{EpubV2Xml.Attr(spoken)}\"");
             // A per-row display's numbers go inside its table (EpubV2DisplayMath.WithRowNumbers) when they can.
             var decorated = decorate?.Invoke(mathml);
-            sb.Append(decorated ?? mathml);
+            sb.Append(WithReferences(decorated ?? mathml, tex));
             return decorated is not null;
         }
 
@@ -675,7 +687,7 @@ public sealed class EpubV2InlineWriter
             // EPUB 2: a simple formula reads as text; a formula with structure becomes a picture.
             if (element is null && EpubV2MathText.TryXhtml(mathml) is { } text)
             {
-                sb.Append(text);
+                sb.Append(WithReferences(text, tex));
                 return false;
             }
             if (await _ctx.PictureAsync(tex, display) is { } picture)
@@ -703,6 +715,20 @@ public sealed class EpubV2InlineWriter
         _ctx.Warn($"maths kept as LaTeX text (MathML conversion failed): {Short(tex)}");
         sb.Append(display ? "<code class=\"tex display\">" : "<code class=\"tex\">").Append(EpubV2Xml.Text(tex)).Append("</code>");
         return false;
+    }
+
+    /// <summary>
+    /// A reference in a formula (<c>\text{(\Pageref{differlog})}</c>, 4 Dec 2026, the third reader pass): KaTeX wrote its
+    /// placeholder (<see cref="EpubV2UserMacros.Expand"/>); here it becomes the reference's token, its label's text without
+    /// a link (MathML holds no links), filled in when the book is written.
+    /// </summary>
+    private string WithReferences(string written, string tex)
+    {
+        if (!written.Contains("ZZLILIAREF", StringComparison.Ordinal) || _ctx.Macros is not EpubV2MathMacros own) return written;
+        var refs = own.User.Expand(tex).References;
+        for (var k = refs.Count - 1; k >= 0; k--)
+            written = written.Replace(EpubV2UserMacros.Placeholder(k), EpubV2Tokens.T("xref", $"{refs[k].Form}\u001F{refs[k].Key}\u001F\u001Fplain"));
+        return written;
     }
 
     /// <summary>

@@ -99,7 +99,7 @@ public class EpubV2SecondPassTests : IntegrationTestBase
         };
         var (epub, result) = await EpubV2ExportTests.ExportAsync(await CatalogAsync(), new InMemoryEpubSource(doc, blocks), version);
         foreach (var w in result.Warnings) _out.WriteLine(w);
-        result.Warnings.Should().NotContain(w => w.Contains("unknown label"));
+        result.Warnings.Should().NotContain(w => w.Contains("unknown label") || w.Contains("not in this document"));
         var text = ReadText(epub);
         _out.WriteLine(text);
         text.Should().NotContain("stdforms").And.NotContain("diffrule").And.NotContain("pubmark").And.NotContain("045.png");
@@ -108,7 +108,8 @@ public class EpubV2SecondPassTests : IntegrationTestBase
         // Each label is a target once, and each reference links to it, read as the section it is in.
         Regex.Matches(all, "id=\"lbl-diffrule1\"").Should().HaveCount(1);
         Regex.Matches(all, "href=\"[^\"]*#lbl-diffrule1\"").Should().HaveCount(2);
-        all.Should().Contain("#lbl-stdforms1\"").And.Contain("#lbl-stdforms2\"").And.Contain("#lbl-curve\"");
+        // \Pagerange{stdforms1}{stdforms2} inside one section names it once (the third pass): one link, to the range's start.
+        all.Should().Contain("#lbl-stdforms1\"").And.NotContain("#lbl-stdforms2\"").And.Contain("#lbl-curve\"");
         all.Should().Contain(">Simplest Cases</a>").And.Contain(">Next Stage</a>");
     }
 
