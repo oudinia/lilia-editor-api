@@ -133,14 +133,21 @@ public static class TexProcessRunner
         // LuaLaTeX looks for its font-name database only in the first writable cache, which in the
         // sandbox is the empty .texmf-var of the work directory: it rebuilt the database on every
         // compile (20 s instead of 2). The tree's database is shown there, read-only.
+        //
+        // File by file, not the folder (4 Dec 2026): luaotfload also writes a lookup cache beside the database
+        // (luaotfload-lookup-cache.lua/.luc). In a read-only folder each compile logged "Failed to write …" and
+        // "Error writing cache" for every font looked up (35 lines for a DejaVu document): harmless (the PDF was the
+        // same, as fast), but it read as an error in the compile log. The folder is now the work directory's own,
+        // writable, with the database files bound into it read-only; the lookup cache is written there and goes with it.
         foreach (var dir in readOnly)
         {
             var names = Path.Combine(dir, "luatex-cache", "generic", "names");
-            if (dir.StartsWith('/') && Directory.Exists(names))
-            {
-                b.Add($"--ro-bind {Q(names)} {Q(Path.Combine(workingDir, ".texmf-var", "luatex-cache", "generic", "names"))}");
-                break;
-            }
+            if (!dir.StartsWith('/') || !Directory.Exists(names)) continue;
+            var target = Path.Combine(workingDir, ".texmf-var", "luatex-cache", "generic", "names");
+            var files = Directory.GetFiles(names, "luaotfload-names.*").OrderBy(f => f, StringComparer.Ordinal).ToList();
+            if (files.Count == 0) b.Add($"--ro-bind {Q(names)} {Q(target)}");
+            foreach (var file in files) b.Add($"--ro-bind {Q(file)} {Q(Path.Combine(target, Path.GetFileName(file)))}");
+            break;
         }
         b.Add($"--chdir {Q(workingDir)}");
         b.Add("--unshare-all --die-with-parent --new-session --cap-drop ALL");

@@ -66,7 +66,8 @@ public sealed class EpubExportV2Controller : ControllerBase
     /// </summary>
     [HttpGet("epub")]
     [RequireDocumentAccess(Permissions.Read)]
-    public async Task<IActionResult> Export(Guid docId, [FromQuery] string? version, [FromQuery] bool? check, CancellationToken ct)
+    public async Task<IActionResult> Export(Guid docId, [FromQuery] string? version, [FromQuery] bool? check, CancellationToken ct,
+        [FromQuery] bool? ace = null)
     {
         var (target, error) = await _exporter.ResolveTargetAsync(version, ct);
         if (target is null) return BadRequest(new { error = "epub_version", message = error });
@@ -74,15 +75,17 @@ public sealed class EpubExportV2Controller : ControllerBase
         var user = User.FindFirst("sub")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
         if (!await _db.Documents.AnyAsync(d => d.Id == docId, ct)) return NotFound();
         var runCheck = check ?? _config.GetValue<bool?>("EpubExport:CheckByDefault") ?? false;
+        // ace=false (4 Dec 2026): checked by EPUBCheck only, the writer's choice after Ace ran out of time on their book.
+        var runAce = ace ?? true;
 
         // The export as a job (3 Dec 2026, the big-book 524): keyed by the document's version, so an edit starts a new
         // one and asking again while it runs joins it.
         var documentVersion = HttpContext.RequestServices.GetService<Lilia.Api.Services.DocumentVersions>() is { } versions
             ? await versions.OfAsync(docId, ct) : null;
-        var key = $"{user}|{docId}|{documentVersion ?? DateTime.UtcNow.Ticks.ToString()}|{target.Slug}|{runCheck}";
+        var key = $"{user}|{docId}|{documentVersion ?? DateTime.UtcNow.Ticks.ToString()}|{target.Slug}|{runCheck}|{runAce}";
         var scopes = HttpContext.RequestServices.GetRequiredService<IServiceScopeFactory>();
         var slug = target.Slug;
-        var job = _jobs.GetOrStart(key, () => RunAsync(scopes, docId, user, slug, runCheck));
+        var job = _jobs.GetOrStart(key, () => RunAsync(scopes, docId, user, slug, runCheck, runAce));
 
         var wait = TimeSpan.FromSeconds(Math.Clamp(_config.GetValue<double?>("EpubExport:WaitSeconds") ?? 60, 0, 90));
         if (!job.IsCompleted && (wait <= TimeSpan.Zero || await Task.WhenAny(job, Task.Delay(wait, ct)) != job))
@@ -98,7 +101,7 @@ public sealed class EpubExportV2Controller : ControllerBase
         }
         var outcome = await job;
         // Exactly one caller takes a finished book; another arriving at the same moment starts the export again.
-        if (!_jobs.Take(key, job)) return await Export(docId, version, check, ct);
+        if (!_jobs.Take(key, job)) return await Export(docId, version, check, ct, ace);
         outcome.Error?.Throw();
         foreach (var (name, value) in outcome.Headers) Response.Headers[name] = value;
         if (outcome.Status is { } status)
@@ -112,7 +115,8 @@ public sealed class EpubExportV2Controller : ControllerBase
     }
 
     /// <summary>One export (and its check) in a scope of its own, outside the request: the book in a temp file, or the answer to give.</summary>
-    private static async Task<EpubV2JobOutcome> RunAsync(IServiceScopeFactory scopes, Guid docId, string? user, string slug, bool runCheck)
+    private static async Task<EpubV2JobOutcome> RunAsync(IServiceScopeFactory scopes, Guid docId, string? user, string slug, bool runCheck,
+        bool runAce = true)
     {
         Lilia.Engines.CompileSlots.Detach();
         await using var scope = scopes.CreateAsyncScope();
@@ -142,8 +146,27 @@ public sealed class EpubExportV2Controller : ControllerBase
                 .ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
             if (runCheck)
             {
-                var report = await sp.GetRequiredService<EpubV2Gate>().CheckAsync(path, result, target);
-                if (report.Unavailable is { } why)
+                var report = await sp.GetRequiredService<EpubV2Gate>().CheckAsync(path, result, target, runAce: runAce);
+                // Ace out of time with EPUBCheck errors: the errors are the answer (422 below), as for any failed check.
+                if (report.TimedOut is { } slow && (slow != "ace" || report.EpubCheckPassed))
+                {
+                    // A checker that ran out of time on a big book isn't a checker missing from the server (4 Dec 2026): its
+                    // own answer, with EPUBCheck's verdict, so the web can offer the book checked by EPUBCheck only.
+                    System.IO.File.Delete(path);
+                    return new EpubV2JobOutcome
+                    {
+                        Headers = headers, Status = StatusCodes.Status503ServiceUnavailable,
+                        Body = new
+                        {
+                            error = "epub_check_timed_out", checker = slow, epubcheckPassed = report.EpubCheckPassed,
+                            message = slow == "ace"
+                                ? "The accessibility check (Ace) didn't finish for a book this size. EPUBCheck found no errors: you can download the book checked by EPUBCheck only."
+                                : "The EPUB check (EPUBCheck) didn't finish for a book this size.",
+                            version = result.Target, exportWarnings = EpubV2WarningList.Lines(result.Warnings),
+                        },
+                    };
+                }
+                if (report.Unavailable is { } why && report.TimedOut is null)
                 {
                     System.IO.File.Delete(path);
                     return new EpubV2JobOutcome
