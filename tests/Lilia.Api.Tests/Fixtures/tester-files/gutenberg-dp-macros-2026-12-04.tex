@@ -90,6 +90,15 @@
 \newcommand{\Pagelabel}[1]{\phantomsection\label{page:#1}}
 \newcommand{\Pageref}[1]{\pageref{page:#1}}
 
+%%%% Maths wrappers (the shapes the tester's slices broke on: "Missing \begin{document}. l.477 }{}",
+%%%% "File ended while scanning use of \BindMath") %%%%
+\newcommand{\BindMath}[1]{\mbox{$\displaystyle #1$}}
+\ifthenelse{\boolean{ForPrinting}}{\newcommand{\Xsep}{a}}{\newcommand{\Xsep}{b}}
+\providecommand{\Hint}[2][]{\ifthenelse{\equal{#1}{}}{\textit{#2}}{\textit{#1: #2}}}
+\newcommand{\Binding}[2]{\ifthenelse{\boolean{ForPrinting}}{\mbox{$#1$}}{\mbox{$#2$}}}
+\newcommand{\Deep}[1]{\ifthenelse{\boolean{ForPrinting}}{\mbox{\textbf{\emph{#1}}}}{#1}}%
+\providecommand{\PadTo}[3][]{#2}
+
 %%%% Symbols and spacing %%%%
 \newcommand{\ibar}{\ensuremath{\bar{\imath}}}
 \newcommand{\stretchyspace}{\spaceskip0.5em plus 0.5em minus 0.25em}
@@ -176,7 +185,8 @@ $2x\dd x + (dx)^2$, a \DPtypo{smal}{small} part.\DPnote{** No change.}
 The bar over \ibar\ is drawn.\TNote{A word was missing here and has been added.}
 
 \Section{Of Small Things}
-Small things are small. See page~\Pageref{1}.
+Small things are small. See page~\Pageref{1}. Bound: \BindMath{x^2 + y^2}, \Binding{a}{b}, \Deep{deep}, \Hint{look},
+\Hint[Note]{look again}, \PadTo{padded}{x}{y} and \Xsep.
 
 \Paragraph{A note.} A paragraph with its own heading.
 

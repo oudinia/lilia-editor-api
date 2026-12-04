@@ -86,10 +86,48 @@ public static class GutenbergBook
         body = ReplaceCommand(body, "DPtypo", 2, args => args[1]);
         body = ReplaceCommand(body, "DPnote", 1, _ => "");
         body = ReplaceCommand(body, "TNote", 1, args => $@"\footnote{{{args[0].Trim()}}}");
-        body = Regex.Replace(body, @"\\pdfbookmark\s*(?:\[[^\]]*\])?\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\{(?:[^{}]|\{[^{}]*\})*\}[ \t]*\n?", "");
-        body = Regex.Replace(body, @"\\phantomsection(?![A-Za-z@])[ \t]*\n?", "");
+        // \phantomsection first: written against the bookmark (\phantomsection\pdfbookmark{…}{…}), it was glued to the text
+        // after it once the bookmark went ("\phantomsectionBefore.", read as an unknown command). A command left right before
+        // a removed one keeps a space after it for the same reason.
+        body = Regex.Replace(body, @"\\phantomsection(?![A-Za-z@])[ \t]*\n?", m => GluedToCommand(body, m.Index) ? " " : "");
+        body = Regex.Replace(body, @"\\pdfbookmark\s*(?:\[[^\]]*\])?\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\{(?:[^{}]|\{[^{}]*\})*\}[ \t]*\n?",
+            m => GluedToCommand(body, m.Index) ? " " : "");
         return body;
     }
+
+    /// <summary><c>\texorpdfstring{TeX}{plain}</c> as its TeX: the plain text is for the PDF's bookmarks only.</summary>
+    internal static string TexOrPdfString(string body) =>
+        body.Contains(@"\texorpdfstring", StringComparison.Ordinal) ? ReplaceCommand(body, "texorpdfstring", 2, args => args[0]) : body;
+
+    /// <summary>
+    /// The uses of a preamble macro that places an image (<c>\newcommand{\Graphic}[2]{\includegraphics[width=#2]{images/#1}}</c>)
+    /// expanded to what it places, so the import reads the image; read as an unknown command, its name went and its
+    /// arguments stayed as text ("010.png{x}"). Macros of up to three arguments without an optional one.
+    /// </summary>
+    public static string ExpandImageMacros(string body, string source)
+    {
+        var preambleEnd = LatexDefinitions.DocumentStart(source);
+        if (preambleEnd < 0 || !source[..preambleEnd].Contains(@"\includegraphics", StringComparison.Ordinal)) return body;
+        foreach (Match d in Regex.Matches(source[..preambleEnd], @"\\(?:re)?newcommand\*?\s*\{?\\(?<name>[A-Za-z]+)\}?\s*(?:\[(?<n>[0-3])\])?\s*\{"))
+        {
+            var open = d.Index + d.Length - 1;
+            var close = ThesisClass.CloseOf(source, open);
+            if (close < 0) continue;
+            var definition = source[(open + 1)..close];
+            if (!definition.Contains(@"\includegraphics", StringComparison.Ordinal)) continue;
+            var n = d.Groups["n"].Success ? int.Parse(d.Groups["n"].Value) : 0;
+            body = ReplaceCommand(body, d.Groups["name"].Value, n, args =>
+            {
+                var expanded = definition;
+                for (var k = 0; k < args.Count; k++) expanded = expanded.Replace("#" + (k + 1), args[k]);
+                return expanded;
+            });
+        }
+        return body;
+    }
+
+    /// <summary>Whether the text right before <paramref name="at"/> ends in a control word (\normalsize), which a letter would extend.</summary>
+    private static bool GluedToCommand(string text, int at) => at > 0 && Regex.IsMatch(text[..at], @"\\[A-Za-z@]+$");
 
     /// <summary>Each use of <c>\name{…}…</c> with <paramref name="n"/> braced arguments, read balanced, replaced.</summary>
     private static string ReplaceCommand(string body, string name, int n, Func<List<string>, string> with)
@@ -126,7 +164,7 @@ public static class GutenbergBook
     /// </summary>
     public static string ExpandHeadingMacros(string body, string source)
     {
-        var preambleEnd = source.IndexOf(@"\begin{document}", StringComparison.Ordinal);
+        var preambleEnd = LatexDefinitions.DocumentStart(source);
         if (preambleEnd < 0) return body;
         var defs = Regex.Matches(source[..preambleEnd],
             @"\\(?:re)?newcommand\*?\s*\{?\\(?<name>[A-Za-z]+)\}?\s*(?:\[(?<n>[1-3])\])?\s*(?<opt>\[[^\]]*\])?\s*\{");

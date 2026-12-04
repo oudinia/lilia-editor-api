@@ -65,7 +65,7 @@ public static class LatexPageSetupExtractor
         var input = new DocumentSettingsValidator.Input();
 
         var text = Comment.Replace(tex ?? "", "");
-        var begin = text.IndexOf(@"\begin{document}", StringComparison.Ordinal);
+        var begin = Lilia.Import.Services.LatexDefinitions.DocumentStart(text);
         var pre = begin >= 0 ? text[..begin] : text;
 
         // One value at a time: keep it if Lilia accepts it, otherwise say why.

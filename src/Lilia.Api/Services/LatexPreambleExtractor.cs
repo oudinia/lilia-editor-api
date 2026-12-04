@@ -58,7 +58,7 @@ public static class LatexPreambleExtractor
         if (string.IsNullOrWhiteSpace(rawLatex)) return new Result(null, null, null);
 
         // Preamble only — everything before \begin{document}.
-        var beginIdx = rawLatex.IndexOf(@"\begin{document}", StringComparison.Ordinal);
+        var beginIdx = Lilia.Import.Services.LatexDefinitions.DocumentStart(rawLatex);
         var preamble = beginIdx >= 0 ? rawLatex[..beginIdx] : rawLatex;
 
         // Document class (name only; options/columns are handled elsewhere).

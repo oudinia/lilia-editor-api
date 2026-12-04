@@ -360,7 +360,9 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
         if (doc.Elements.Any(e => e is ImportCvBlock { BlockType: "personalInfo" })) return null;
 
         var title = doc.Title?.Trim() ?? "";
-        var author = doc.Metadata?.Author?.Trim() ?? "";
+        // An escaped ampersand is the character in the title editor ("A. Author \& co-authors" showed its backslash,
+        // the tester's retest, 4 Dec 2026); the LaTeX export escapes it again (FormatTitleMetaLatex).
+        var author = System.Text.RegularExpressions.Regex.Replace(doc.Metadata?.Author?.Trim() ?? "", @"(?<!\\)\\&", "&");
         var date = doc.Metadata?.Date?.Trim() ?? "";
 
         if (title.Length == 0 && author.Length == 0 && date.Length == 0) return null;
