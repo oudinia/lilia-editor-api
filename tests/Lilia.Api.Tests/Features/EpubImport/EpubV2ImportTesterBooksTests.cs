@@ -229,4 +229,30 @@ public class EpubV2ImportTesterBooksTests : IntegrationTestBase
         empty.Content.GetValueOrDefault("src").Should().BeNull("an empty picture is a placeholder, in the editor and every export");
         empty.Content["caption"].Should().Be("An empty picture");
     }
+
+    [Fact]
+    public async Task A_link_out_of_the_book_has_its_row_too()
+    {
+        // The tester's bad-path-traversal.epub (4 Dec 2026): imported with no row for its ../ reference. Here a link, which
+        // the import keeps as text, and no picture.
+        var result = await ImportAsync("<p>See <a href=\"../../../../../etc/passwd\">this file</a>.</p>");
+        result.Diagnostics.Should().Contain(d => d.Code == "EPUB.PATH_OUTSIDE_BOOK");
+        (await ImportAsync("<p>See <a href=\"c1.xhtml#x\">the next page</a>.</p>")).Diagnostics
+            .Should().NotContain(d => d.Code == "EPUB.PATH_OUTSIDE_BOOK", "a link inside the book is no repair");
+    }
+
+    [Fact]
+    public void A_zip_entry_named_out_of_the_book_counts()
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            zip.CreateEntry("OEBPS/text/c0.xhtml");
+            zip.CreateEntry("../../evil.xhtml");
+        }
+        ms.Position = 0;
+        using var read = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Read);
+        EpubV2Importer.OutsideReferences(read, new Lilia.Core.Security.ZipBudget(Lilia.Core.Security.ZipLimitsOptions.Default), Array.Empty<string>())
+            .Should().Be(1);
+    }
 }

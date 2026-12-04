@@ -14,6 +14,14 @@ public class EpubV2MathMLToLatexTests
         EpubV2MathMLToLatex.Read(XElement.Parse($"<math xmlns=\"http://www.w3.org/1998/Math/MathML\"{attrs}>{inner}</math>"));
 
     [Fact]
+    public void The_deprecated_angle_brackets_are_langle_and_rangle()
+    {
+        // The tester's linear-algebra book (4 Dec 2026): <mo>〈</mo> (U+2329) came in as "\left〈", "Missing delimiter" in the PDF.
+        var tex = Read("<mrow><mo fence=\"true\">\u2329</mo><mi>u</mi><mo>,</mo><mi>v</mi><mo fence=\"true\">\u232A</mo></mrow>").Latex;
+        tex.Should().Contain(@"\langle").And.Contain(@"\rangle").And.NotContain("\u2329").And.NotContain("\u232A");
+    }
+
+    [Fact]
     public void Issue_291_block_and_inline_formulas_keep_their_superscripts()
     {
         Read("<mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup>", " display=\"block\"").Latex.Should().Be("E=mc^2");

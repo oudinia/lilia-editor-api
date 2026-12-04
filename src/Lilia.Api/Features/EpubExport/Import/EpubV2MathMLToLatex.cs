@@ -94,7 +94,7 @@ public static class EpubV2MathMLToLatex
         ["…"] = @"\ldots", ["⋯"] = @"\cdots", ["⋮"] = @"\vdots", ["⋱"] = @"\ddots", ["′"] = "'", ["″"] = "''", ["‴"] = "'''",
         ["∘"] = @"\circ", ["⊗"] = @"\otimes", ["⊕"] = @"\oplus", ["†"] = @"\dagger", ["ℏ"] = @"\hbar", ["ℓ"] = @"\ell",
         ["ℝ"] = @"\mathbb{R}", ["ℕ"] = @"\mathbb{N}", ["ℤ"] = @"\mathbb{Z}", ["ℚ"] = @"\mathbb{Q}", ["ℂ"] = @"\mathbb{C}", ["√"] = @"\surd",
-        ["⟨"] = @"\langle", ["⟩"] = @"\rangle", ["〈"] = @"\langle", ["〉"] = @"\rangle", ["‖"] = @"\|", ["∣"] = @"\mid", ["−"] = "-",
+        ["⟨"] = @"\langle", ["⟩"] = @"\rangle", ["〈"] = @"\langle", ["〉"] = @"\rangle", ["\u2329"] = @"\langle", ["\u232A"] = @"\rangle", ["‖"] = @"\|", ["∣"] = @"\mid", ["−"] = "-",
         ["∗"] = @"\ast", ["°"] = @"^{\circ}", ["≪"] = @"\ll", ["≫"] = @"\gg", ["⊥"] = @"\perp", ["∥"] = @"\parallel", ["∠"] = @"\angle",
         ["△"] = @"\triangle", ["□"] = @"\square", ["∖"] = @"\setminus", ["⌊"] = @"\lfloor", ["⌋"] = @"\rfloor", ["⌈"] = @"\lceil",
         ["⌉"] = @"\rceil", ["≺"] = @"\prec", ["≻"] = @"\succ", ["⪯"] = @"\preceq", ["⪰"] = @"\succeq", ["≜"] = @"\triangleq",
@@ -172,12 +172,12 @@ public static class EpubV2MathMLToLatex
         ["\u030c"] = "check", ["´"] = "acute", ["`"] = "grave", ["˘"] = "breve", ["⃡"] = "overleftrightarrow", ["←"] = "overleftarrow",
     };
 
-    private static readonly HashSet<string> Open = new(StringComparer.Ordinal) { "(", "[", "{", "|", "‖", "⟨", "〈", "⌊", "⌈" };
-    private static readonly HashSet<string> Close = new(StringComparer.Ordinal) { ")", "]", "}", "|", "‖", "⟩", "〉", "⌋", "⌉" };
+    private static readonly HashSet<string> Open = new(StringComparer.Ordinal) { "(", "[", "{", "|", "‖", "⟨", "〈", "\u2329", "⌊", "⌈" };
+    private static readonly HashSet<string> Close = new(StringComparer.Ordinal) { ")", "]", "}", "|", "‖", "⟩", "〉", "\u232A", "⌋", "⌉" };
 
     private static string Fence(string c) => c switch
     {
-        "{" => @"\{", "}" => @"\}", "⟨" or "〈" => @"\langle", "⟩" or "〉" => @"\rangle", "‖" => @"\|", "⌊" => @"\lfloor", "⌋" => @"\rfloor",
+        "{" => @"\{", "}" => @"\}", "⟨" or "〈" or "\u2329" => @"\langle", "⟩" or "〉" or "\u232A" => @"\rangle", "‖" => @"\|", "⌊" => @"\lfloor", "⌋" => @"\rfloor",
         "⌈" => @"\lceil", "⌉" => @"\rceil", "" => ".", _ => c,
     };
 
