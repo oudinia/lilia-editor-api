@@ -22,6 +22,8 @@ namespace Lilia.Api.Tests.Features.EpubExport;
 /// </summary>
 [Trait("Category", "RequiresEpubCheck")]
 [Trait("Category", "Nightly")]
+// One at a time: the machine runs one check at a time, and a wait for the other's check would count in the time.
+[Collection("EPUB check timings")]
 public class EpubV2BigBookTests : IntegrationTestBase
 {
     private readonly ITestOutputHelper _out;

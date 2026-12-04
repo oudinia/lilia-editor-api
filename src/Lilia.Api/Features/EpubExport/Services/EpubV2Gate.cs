@@ -29,6 +29,18 @@ public sealed record EpubV2GateReport(
 
     /// <summary>Milliseconds per step (<c>wait</c> for the machine's check slot, <c>epubcheck</c>, <c>ace</c>), 3 Dec 2026.</summary>
     public IReadOnlyDictionary<string, long> Timings { get; init; } = new Dictionary<string, long>();
+
+    /// <summary>
+    /// The checker that ran out of time (<c>"ace"</c> or <c>"epubcheck"</c>), when that is why the check is
+    /// <see cref="Unavailable"/> (4 Dec 2026): not the same as a checker missing from the server, and said differently.
+    /// </summary>
+    public string? TimedOut { get; init; }
+
+    /// <summary>With <see cref="TimedOut"/> = <c>"ace"</c>: whether EPUBCheck, which did finish, found nothing blocking.</summary>
+    public bool EpubCheckPassed { get; init; }
+
+    /// <summary>The chapters Ace read and the book's chapters, when Ace read a sample (a big book; see <see cref="EpubV2Gate.AceSample"/>).</summary>
+    public (int Read, int Of)? AceChapters { get; init; }
 }
 
 /// <summary>
@@ -77,24 +89,33 @@ public sealed class EpubV2Gate
     public string AcePath => _config["EpubExport:AcePath"] is { Length: > 0 } p ? p : Path.Combine(Home, ".local/bin/ace-puppeteer");
     private TimeSpan Timeout => TimeSpan.FromSeconds(Math.Clamp(_config.GetValue<int?>("EpubExport:CheckTimeoutSeconds") ?? 180, 10, 600));
 
-    /// <summary>Checks the file at <paramref name="epubPath"/>, written by <paramref name="result"/>'s export.</summary>
-    public async Task<EpubV2GateReport> CheckAsync(string epubPath, EpubV2ExportResult result, EpubV2Target target, CancellationToken ct = default)
+    /// <summary>
+    /// The most blocks Ace reads in one book: <c>EpubExport:AceBlockBudget</c>, 2,500 by default (4 Dec 2026). On this
+    /// server Ace took 72 s for 2,834 blocks and did not finish 12,044 (War and Peace) in 180 s; past the budget it reads
+    /// a sample of the chapters (<see cref="AceSample"/>). 0 reads every chapter.
+    /// </summary>
+    private int AceBlockBudget => Math.Max(0, _config.GetValue<int?>("EpubExport:AceBlockBudget") ?? 2500);
+
+    /// <summary>Checks the file at <paramref name="epubPath"/>, written by <paramref name="result"/>'s export.
+    /// <paramref name="runAce"/> false: EPUBCheck only (the writer's choice after Ace ran out of time on their book).</summary>
+    public async Task<EpubV2GateReport> CheckAsync(string epubPath, EpubV2ExportResult result, EpubV2Target target, CancellationToken ct = default,
+        bool runAce = true)
     {
         var timings = new Dictionary<string, long>(StringComparer.Ordinal);
-        var report = await CheckCoreAsync(epubPath, result, target, timings, ct);
+        var report = await CheckCoreAsync(epubPath, result, target, timings, runAce, ct);
         _logger.LogInformation("[EpubV2] check of {Blocks} blocks ({Target}): {Verdict} ({Timings})", result.Blocks, target.Slug,
             report.Unavailable ?? (report.Passed ? "passed" : "failed"), string.Join(", ", timings.Select(t => $"{t.Key} {t.Value} ms")));
         return report with { Timings = timings };
     }
 
     private async Task<EpubV2GateReport> CheckCoreAsync(string epubPath, EpubV2ExportResult result, EpubV2Target target,
-        Dictionary<string, long> timings, CancellationToken ct)
+        Dictionary<string, long> timings, bool runAce, CancellationToken ct)
     {
         var tools = new Dictionary<string, string>(StringComparer.Ordinal);
         var missing = new List<string>();
         if (!File.Exists(JavaPath)) missing.Add("Java (EpubExport:JavaPath)");
         if (!File.Exists(EpubCheckJar)) missing.Add("EPUBCheck (EpubExport:EpubCheckJar)");
-        var aceApplies = !target.IsEpub2;
+        var aceApplies = !target.IsEpub2 && runAce;
         if (aceApplies && !File.Exists(AcePath)) missing.Add("Ace (EpubExport:AcePath)");
         if (missing.Count > 0)
             return new EpubV2GateReport(false, target.Slug, Array.Empty<EpubV2Finding>(), tools, "Not checked: " + string.Join(", ", missing) + " not found on this server.");
@@ -117,10 +138,19 @@ public sealed class EpubV2Gate
             // outer <math> (see AceCopy); EPUBCheck reads the file itself.
             var dir = Path.Combine(work, "ace");
             var aceClock = Stopwatch.StartNew();
+            (int Read, int Of)? aceChapters = null;
             if (aceApplies)
             {
                 var copy = Path.Combine(work, "ace-copy.epub");
-                await Task.Run(() => AceCopy(epubPath, copy), ct);
+                var sample = AceSample(result.Spans, AceBlockBudget);
+                IReadOnlySet<string>? skip = null;
+                if (sample is not null)
+                {
+                    var all = result.Spans.Select(x => x.File).ToHashSet(StringComparer.Ordinal);
+                    aceChapters = (sample.Count, all.Count);
+                    skip = all.Where(f => !sample.Contains(f)).ToHashSet(StringComparer.Ordinal);
+                }
+                await Task.Run(() => AceCopy(epubPath, copy, skip), ct);
                 timings["ace-copy"] = aceClock.ElapsedMilliseconds;
                 aceRun = Timed(RunAsync(AcePath, ct, "-f", "-s", "-o", dir, copy), aceClock);
             }
@@ -129,7 +159,8 @@ public sealed class EpubV2Gate
             timings["epubcheck"] = clock.ElapsedMilliseconds;
             if (timedOut || !File.Exists(json))
                 return new EpubV2GateReport(false, target.Slug, findings, tools,
-                    timedOut ? "Not checked: EPUBCheck took too long and was stopped." : $"Not checked: EPUBCheck wrote no report (exit {code}).");
+                    timedOut ? $"Not checked: EPUBCheck didn't finish within {Timeout.TotalSeconds:0} s for a book this size." : $"Not checked: EPUBCheck wrote no report (exit {code}).")
+                { TimedOut = timedOut ? "epubcheck" : null };
             using (var report = JsonDocument.Parse(await File.ReadAllTextAsync(json, ct)))
             {
                 tools["epubcheck"] = report.RootElement.TryGetProperty("checker", out var checker) && checker.TryGetProperty("checkerVersion", out var v)
@@ -161,9 +192,16 @@ public sealed class EpubV2Gate
                 var (aceCode, aceOut, aceTimedOut, aceMs) = await aceRun;
                 timings["ace"] = aceMs;
                 var aceReport = Path.Combine(dir, "report.json");
-                if (aceTimedOut || !File.Exists(aceReport))
+                if (aceTimedOut)
+                    // Ran out of time: said as such (4 Dec 2026), with EPUBCheck's verdict, so the writer can take the book
+                    // checked by EPUBCheck only. It was "Ace took too long", shown as "the checker isn't available".
                     return new EpubV2GateReport(false, target.Slug, findings, tools,
-                        aceTimedOut ? "Not fully checked: Ace took too long and was stopped." : $"Not fully checked: Ace wrote no report (exit {aceCode}).");
+                        $"Not fully checked: the accessibility check (Ace) didn't finish within {Timeout.TotalSeconds:0} s for a book this size.")
+                    {
+                        TimedOut = "ace", EpubCheckPassed = !findings.Any(f => f.Blocks), AceChapters = aceChapters,
+                    };
+                if (!File.Exists(aceReport))
+                    return new EpubV2GateReport(false, target.Slug, findings, tools, $"Not fully checked: Ace wrote no report (exit {aceCode}).");
                 tools["ace"] = "Ace";
                 using var report = JsonDocument.Parse(await File.ReadAllTextAsync(aceReport, ct));
                 if (report.RootElement.TryGetProperty("earl:assertedBy", out var by) && by.TryGetProperty("doap:release", out var rel)
@@ -171,12 +209,14 @@ public sealed class EpubV2Gate
                     tools["ace"] = "Ace " + revision.GetString();
                 using var book = ZipFile.OpenRead(epubPath);
                 WalkAce(report.RootElement, null, findings, result, target, (file, cfi) => CfiLine(book, file, cfi));
+                // A sample is named as one in the tools line (X-Lilia-Epub-Check-Tools), never passed off as the whole book.
+                if (aceChapters is { } read) tools["ace"] += $" ({read.Read} of {read.Of} chapters: every kind of block in the book)";
             }
-            else tools["ace"] = "not applicable (Ace checks EPUB 3)";
+            else tools["ace"] = target.IsEpub2 ? "not applicable (Ace checks EPUB 3)" : "not run (EPUBCheck only, as asked)";
 
             var distinct = findings.DistinctBy(f => (f.Tool, f.Severity, f.Id, f.Message, f.File, f.Line)).ToList();
             await RecordAsync(distinct, target.Slug, ct);
-            return new EpubV2GateReport(!distinct.Any(f => f.Blocks), target.Slug, distinct, tools, null);
+            return new EpubV2GateReport(!distinct.Any(f => f.Blocks), target.Slug, distinct, tools, null) { AceChapters = aceChapters };
         }
         finally
         {
@@ -209,7 +249,7 @@ public sealed class EpubV2Gate
     /// 7,000 formulas' layout cost 45 s of a 70 s check; EPUBCheck still validates the MathML itself, in the real file.
     /// Lines and element paths outside the formulas stay the same, so a finding's file, line and CFI still place it.
     /// </summary>
-    internal static void AceCopy(string from, string to)
+    internal static void AceCopy(string from, string to, IReadOnlySet<string>? skip = null)
     {
         using var input = ZipFile.OpenRead(from);
         using var output = ZipFile.Open(to, ZipArchiveMode.Create);
@@ -218,13 +258,31 @@ public sealed class EpubV2Gate
             var e = output.CreateEntry(entry.FullName, entry.FullName == "mimetype" ? CompressionLevel.NoCompression : CompressionLevel.Fastest);
             using var source = entry.Open();
             using var target = e.Open();
+            if (skip is { Count: > 0 } && entry.FullName.EndsWith(".opf", StringComparison.OrdinalIgnoreCase))
+            {
+                using var opfReader = new StreamReader(source, Encoding.UTF8);
+                var opf = SpineWithout(opfReader.ReadToEnd(), skip);
+                using var opfWriter = new StreamWriter(target, new UTF8Encoding(false));
+                opfWriter.Write(opf);
+                continue;
+            }
             if (!entry.FullName.EndsWith(".xhtml", StringComparison.OrdinalIgnoreCase) && !entry.FullName.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
             {
                 source.CopyTo(target);
                 continue;
             }
+            // A chapter Ace won't read (not in its spine) is copied as it is: no time spent on its formulas.
+            if (skip is not null && skip.Contains(Path.GetFileName(entry.FullName)))
+            {
+                source.CopyTo(target);
+                continue;
+            }
             using var reader = new StreamReader(source, Encoding.UTF8);
-            var text = MathElement.Replace(reader.ReadToEnd(), m =>
+            var page = reader.ReadToEnd();
+            // The navigation without the chapters Ace skips: Ace checks that the contents follow the spine's order
+            // ("epub-toc-order"), and links to chapters missing from its spine read as out of order.
+            if (skip is { Count: > 0 } && page.Contains("<nav", StringComparison.Ordinal)) page = NavWithout(page, skip);
+            var text = MathElement.Replace(page, m =>
             {
                 var lines = m.Groups[2].Value.Count(c => c == '\n');
                 return m.Groups[1].Value + "<mtext>math</mtext>" + new string('\n', lines) + m.Groups[3].Value;
@@ -232,6 +290,103 @@ public sealed class EpubV2Gate
             using var writer = new StreamWriter(target, new UTF8Encoding(false));
             writer.Write(text);
         }
+    }
+
+    /// <summary>
+    /// The chapters Ace reads when the book is over <paramref name="budget"/> blocks (4 Dec 2026, a 12,044-block novel: Ace
+    /// ran out of its 180 s on the whole book), or null for all of them.
+    ///
+    /// <para>The export writes every block of a kind with the same writer, so what Ace can find in one paragraph, list or
+    /// table it finds in the others of its kind: the sample covers every kind of block the book has (its block type,
+    /// variant and the catalog constructs it wrote), chapter by chapter, the first chapter always, then the chapters that
+    /// add the most kinds not yet covered, then chapters spread through the book until the budget is reached. The
+    /// navigation and the package are read whole (they are not chapters). The trade-off: a fault in a single block that
+    /// no other block of its kind shares (a particular picture's missing description) can sit in a chapter Ace didn't
+    /// read; EPUBCheck still reads every chapter, and the answer names the sample (<c>Ace (40 of 365 chapters…)</c>).</para>
+    /// </summary>
+    internal static IReadOnlySet<string>? AceSample(IReadOnlyList<EpubV2BlockSpan> spans, int budget)
+    {
+        if (budget <= 0 || spans.Count <= budget) return null;
+        var files = spans.GroupBy(x => x.File).Select(g => new
+        {
+            Name = g.Key,
+            Blocks = g.Count(),
+            Kinds = g.SelectMany(x => x.Constructs.Select(c => $"{c.Kind} {c.Name}").Append($"block {x.BlockType}/{x.Variant}")).ToHashSet(StringComparer.Ordinal),
+        }).ToList();
+        if (files.Count <= 1) return null;
+        var chosen = new HashSet<string>(StringComparer.Ordinal);
+        var covered = new HashSet<string>(StringComparer.Ordinal);
+        var used = 0;
+        void Take(string name, int blocks, IEnumerable<string> kinds)
+        {
+            chosen.Add(name);
+            used += blocks;
+            covered.UnionWith(kinds);
+        }
+        Take(files[0].Name, files[0].Blocks, files[0].Kinds);
+        // Every kind, most new kinds per block first (a chapter with one rare table before a long one with the same table).
+        while (true)
+        {
+            var next = files.Where(f => !chosen.Contains(f.Name))
+                .Select(f => (File: f, Gain: f.Kinds.Count(k => !covered.Contains(k))))
+                .Where(x => x.Gain > 0)
+                .OrderByDescending(x => (double)x.Gain / Math.Max(1, x.File.Blocks)).ThenBy(x => x.File.Blocks)
+                .FirstOrDefault();
+            if (next.File is null) break;
+            Take(next.File.Name, next.File.Blocks, next.File.Kinds);
+        }
+        // Then spread through the book while the budget lasts.
+        var rest = files.Where(f => !chosen.Contains(f.Name)).ToList();
+        if (rest.Count > 0 && used < budget)
+        {
+            var average = Math.Max(1, rest.Sum(f => f.Blocks) / rest.Count);
+            var room = Math.Max(1, (budget - used) / average);
+            var step = Math.Max(1.0, (double)rest.Count / room);
+            for (var i = 0.0; i < rest.Count && used < budget; i += step)
+            {
+                var f = rest[(int)i];
+                if (used + f.Blocks > budget && used > 0) continue;
+                Take(f.Name, f.Blocks, f.Kinds);
+            }
+        }
+        return chosen.Count >= files.Count ? null : chosen;
+    }
+
+    /// <summary>The package document without the spine items whose file is in <paramref name="skip"/>: Ace reads the spine.
+    /// The manifest is kept whole, so links into a skipped chapter still resolve.</summary>
+    internal static string SpineWithout(string opf, IReadOnlySet<string> skip)
+    {
+        var doc = XDocument.Parse(opf, LoadOptions.PreserveWhitespace);
+        var items = doc.Descendants().Where(e => e.Name.LocalName == "item")
+            .Where(e => e.Attribute("id") is not null && e.Attribute("href") is not null)
+            .GroupBy(e => (string)e.Attribute("id")!).ToDictionary(g => g.Key, g => Path.GetFileName(Uri.UnescapeDataString((string)g.First().Attribute("href")!)));
+        foreach (var itemref in doc.Descendants().Where(e => e.Name.LocalName == "itemref").ToList())
+        {
+            var id = (string?)itemref.Attribute("idref");
+            if (id is null || !items.TryGetValue(id, out var file)) continue;
+            if (skip.Contains(file)) itemref.Remove();
+        }
+        return doc.Declaration is null ? doc.ToString(SaveOptions.DisableFormatting) : doc.Declaration + doc.ToString(SaveOptions.DisableFormatting);
+    }
+
+    /// <summary>A navigation page whose links to <paramref name="skip"/>'s chapters are taken out: an item whose links all go
+    /// to skipped chapters goes; a skipped link inside an item that keeps others becomes its text.</summary>
+    internal static string NavWithout(string xhtml, IReadOnlySet<string> skip)
+    {
+        XDocument doc;
+        try { doc = XDocument.Parse(xhtml, LoadOptions.PreserveWhitespace); }
+        catch (XmlException) { return xhtml; }
+        bool Skipped(XElement a) => ((string?)a.Attribute("href") ?? "") is var href && href.Length > 0
+            && skip.Contains(Path.GetFileName(Uri.UnescapeDataString(href.Split('#')[0])));
+        foreach (var li in doc.Descendants().Where(e => e.Name.LocalName == "li").ToList())
+        {
+            if (li.Parent is null) continue; // under an item already taken out
+            var links = li.Descendants().Where(e => e.Name.LocalName == "a").ToList();
+            if (links.Count > 0 && links.All(Skipped)) li.Remove();
+        }
+        foreach (var a in doc.Descendants().Where(e => e.Name.LocalName == "a" && Skipped(e)).ToList())
+            a.ReplaceWith(new XElement(a.Name.Namespace + "span", a.Nodes()));
+        return (doc.Declaration is null ? "" : doc.Declaration + "\n") + doc.ToString(SaveOptions.DisableFormatting);
     }
 
     private void WalkAce(JsonElement e, string? file, List<EpubV2Finding> findings, EpubV2ExportResult result, EpubV2Target target,

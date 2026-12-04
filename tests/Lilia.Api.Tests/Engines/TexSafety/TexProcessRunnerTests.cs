@@ -118,6 +118,27 @@ public class TexProcessRunnerTests
     }
 
     [Fact]
+    public void The_lua_font_database_files_are_bound_one_by_one_so_the_lookup_cache_beside_them_can_be_written()
+    {
+        // 4 Dec 2026: with the folder read-only, every LuaLaTeX compile logged "luaotfload | cache : Error writing cache".
+        var tree = Path.Combine(Path.GetTempPath(), $"lilia-tree-{Guid.NewGuid():N}");
+        var names = Path.Combine(tree, "luatex-cache", "generic", "names");
+        Directory.CreateDirectory(names);
+        foreach (var f in new[] { "luaotfload-names.lua.gz", "luaotfload-names.luc.gz", "luaotfload-lookup-cache.lua" })
+            File.WriteAllText(Path.Combine(names, f), "");
+        try
+        {
+            var args = TexProcessRunner.Build("lualatex", "doc.tex", "/tmp/w", sandbox: true, readOnly: [tree]).Arguments;
+            const string target = "/tmp/w/.texmf-var/luatex-cache/generic/names";
+            args.Should().Contain($"--ro-bind \"{names}/luaotfload-names.lua.gz\" \"{target}/luaotfload-names.lua.gz\"")
+                .And.Contain($"--ro-bind \"{names}/luaotfload-names.luc.gz\" \"{target}/luaotfload-names.luc.gz\"");
+            args.Should().NotContain($"\"{target}\"", "the folder itself stays the work directory's, writable");
+            args.Should().NotContain("lookup-cache", "the tree's lookup cache isn't shown: the compile writes its own");
+        }
+        finally { Directory.Delete(tree, true); }
+    }
+
+    [Fact]
     public void Without_the_sandbox_nothing_changes()
     {
         TexProcessRunner.Build("pdflatex", "doc.tex", "/tmp/w").FileName.Should().Be("pdflatex");
