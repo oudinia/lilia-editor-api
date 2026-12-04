@@ -276,6 +276,36 @@ public static class EpubV2Fixtures
         ("paragraph", J(new { text = @"Links: \href{https://example.org/a}{see \url{https://example.org/b}}, \href{https://example.org/c}{as \cite{knuth84} says}, \href{https://example.org/d}{by \eqref{eq:one}}, \href{https://example.org/e}{noted\footnote{Inside a link.}}." })),
     };
 
+    /// <summary>Every KaTeX environment, as display equations (4 Dec 2026: KaTeX wrote columnspacing="" for a one-column
+    /// aligned, which EPUBCheck refuses).</summary>
+    public static readonly string[] KatexEnvironments =
+    {
+        @"\begin{array}{cc} a & b \\ c & d \end{array}",
+        @"\begin{array}{|l|r|} \hline a & b \\ \hline \end{array}",
+        @"\begin{array}{l} a \\ b \end{array}",
+        @"\left\{ \begin{aligned} \frac{\partial U}{\partial x} = M, \\ \frac{\partial U}{\partial y} = N. \end{aligned} \right.",
+        @"\begin{aligned} a &= b \\ c &= d \end{aligned}",
+        @"\begin{gathered} a \\ b \end{gathered}",
+        @"\begin{cases} 1 & x > 0 \\ 0 & \text{else} \end{cases}",
+        @"\begin{rcases} a \\ b \end{rcases}",
+        @"\begin{matrix} a & b \end{matrix} \begin{pmatrix} a \end{pmatrix} \begin{bmatrix} a & b \\ c & d \end{bmatrix} \begin{Bmatrix} a \end{Bmatrix} \begin{vmatrix} a \end{vmatrix} \begin{Vmatrix} a \end{Vmatrix}",
+        @"\begin{smallmatrix} a & b \\ c & d \end{smallmatrix}",
+        @"\begin{matrix*}[r] a & b \end{matrix*}",
+        @"\begin{alignedat}{2} a &= b & c &= d \end{alignedat}",
+        @"\begin{split} a &= b \\ &= c \end{split}",
+        @"\begin{CD} A @>a>> B \\ @VbVV @AAcA \\ C @= D \end{CD}",
+        @"\sum_{\substack{i < n \\ j < m}} a_{ij}",
+        @"\begin{darray}{cc} a & b \end{darray}",
+        @"\begin{equation} x = 1 \end{equation}",
+        @"\begin{align} a &= b \\ c &= d \end{align}",
+        @"\begin{gather} a \\ b \end{gather}",
+        @"\begin{alignat}{2} a &= b & c &= d \end{alignat}",
+    };
+
+    public static List<(string, string)> KatexSample() =>
+        new[] { ("heading", J(new { text = "KaTeX environments", level = 1 })) }
+            .Concat(KatexEnvironments.Select(tex => ("equation", J(new { latex = tex, equationMode = "display" })))).ToList();
+
     /// <summary>Every XHTML file of an EPUB, by name, parsed (throws on malformed XML).</summary>
     public static Dictionary<string, XDocument> Xhtml(byte[] epub)
     {

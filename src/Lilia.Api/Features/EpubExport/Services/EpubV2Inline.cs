@@ -324,7 +324,9 @@ public sealed class EpubV2InlineParser
             case "newline" or "linebreak":
                 add(new EpubV2InlineBreak());
                 return true;
-            case "label" or "index" or "vspace" or "hspace" or "color":
+            // Struts and phantoms print nothing a reader reads: "\rule[-12pt]{0pt}{32pt}" wrote "0pt32pt" into a header
+            // cell (4 Dec 2026, the tester's Gutenberg book).
+            case "label" or "index" or "vspace" or "hspace" or "color" or "rule" or "strut" or "phantom" or "hphantom" or "vphantom":
                 return true;
             case "textcolor" or "colorbox" when args.Count >= 2:
                 foreach (var n in ParseRange(args[^1])) add(n);

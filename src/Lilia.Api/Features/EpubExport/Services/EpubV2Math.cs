@@ -249,6 +249,8 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
         math = math[..head] + attrs + math[head..];
         // ℝ, 𝒪, 𝖳 as letters, for readers that ignore mathvariant (4 Dec 2026).
         math = EpubV2MathVariants.Apply(math);
+        // Attribute values EPUB's MathML schema refuses (columnspacing="") taken out.
+        math = EpubV2MathAttributes.Sanitize(math);
         try
         {
             using var reader = XmlReader.Create(new StringReader(math), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
@@ -473,4 +475,54 @@ public static class EpubV2MathVariants
             return $"<{el}{m.Groups["before"].Value}{m.Groups["after"].Value}>{sb}</{el}>";
         });
     }
+}
+
+/// <summary>
+/// KaTeX's MathML attributes kept to what EPUB's MathML schema accepts (4 Dec 2026, the tester's Gutenberg book:
+/// EPUBCheck RSC-005, blocking, "value of attribute columnspacing is invalid"). KaTeX writes <c>columnspacing=""</c> for
+/// an <c>aligned</c> of one column; the schema (EPUBCheck's mathml3-common.rnc) wants a list of one or more lengths. A
+/// list attribute whose value isn't a valid list (empty, a unitless or malformed length, an unknown keyword) is taken
+/// out: the reader then uses its default, which is what an empty value meant. <c>mpadded</c>'s own lengths
+/// (<c>+0.5em</c>) follow another rule and are left alone.
+/// </summary>
+public static class EpubV2MathAttributes
+{
+    private static readonly System.Text.RegularExpressions.Regex Length = new(
+        @"^((-?[0-9]*([0-9]\.?|\.[0-9])[0-9]*(e[mx]|in|cm|mm|p[xtc]|%)?)|(negative)?((very){0,2}thi(n|ck)|medium)mathspace)$",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    // The attribute, and what each of its space-separated tokens may be.
+    private static readonly Dictionary<string, Func<string, bool>> Lists = new(StringComparer.Ordinal)
+    {
+        ["columnspacing"] = t => Length.IsMatch(t),
+        ["rowspacing"] = t => Length.IsMatch(t),
+        ["framespacing"] = t => Length.IsMatch(t),
+        ["columnalign"] = t => t is "left" or "center" or "right",
+        ["rowalign"] = t => t is "top" or "bottom" or "center" or "baseline" or "axis",
+        ["columnlines"] = t => t is "none" or "solid" or "dashed",
+        ["rowlines"] = t => t is "none" or "solid" or "dashed",
+    };
+
+    // One length: on every element but mpadded (whose width/height/depth take signs and pseudo-units).
+    private static readonly HashSet<string> Lengths = new(StringComparer.Ordinal) { "lspace", "rspace", "minsize", "maxsize", "mathsize", "width", "height", "depth" };
+
+    private static readonly System.Text.RegularExpressions.Regex Tag = new(@"<(?<el>m[a-z]+)\b(?<attrs>[^>]*)>", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex Attr = new(@"\s(?<name>[a-z]+)\s*=\s*""(?<value>[^""]*)""", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    public static string Sanitize(string mathml) => Tag.Replace(mathml, tag =>
+    {
+        var el = tag.Groups["el"].Value;
+        var attrs = Attr.Replace(tag.Groups["attrs"].Value, a =>
+        {
+            var name = a.Groups["name"].Value;
+            var tokens = a.Groups["value"].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (Lists.TryGetValue(name, out var ok)) return tokens.Length > 0 && tokens.All(ok) ? a.Value : "";
+            // mathsize also takes the keywords small, normal, big; width on mtable may be a percentage or "auto".
+            if (Lengths.Contains(name) && el != "mpadded")
+                return tokens.Length == 1 && (Length.IsMatch(tokens[0]) || name == "mathsize" && tokens[0] is "small" or "normal" or "big"
+                       || el == "mtable" && name == "width" && tokens[0] == "auto") ? a.Value : "";
+            return a.Value;
+        });
+        return $"<{el}{attrs}>";
+    });
 }

@@ -44,6 +44,8 @@ public class EpubV2ValidationTests : IntegrationTestBase
         // line (ids inside MathML), styled letters, TikZ at its size, theorem heads, maths-only header cells, and
         // links that held links.
         { "precision", "3.4" }, { "precision", "3.3" }, { "precision", "3.0" }, { "precision", "2.0.1" },
+        // Every KaTeX environment's MathML attributes, as EPUBCheck's MathML schema reads them (4 Dec 2026).
+        { "katex", "3.4" }, { "katex", "3.0" }, { "katex", "2.0.1" },
     };
 
     private async Task<string> WriteSampleAsync(string sample, string version) => (await ExportSampleAsync(sample, version)).Path;
@@ -63,6 +65,7 @@ public class EpubV2ValidationTests : IntegrationTestBase
             "pictures" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Pictures and Tables"), EpubV2Fixtures.PicturesAndTables()),
             "known-bad" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Known bad cases"), EpubV2Fixtures.KnownBad()),
             "precision" => new InMemoryEpubSource(EpubV2Fixtures.PrecisionDoc(), EpubV2Fixtures.Precision(), EpubV2Fixtures.Entries()),
+            "katex" => new InMemoryEpubSource(EpubV2Fixtures.Doc("KaTeX environments"), EpubV2Fixtures.KatexSample()),
             _ => new InMemoryEpubSource(EpubV2Fixtures.Doc("A Long Book"), EpubV2Fixtures.Large(300)),
         };
         var (epub, result) = await EpubV2ExportTests.ExportAsync(catalog, source, version, pictures: pictures);

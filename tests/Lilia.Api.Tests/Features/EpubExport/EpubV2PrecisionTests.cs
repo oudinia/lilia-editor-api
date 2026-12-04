@@ -179,6 +179,30 @@ public class EpubV2PrecisionTests : IntegrationTestBase
             .And.Contain(w => w.Contains("a note inside a link's text"));
     }
 
+    /// <summary>
+    /// Every KaTeX environment's MathML keeps to EPUB's MathML schema (4 Dec 2026, the tester's Gutenberg book: a
+    /// one-column aligned got columnspacing="", which EPUBCheck refuses). The lengths and keywords are read with the
+    /// schema's own pattern (EPUBCheck 5.4.0, mathml3-common.rnc).
+    /// </summary>
+    [Fact]
+    public async Task KaTeX_MathML_attributes_keep_to_the_schema()
+    {
+        var length = new Regex(@"^((-?[0-9]*([0-9]\.?|\.[0-9])[0-9]*(e[mx]|in|cm|mm|p[xtc]|%)?)|(negative)?((very){0,2}thi(n|ck)|medium)mathspace)$");
+        var macros = new Dictionary<string, string>();
+        foreach (var tex in EpubV2Fixtures.KatexEnvironments)
+        {
+            var display = EpubV2DisplayMath.Read(tex);
+            var mathml = await EpubV2ExportTests.SharedMath.ToMathMLAsync(display.Tex, true, macros);
+            mathml.Should().NotBeNull(tex);
+            foreach (Match a in Regex.Matches(mathml!, @"\s(columnspacing|rowspacing|framespacing)=""([^""]*)"""))
+                a.Groups[2].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Should().NotBeEmpty($"{a.Value} in {tex}")
+                    .And.OnlyContain(t => length.IsMatch(t), $"{a.Value} in {tex}");
+        }
+        EpubV2MathAttributes.Sanitize("<mtable rowspacing=\"0.25em\" columnalign=\"right\" columnspacing=\"\">")
+            .Should().Be("<mtable rowspacing=\"0.25em\" columnalign=\"right\">");
+        EpubV2MathAttributes.Sanitize("<mpadded width=\"+0.5em\"><mspace width=\"2\"/>").Should().Be("<mpadded width=\"+0.5em\"><mspace/>");
+    }
+
     [Fact]
     public void The_warning_list_is_short_lines_url_encoded_and_capped()
     {
