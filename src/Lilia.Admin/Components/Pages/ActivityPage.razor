@@ -1,0 +1,58 @@
+@page "/activity"
+@inject AdminActivity Activity
+
+@* 4 Dec 2026 (Oussama: "a log on activity … every time someone connects or is online"): the steps the API already records
+   (user_steps), newest first. Real accounts by default; masked addresses; no content, titles or text. *@
+<PageTitle>Activity · Lilia admin</PageTitle>
+<h1>Activity</h1>
+<p class="lede">Who arrived and what they did, newest first: sign-ups, sessions, apps connected, documents opened, imports, exports, app tool calls, errors. <strong>Times are Paris time.</strong> Nothing here shows what people write.</p>
+
+<div class="filters" data-testid="admin-activity-filter">
+    <button class="@(!connectionsOnly ? "on" : "")" @onclick="() => Set(false, includeTest, hours)" data-testid="admin-activity-filter-all">Everything</button>
+    <button class="@(connectionsOnly ? "on" : "")" @onclick="() => Set(true, includeTest, hours)" data-testid="admin-activity-filter-connections">Connections only</button>
+    <button class="@(hours == 24 ? "on" : "")" @onclick="() => Set(connectionsOnly, includeTest, 24)" data-testid="admin-activity-24h">24 hours</button>
+    <button class="@(hours == 168 ? "on" : "")" @onclick="() => Set(connectionsOnly, includeTest, 168)" data-testid="admin-activity-7d">7 days</button>
+    <button class="@(includeTest ? "on" : "")" @onclick="() => Set(connectionsOnly, !includeTest, hours)" data-testid="admin-activity-test">Include test accounts</button>
+</div>
+
+@if (rows is null) { <p class="muted" data-testid="admin-loading">Loading…</p> }
+else if (rows.Count == 0) { <p class="muted" data-testid="admin-activity-empty">Nothing recorded in this window.</p> }
+else
+{
+    <p data-testid="admin-activity-total">@rows.Count events · @rows.Select(r => r.UserId).Distinct().Count() accounts@(rows.Count >= 300 ? " (the newest 300)" : "").</p>
+    <table class="cards" data-testid="admin-activity">
+        <thead><tr><th>When</th><th>Who</th><th>What</th><th>From</th></tr></thead>
+        <tbody>
+            @foreach (var r in rows)
+            {
+                <tr data-testid="admin-activity-row" data-kind="@r.Kind" data-test="@r.Test">
+                    <td data-label="When">@Fmt.When(r.At)</td>
+                    <td data-label="Who"><a href="users/@Uri.EscapeDataString(r.UserId)" data-testid="admin-activity-account">@r.Who</a>@(r.Test ? " · test" : "")</td>
+                    <td data-label="What">@r.What</td>
+                    <td data-label="From">@r.Source</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private IReadOnlyList<ActivityRow>? rows;
+    private bool connectionsOnly;
+    private bool includeTest;
+    private int hours = 24;
+
+    protected override Task OnInitializedAsync() => Load();
+
+    private async Task Set(bool connections, bool test, int h)
+    {
+        (connectionsOnly, includeTest, hours) = (connections, test, h);
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        rows = null;
+        rows = await Activity.ListAsync(hours, includeTest, connectionsOnly);
+    }
+}
