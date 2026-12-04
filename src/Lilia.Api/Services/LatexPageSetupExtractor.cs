@@ -354,10 +354,16 @@ public static class LatexPageSetupExtractor
     {
         var found = new List<(string, string)>();
         var evenOnly = false; var unqualified = false;
+        // A header set inside a macro (a book's \SetOddHead[1]{\fancyhead[CO]{\Heading{#1}}}, 4 Dec 2026) is the macro's,
+        // run per chapter with its title: read as the document's own header it printed "#1" on every page.
+        var definitions = Lilia.Import.Services.LatexDefinitions.Find(pre);
+        var inDefinition = false;
         foreach (Match m in HfCmd.Matches(pre))
         {
+            if (definitions.Any(d => m.Index > d.Start && m.Index < d.Start + d.Length)) { inDefinition = true; continue; }
             var body = ReadBraced(pre, m.Index + m.Length, out _);
             if (body is null || body.Trim().Length == 0) continue;
+            if (System.Text.RegularExpressions.Regex.IsMatch(body, "#[1-9]")) { inDefinition = true; continue; }
             var cmd = m.Groups["cmd"].Value;
             var isHead = cmd.EndsWith("head", StringComparison.Ordinal);
             if (cmd is "lhead" or "lfoot") { found.Add((isHead ? "headerLeft" : "footerLeft", body)); continue; }
@@ -374,6 +380,7 @@ public static class LatexPageSetupExtractor
                 found.Add(((isHead ? "header" : "footer") + side, body));
             }
         }
+        if (inDefinition) notes.Add("headers/footers set inside the source's own macros (per chapter) not applied");
         if (evenOnly) notes.Add("separate even-page headers/footers not applied (Lilia uses one for all pages)");
         if (unqualified) notes.Add("\\fancyhead/\\fancyfoot without [L], [C] or [R] not applied");
         return found;

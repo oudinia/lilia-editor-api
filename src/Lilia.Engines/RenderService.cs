@@ -233,8 +233,14 @@ public partial class RenderService : IRenderService
         var text = content.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "";
         var level = content.TryGetProperty("level", out var l) ? l.GetInt32() : 1;
         level = Math.Clamp(level, 1, 6);
-        var escaped = WebUtility.HtmlEncode(text);
-        return $"<h{level} class=\"heading\">{escaped}</h{level}>";
+        // A heading's inline maths set as the body's is (4 Dec 2026, the tester's retest: "The $abc$ conjecture" kept its
+        // dollars in the HTML export), by the title's rule (TitleMaths: "Costs $5" stays text).
+        var html = string.Concat(TitleMaths.Split(text).Select(p =>
+        {
+            var encoded = WebUtility.HtmlEncode(p.Text);
+            return p.IsMaths ? $"<span class=\"inline-math\" data-latex=\"{encoded}\">${encoded}$</span>" : encoded;
+        }));
+        return $"<h{level} class=\"heading\">{html}</h{level}>";
     }
 
     private string RenderParagraphToHtml(JsonElement content)

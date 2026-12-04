@@ -494,6 +494,41 @@ public class ImportReviewController : ControllerBase
     }
 
     /// <summary>
+    /// The numbers the review's references print (4 Dec 2026, the tester's retest): the editor shows "Section 2" for
+    /// <c>\ref{sec:plain}</c> since #755, the review still showed "Section sec:plain". The same count as the editor's before
+    /// any compile (<see cref="DocumentExportService.WordNumbers"/> with the preamble's counters), over the review's blocks
+    /// as they stand (edits included, rejected blocks left out), with the class and preamble the source declares.
+    /// <c>{ "numbers": { "sec:plain": "2", "eq:first": "1.1" } }</c>.
+    /// </summary>
+    [HttpGet("{id:guid}/references")]
+    public async Task<IActionResult> GetReferenceNumbers(Guid id, CancellationToken ct)
+    {
+        var userId = GetUserId();
+        if (string.IsNullOrEmpty(userId)) return Unauthorized();
+        var db = HttpContext.RequestServices.GetRequiredService<LiliaDbContext>();
+        var session = await db.ImportReviewSessions.AsNoTracking().Include(s => s.Collaborators).FirstOrDefaultAsync(s => s.Id == id, ct);
+        if (session is null || (session.OwnerId != userId && session.Collaborators.All(c => c.UserId != userId))) return NotFound();
+        var reviews = await db.ImportBlockReviews.AsNoTracking().Where(b => b.SessionId == id && b.Status != "rejected")
+            .OrderBy(b => b.SortOrder).ToListAsync(ct);
+        var preamble = session.SourceFormat == "tex" ? LatexPreambleExtractor.Extract(session.RawImportData) : new LatexPreambleExtractor.Result(null, null, null);
+        var doc = new Lilia.Core.Entities.Document
+        {
+            Id = id, OwnerId = session.OwnerId, Title = session.DocumentTitle, HeadingNumbering = session.HeadingNumbering,
+            LatexDocumentClass = preamble.DocumentClass, CustomPreamble = preamble.CustomPreamble,
+        };
+        doc.Blocks = reviews.Select(r => new Lilia.Core.Entities.Block
+        {
+            Id = Guid.TryParse(r.BlockId, out var g) ? g : r.Id,
+            DocumentId = id,
+            Type = r.CurrentType ?? r.OriginalType,
+            SortOrder = r.SortOrder,
+            Content = System.Text.Json.JsonDocument.Parse((r.CurrentContent ?? r.OriginalContent).RootElement.GetRawText()),
+        }).ToList();
+        var labels = DocumentExportService.WordNumbers(doc, asThePreambleSays: true).Labels;
+        return Ok(new { numbers = labels });
+    }
+
+    /// <summary>
     /// Aspect-filtered blocks — each aspect tab fetches the blocks it
     /// renders via this endpoint instead of pulling the whole session
     /// and filtering client-side. Also lets a CLI consumer do

@@ -68,8 +68,23 @@ public class TikzFiguresController : ControllerBase
         var themes = await TikzFigureThemes.LoadAsync(_db, doc, ct);
 
         var clock = Stopwatch.StartNew();
+        // A raw LaTeX block (embed, engine latex) is drawn the same way, with the document's packages and definitions (4 Dec
+        // 2026, the tester's retest): a quote holding a remark, a minipage, a list and an align, kept as written by the
+        // import, showed its code where the PDF shows the text set.
+        if (block.Type == "embed")
+            return Drawing(await _tikz.ProposalAsync(doc, LatexEmbedCode(block.Content.RootElement)!, CallerId(), themes.For(blockId), null, ct), blockId, clock);
         var result = await _tikz.RenderAsync(doc, block, CallerId(), ct, themes.For(blockId));
         return Drawing(result, blockId, clock);
+    }
+
+    /// <summary>An embed block's LaTeX, when it holds LaTeX (engine latex, or none named) rather than HTML or a picture.</summary>
+    internal static string? LatexEmbedCode(System.Text.Json.JsonElement content)
+    {
+        if (content.ValueKind != System.Text.Json.JsonValueKind.Object) return null;
+        if (content.TryGetProperty("engine", out var e) && e.ValueKind == System.Text.Json.JsonValueKind.String
+            && !string.Equals(e.GetString(), "latex", StringComparison.OrdinalIgnoreCase)) return null;
+        return content.TryGetProperty("code", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.String
+            && c.GetString() is { } code && !string.IsNullOrWhiteSpace(code) ? code : null;
     }
 
     /// <summary>The split view's drawing of unsaved source (step 3, 1a).</summary>
@@ -128,6 +143,7 @@ public class TikzFiguresController : ControllerBase
         var block = await _db.Blocks.AsNoTracking().FirstOrDefaultAsync(b => b.Id == blockId && b.DocumentId == documentId, ct);
         if (block is null) return (null, NotFound());
         if (allowTable && block.Type == "table") return (block, null);
+        if (!allowTable && block.Type == "embed" && LatexEmbedCode(block.Content.RootElement) is not null) return (block, null);
         if (block.Type is not ("figure" or "image") || !TikzFigure.IsTikz(block.Content.RootElement))
             return (null, NotFound(new { message = "This block is not a TikZ figure." }));
         return (block, null);

@@ -43,6 +43,9 @@ public class LatexParser : ILatexParser
     // spot when the catalog and parser disagree before the final swap.
     private readonly ITokenRouter _router;
     private readonly ILogger<LatexParser> _logger;
+    /// <summary>The preamble's macros whose definition draws a picture (\timeframe → \begin{tikzpicture}…), for a loop calling one;
+    /// per parse (Parse and ParseCore run synchronously on one thread; the parser is a singleton).</summary>
+    [ThreadStatic] private static HashSet<string>? _pictureMacros;
     private readonly IImportTelemetrySink _telemetry;
 
     public LatexParser() : this(NullTokenRouter.Instance) { }
@@ -514,8 +517,11 @@ public class LatexParser : ILatexParser
         // The paper's own macros (\newcommand{\station}…), for this parse: the parser is shared.
         var outer = OwnMacros.Value;
         OwnMacros.Value = MacrosDefinedIn(content);
+        // Read before the pictures are set aside (StashTikz takes the preamble's pictures too).
+        var outerPictures = _pictureMacros;
+        _pictureMacros = PictureMacros(content);
         try { return ParseCore(content, sourcePath, options); }
-        finally { OwnMacros.Value = outer; }
+        finally { OwnMacros.Value = outer; _pictureMacros = outerPictures; }
     }
 
     // ── What stays as written in text ────────────────────────────────────
@@ -1022,6 +1028,10 @@ public class LatexParser : ILatexParser
         documentContent = GutenbergBook.TexOrPdfString(documentContent);
         documentContent = GutenbergBook.ProofreadersMacros(documentContent);
         documentContent = GutenbergBook.ExpandImageMacros(documentContent, content);
+        // A layout macro wrapped around displays (\BindMath{\begin{DPalign*}…}, 4 Dec 2026) gives way to what it holds: split
+        // into blocks, its opening brace was left in a paragraph and the PDF stopped ("File ended while scanning use of \BindMath").
+        documentContent = GutenbergBook.UnwrapBlockArguments(documentContent, content, document);
+        documentContent = GutenbergBook.TexLineLayout(documentContent);
         if (GutenbergBook.Is(documentContent))
             documentContent = GutenbergBook.Prepare(documentContent, document,
                 Lilia.Core.Models.HeadingCommands.HasChapters(document.Metadata.DocumentClass) || Regex.IsMatch(documentContent, @"\\chapter\*?\s*[\[{]"));
@@ -1597,7 +1607,27 @@ public class LatexParser : ILatexParser
     /// <summary>A kept <c>\foreach</c> loop with no picture written in it: raw LaTeX, not a TikZ picture (see <see cref="WithTheirLoops"/>).</summary>
     private static bool IsLoopWithoutPicture(string source) =>
         source.TrimStart().StartsWith(@"\foreach", StringComparison.Ordinal)
-        && Lilia.Core.Blocks.TikzFigure.FindEnvironments(source).Count == 0;
+        && Lilia.Core.Blocks.TikzFigure.FindEnvironments(source).Count == 0
+        // A loop calling a macro of the preamble that draws a picture (\foreach \t in {…}{\timeframe{\t}}) draws pictures
+        // too: a TikZ block, drawn in the editor with the preamble, not raw LaTeX (the tester's retest, 4 Dec 2026).
+        && !Regex.Matches(source, @"\\([A-Za-z@]+)").Any(m => _pictureMacros?.Contains(m.Groups[1].Value) == true);
+
+    /// <summary>The names of the preamble's macros whose definition draws a picture (tikzpicture or \tikz).</summary>
+    private static HashSet<string> PictureMacros(string source)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var end = LatexDefinitions.DocumentStart(source);
+        if (end < 0 || !source.Contains("tikz", StringComparison.Ordinal)) return names;
+        var preamble = source[..end];
+        foreach (Match d in Regex.Matches(preamble, @"\\(?:re|provide)?newcommand\*?\s*\{?\\(?<name>[A-Za-z@]+)\}?\s*(?:\[[^\]]*\]\s*)*\{"))
+        {
+            var open = d.Index + d.Length - 1;
+            var close = ClosingBrace(preamble, open);
+            if (close > open && Regex.IsMatch(preamble[open..close], @"\\begin\s*\{tikzpicture\}|\\tikz\b"))
+                names.Add(d.Groups["name"].Value);
+        }
+        return names;
+    }
 
     /// <summary>The index of the brace closing the one at <paramref name="open"/>, escaped braces skipped; -1 if none.</summary>
     private static int ClosingBrace(string text, int open)
@@ -3402,6 +3432,20 @@ public class LatexParser : ILatexParser
                     {
                         var quoteEnv = firstMatch.match.Groups[1].Value;
                         var quoteBody = firstMatch.match.Groups[2].Value.Trim();
+                        // A quote holding structure (the tester's retest, 4 Dec 2026: quote > remark > minipage > enumerate >
+                        // align) can't be a quote block, which holds text: its environments' names were left in the text
+                        // ("remark minipage{0.85\linewidth} enumerate \item …"). Kept whole as raw LaTeX, which the editor draws
+                        // and the PDF prints as written.
+                        if (quoteEnv != "verse" && Regex.IsMatch(quoteBody, @"\\begin\s*\{|\\item\b|\\\[|\$\$"))
+                        {
+                            document.Elements.Add(new ImportLatexPassthrough
+                            {
+                                Order = elementOrder++,
+                                LatexCode = firstMatch.match.Value.Trim(),
+                                Description = $"Raw LaTeX environment: {quoteEnv} (holds environments)",
+                            });
+                            break;
+                        }
                         // A verse keeps its lines: one per \\, which the block's
                         // verse variant stores as newlines and the exporter turns
                         // back into \\. Quote/quotation text is ordinary

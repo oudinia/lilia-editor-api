@@ -152,7 +152,7 @@ public sealed class EpubV2InlineReader
             var (a, b) = (pieces[i - 1], pieces[i]);
             if (a.Key is null || a.Key != b.Key || a.Open is null) continue;
             var body = a.Body + b.Body;
-            pieces[i - 1] = a with { Lml = a.Open + body + a.Close, Body = body, Alias = a.Command is null ? null : $"\\{a.Command}{{{body}}}" };
+            pieces[i - 1] = a with { Lml = a.Open + body + a.Close, Body = body, Alias = a.Command is null ? null : $"\\{a.Command}{{{InCommand(body)}}}" };
             pieces.RemoveAt(i);
         }
         var sb = new StringBuilder();
@@ -192,8 +192,22 @@ public sealed class EpubV2InlineReader
     }
 
     /// <summary>Text as LML that reads back as the same text.</summary>
+    /// <summary>
+    /// A mark's text inside its LaTeX command (<c>\underline{…}</c>), where the export reads it as LaTeX: <c>_ &amp; # %</c>
+    /// outside maths escaped (4 Dec 2026, the tester's linear-algebra book: an underlined blank, "\underline{_}", stopped the
+    /// PDF with "Missing $ inserted").
+    /// </summary>
+    internal static string InCommand(string body) =>
+        string.Concat(System.Text.RegularExpressions.Regex.Split(body, @"(\$[^$]*\$)")
+            .Select(part => part.StartsWith('$') && part.EndsWith('$') && part.Length > 1 ? part
+                : System.Text.RegularExpressions.Regex.Replace(part, @"(?<!\\)([_&#%])", @"\$1")));
+
     public static string Escape(string text)
     {
+        // A blank to fill in ("U is __________"): two underscores open an underline in Lilia's text, so the run came out as
+        // "\underline{_}" and stopped the PDF (the tester's linear-algebra book, 4 Dec 2026). Each underscore of a run escaped.
+        if (text.Contains("__", StringComparison.Ordinal))
+            text = System.Text.RegularExpressions.Regex.Replace(text, "_{2,}", m => new string('\uE00F', m.Length));
         var sb = new StringBuilder(text.Length + 8);
         foreach (var c in text)
         {
@@ -204,6 +218,7 @@ public sealed class EpubV2InlineReader
                 case '{': sb.Append(@"\{"); break;
                 case '}': sb.Append(@"\}"); break;
                 case '~': sb.Append(@"\textasciitilde{}"); break;
+                case '\uE00F': sb.Append(@"\_"); break;
                 case '^': sb.Append(@"\textasciicircum{}"); break;
                 case '\u00A0': sb.Append(NoBreakSpace); break;
                 case NoteOpen or NoteClose or LineBreak or NoBreakSpace: break;

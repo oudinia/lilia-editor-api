@@ -27,7 +27,7 @@ public class GutenbergProofreadersTests
 
     [Theory]
     [InlineData(@"\newcommand{\Section}[1]{\subsection*{\centering\normalfont\scshape #1}}", @"\Section{Of Small Things}", @"\subsection*{Of Small Things}")]
-    [InlineData(@"\newcommand{\ChapHead}[1]{\section*{\centering\normalfont\large\MakeUppercase{#1}}}", @"\ChapHead{Preface}", @"\section*{Preface}")]
+    [InlineData(@"\newcommand{\ChapHead}[1]{\section*{\centering\normalfont\large\MakeUppercase{#1}}}", @"\ChapHead{Preface}", @"\chapter*{Preface}")]
     [InlineData(@"\newcommand{\Paragraph}[1]{\paragraph*{#1}}", @"\Paragraph{A note.}", @"\paragraph*{A note.}")]
     public void A_heading_macro_wrapping_its_argument_is_the_heading(string definition, string use, string heading)
     {
