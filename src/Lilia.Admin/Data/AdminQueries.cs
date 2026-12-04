@@ -68,6 +68,28 @@ public sealed class AdminQueries(IDbContextFactory<LiliaDbContext> factory, Time
 
     private readonly TestAccountRule _rule = new(configuration);
 
+    /// <summary>How long ago a step or an app action still counts as "online now".</summary>
+    public static readonly TimeSpan OnlineWindow = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// "Online now", approximate (4 Dec 2026, Oussama: "a users online would be nice … if easy"): accounts with a recorded
+    /// step (sign-in, page visit, edit, export, app call…) or a connector action in the last <see cref="OnlineWindow"/>.
+    /// Someone only reading a document records nothing, so this counts fewer people than are really there; an exact
+    /// count needs the editor to report presence, which is a separate change. Real and test accounts apart.
+    /// </summary>
+    public async Task<(int Real, int Test)> OnlineNowAsync(CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var since = clock.GetUtcNow().UtcDateTime - OnlineWindow;
+        var fromSteps = await db.UserSteps.AsNoTracking().Where(s => s.At >= since).Select(s => s.UserId).Distinct().ToListAsync(ct);
+        var fromOps = await db.Operations.AsNoTracking().Where(o => o.CreatedAt >= since && o.UserId != null).Select(o => o.UserId!).Distinct().ToListAsync(ct);
+        var ids = fromSteps.Concat(fromOps).Where(id => !string.IsNullOrEmpty(id)).Distinct().ToList();
+        if (ids.Count == 0) return (0, 0);
+        var testIds = await _rule.TestIdsAsync(db, ct);
+        var test = ids.Count(testIds.Contains);
+        return (ids.Count - test, test);
+    }
+
     public async Task<Overview> OverviewAsync(CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
