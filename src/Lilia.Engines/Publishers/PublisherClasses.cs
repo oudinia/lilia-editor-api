@@ -45,6 +45,9 @@ public static class PublisherClasses
     /// <summary>The import's mark on an author line from \curraddr (PublisherFrontMatterReader.CurrentAddress).</summary>
     private const string CurrentAddressMark = "Current address: ";
 
+    /// <summary>The import's mark on an author line from amsart's \urladdr (PublisherFrontMatterReader.UrlAddress).</summary>
+    private const string UrlAddressMark = "URL: ";
+
     private static readonly System.Text.RegularExpressions.Regex AmsFrontLine = new(
         @"^\\(?:subjclass(?:\[[^\]]*\])?|dedicatory)\s*\{(?:[^{}]|\{[^{}]*\})*\}$", System.Text.RegularExpressions.RegexOptions.Compiled);
 
@@ -371,11 +374,15 @@ public static class PublisherClasses
                     // 18 Nov 2026). amsart prints each as a first-page footnote.
                     foreach (var note in a.Notes) pre.AppendLine($@"\thanks{{{escape(note)}}}");
                     // A line marked "Current address:" (an imported \curraddr) is amsart's \curraddr, which prints its own label.
-                    var address = a.Lines.Where(l => !l.StartsWith(CurrentAddressMark, StringComparison.Ordinal)).ToList();
+                    var address = a.Lines.Where(l => !l.StartsWith(CurrentAddressMark, StringComparison.Ordinal) && !l.StartsWith(UrlAddressMark, StringComparison.Ordinal)).ToList();
                     if (address.Count > 0) pre.AppendLine($@"\address{{{Line(address, @"\\")}}}");
                     foreach (var current in a.Lines.Where(l => l.StartsWith(CurrentAddressMark, StringComparison.Ordinal)))
                         pre.AppendLine($@"\curraddr{{{escape(current[CurrentAddressMark.Length..])}}}");
                     foreach (var e in emails) pre.AppendLine($@"\email{{{e}}}");
+                    // A line marked "URL: " (an imported \urladdr) is amsart's \urladdr, after the email as in AMS's template (4 Dec
+                    // 2026: it was lost on import). As typed, ~ included (amsart prints it as a tilde); only TeX's specials escaped.
+                    foreach (var url in a.Lines.Where(l => l.StartsWith(UrlAddressMark, StringComparison.Ordinal)))
+                        pre.AppendLine($@"\urladdr{{{Regex.Replace(url[UrlAddressMark.Length..].Trim(), @"(?<!\\)([%#&_])", @"\$1")}}}");
                 }
                 // amsart prints the date (a footnote on the first page) only when given one: an imported \date was dropped.
                 if (!string.IsNullOrWhiteSpace(date) && date.Trim() != @"\today") pre.AppendLine($@"\date{{{escape(date.Trim())}}}");

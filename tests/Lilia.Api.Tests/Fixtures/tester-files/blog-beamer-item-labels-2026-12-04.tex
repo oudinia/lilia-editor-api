@@ -1,0 +1,25 @@
+% Synthetic fixture (Lilia, 4 Dec 2026): the shape of the blog's Beamer overlay decks (TeX SE 770287): items with their
+% own label (\item[$\blacksquare$]) and a deck-wide label for itemize (\setbeamertemplate{itemize item}). Both labels
+% were lost on import: every item printed Beamer's default triangle. No real text.
+\documentclass{beamer}
+\usepackage{amssymb}
+\setbeamertemplate{itemize item}{$\blacktriangleright$}
+
+\title{Labels in a deck}
+\author{A. Speaker}
+
+\begin{document}
+\begin{frame}{Own labels}
+  \begin{itemize}
+    \item[$\blacksquare$] the first point \pause
+    \item[$\blacksquare$] the second point
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The deck's label}
+  \begin{itemize}
+    \item a plain point
+    \item another plain point
+  \end{itemize}
+\end{frame}
+\end{document}

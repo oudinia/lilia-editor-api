@@ -151,9 +151,26 @@ public static class LatexPreambleExtractor
             var text = rawLatex.Substring(start, length).Trim();
             if (seenDefinitions.Add(text)) hits.Add((start, text));
         }
+        // A deck's own look set in its preamble: \setbeamertemplate{itemize item}{$\blacktriangleright$}, \setbeamercolor,
+        // \setbeamerfont, \setbeamercovered. They were dropped, and every item printed Beamer's default mark (the blog's
+        // Beamer decks, 3 Dec 2026). Kept behind \ifdefined, so the document still compiles under another class.
+        var bodyStart = rawLatex.IndexOf(@"\begin{document}", StringComparison.Ordinal);
+        foreach (Match m in BeamerSettingRe.Matches(rawLatex))
+        {
+            if (bodyStart >= 0 && m.Index > bodyStart) break;
+            var lineStart = rawLatex.LastIndexOf('\n', Math.Max(0, m.Index - 1)) + 1;
+            if (Regex.IsMatch(rawLatex[lineStart..m.Index], @"(?<!\\)%")) continue;
+            var text = $@"\ifdefined\{m.Groups[1].Value}{m.Value.Trim()}\fi";
+            if (seenDefinitions.Add(text)) hits.Add((m.Index, text));
+        }
         hits.Sort((a, b) => a.Pos.CompareTo(b.Pos));
         return hits.Select(h => h.Text).ToList();
     }
+
+    // \setbeamertemplate{name}[option]{body}, \setbeamercolor{name}{spec}, \setbeamerfont{name}{spec}, \setbeamercovered{spec}.
+    private static readonly Regex BeamerSettingRe = new(
+        @"\\(setbeamer(?:template|color|font|covered|size))\*?\s*\{[^{}]*\}(?:\s*\[[^\]]*\])*(?:\s*" + Braced + ")?",
+        RegexOptions.Compiled);
 
     /// <summary>
     /// The definitions of <paramref name="rawLatex"/> that <paramref name="existingPreamble"/> doesn't make yet, one per
