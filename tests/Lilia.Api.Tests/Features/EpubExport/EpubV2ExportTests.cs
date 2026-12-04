@@ -271,7 +271,7 @@ public class EpubV2ExportTests : IntegrationTestBase
 
         // Maths as MathML, the LaTeX kept as alttext; a formula KaTeX refuses stays as text, with a warning.
         all.Should().Contain("<math xmlns=\"http://www.w3.org/1998/Math/MathML\" alttext=\"\\alpha^2 + \\beta^2 = \\gamma^2\"");
-        all.Should().Contain("display=\"block\"").And.Contain("<mi mathvariant=\"double-struck\">R</mi>");
+        all.Should().Contain("display=\"block\"").And.Contain("<mi>ℝ</mi>", "a styled letter is the Unicode letter (4 Dec 2026)");
         result.Warnings.Should().Contain(w => w.Contains("\\badmacro"));
         opf.Should().MatchRegex("id=\"ch002\" href=\"ch002.xhtml\" media-type=\"application/xhtml\\+xml\" properties=\"mathml\"");
 
@@ -289,7 +289,7 @@ public class EpubV2ExportTests : IntegrationTestBase
             .And.Contain("<figcaption class=\"caption\"><span class=\"caption-label\">Figure 1</span>")
             .And.Contain("<img src=\"images/img001.png\" alt=\"A blue rectangle\"/>")
             .And.Contain("alt=\"No alt text, the caption describes it\"")
-            .And.Contain("<strong>Theorem 1</strong> (Main).").And.Contain("<em>Proof</em>.").And.Contain("∎")
+            .And.Contain("<strong>Theorem 1</strong> (<span class=\"theorem-note\">Main</span>).").And.Contain("<em>Proof</em>.").And.Contain("∎")
             .And.Contain("Line one<br/>Line two").And.Contain("class=\"language-c\"");
         result.Warnings.Should().Contain(w => w.Contains("remote images are never fetched"));
 

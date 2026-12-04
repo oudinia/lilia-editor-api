@@ -541,6 +541,8 @@ public sealed class EpubV2Exporter
                 case "secno": return NumberOf(block) is { } s ? $"<span class=\"secno\">{EpubV2Xml.Text(s)}</span> " : "";
                 case "caption": return EpubV2Xml.Text(NumberOf(block) is { } c ? $"{arg} {c}" : arg);
                 case "eqno": return NumberOf(block) is { } e ? $"<span class=\"eq-number\">({EpubV2Xml.Text(e)})</span>" : "";
+                // A display line's number (4 Dec 2026): its text alone, written inside MathML or a span by the writer.
+                case "eqrow": return int.TryParse(arg, out var k) && Outline.RowNumbers.TryGetValue((block, k), out var r) ? EpubV2Xml.Text($"({r})") : "";
                 case "num": return NumberOf(block) is { } n ? EpubV2Xml.Text(arg + n) : "";
                 case "doctitle": return EpubV2Xml.Text(Doc.Title);
                 case "fn":
@@ -571,6 +573,8 @@ public sealed class EpubV2Exporter
         {
             var parts = arg.Split('\u001F');
             var (form, key, kind) = (parts[0], parts.Length > 1 ? parts[1] : "", parts.Length > 2 && parts[2].Length > 0 ? parts[2] : null);
+            // Inside a link's text (4 Dec 2026): the number alone, no link inside the link.
+            var plain = parts.Length > 3 && parts[3] == "plain";
             if (!Outline.Labels.TryGetValue(key, out var target))
                 foreach (var p in BarePrefixes)
                     if (Outline.Labels.TryGetValue(p + key, out target)) break;
@@ -583,7 +587,7 @@ public sealed class EpubV2Exporter
             var text = form == "eqref" ? $"({number})" : number;
             if (kind is not null) text = $"{kind} {text}";
             var href = $"{Outline.FileName(Outline.FileOf[target.Block])}#{target.Anchor ?? Outline.AnchorOf(target.Block)}";
-            var link = LinkElement("xref");
+            var link = plain ? null : LinkElement("xref");
             return link is { } l
                 ? $"<{l.Element} href=\"{EpubV2Xml.Attr(href)}\"{l.Attrs}>{EpubV2Xml.Text(text)}</{l.Element}>"
                 : EpubV2Xml.Text(text);
@@ -591,13 +595,16 @@ public sealed class EpubV2Exporter
 
         private string Cite(string arg)
         {
+            var plain = arg.EndsWith("\u001Fplain", StringComparison.Ordinal);
+            if (plain) arg = arg[..^"\u001Fplain".Length];
             var keys = arg.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-            var link = LinkElement("cite");
+            var link = plain ? null : LinkElement("cite");
             var parts = new List<string>();
             foreach (var key in keys)
             {
                 if (_bibByKey.TryGetValue(key, out var item) && BibliographyFile is { } bf && link is { } l)
                     parts.Add($"<{l.Element} href=\"{EpubV2Xml.Attr(Outline.FileName(bf))}#{item.Anchor}\"{l.Attrs}>{item.Number}</{l.Element}>");
+                else if (item is not null && plain) parts.Add(item.Number.ToString());
                 else
                 {
                     Warnings.Add($"a citation of a reference the document doesn't have: {key}");
@@ -1027,10 +1034,16 @@ public sealed class EpubV2Exporter
         th, td { border: 1px solid #888; padding: 0.25em 0.5em; vertical-align: top; }
         th { background: #eee; }
         pre { white-space: pre-wrap; font-size: 0.85em; background: #f4f4f4; padding: 0.6em; }
-        .equation { margin: 1em 0; text-align: center; }
-        .eq-number { float: right; }
+        .equation { display: table; width: 100%; display: flex; align-items: center; margin: 1em 0; }
+        .eq-body { display: table-cell; display: block; flex: 1 1 auto; min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; text-align: center; }
+        .eq-number { display: table-cell; display: block; flex: 0 0 auto; vertical-align: middle; padding-left: 1em; white-space: nowrap; text-align: right; }
+        [dir="rtl"] .eq-number { padding-left: 0; padding-right: 1em; text-align: left; }
+        .eq-numbers { line-height: 2; }
+        math[display="block"] { margin: 0.4em 0; }
         .theorem, .proof { margin: 1em 0; }
-        .theorem-head { margin-bottom: 0.2em; }
+        .thm-plain p { font-style: italic; }
+        .thm-plain .theorem-head, .thm-plain .theorem-note, .thm-plain math { font-style: normal; }
+        .theorem-head { margin-right: 0.3em; }
         .qed { text-align: right; margin-top: 0; }
         .verse, .verse-lines { white-space: pre-line; margin-left: 2em; }
         blockquote { margin: 1em 2em; }

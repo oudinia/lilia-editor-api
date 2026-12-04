@@ -34,6 +34,9 @@ public sealed class EpubV2Outline
     public List<EpubV2OutlineFile> Files { get; } = new();
     public List<int> FileOf { get; } = new();
     public Dictionary<int, string> Numbers { get; } = new();
+    /// <summary>The number of each numbered display line, by block and line (k, 1-based, counted within the block as the
+    /// writer counts them: an align's lines, a gather written inside a lemma).</summary>
+    public Dictionary<(int Block, int Row), string> RowNumbers { get; } = new();
     public Dictionary<int, string> Anchors { get; } = new();
     public Dictionary<string, EpubV2OutlineTarget> Labels { get; } = new(StringComparer.Ordinal);
     public List<string> CitedKeys { get; } = new();
@@ -68,6 +71,16 @@ public sealed class EpubV2Outline
         var sections = new int[7];
         var kinds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var equations = 0;
+        var theorems = EpubV2Theorems.Read(doc.CustomPreamble);
+        // The heading level a \newtheorem's [within] unit is (a section is level 2 under chapters).
+        int? WithinLevel(string unit) => unit switch
+        {
+            "chapter" => 1,
+            "section" => doc.ChapterClass ? 2 : 1,
+            "subsection" => doc.ChapterClass ? 3 : 2,
+            "subsubsection" => doc.ChapterClass ? 4 : 3,
+            _ => null,
+        };
         string Within(int n) => doc.ChapterClass ? $"{Math.Max(sections[1], 0)}.{n}" : n.ToString();
         var seenCites = new HashSet<string>(StringComparer.Ordinal);
         var usedIds = new HashSet<string>(StringComparer.Ordinal);
@@ -117,6 +130,27 @@ public sealed class EpubV2Outline
             if (type != BlockTypes.Bibliography) CollectCites(content, o.CitedKeys, seenCites);
 
             string? number = null;
+            string? innerLabel = null;
+            var displayRow = 0;
+            // The numbers of a display's lines, each line's label a target (its own anchor for a line of a per-row
+            // display or a display written in text; the block's anchor for an equation block's one formula).
+            string? NumberDisplay(EpubV2Display display, bool rowAnchors)
+            {
+                string? first = null;
+                foreach (var line in display.NumberedRows)
+                {
+                    displayRow++;
+                    var n = line.Tag ?? Within(++equations);
+                    var key = line.Label is { } l ? LabelKey.Effective(BlockTypes.Equation, l) : "";
+                    if (key.Length > 0 && compiled.TryGetValue(key, out var aux) && !string.IsNullOrEmpty(aux.Number) && !aux.Number.Contains('\\'))
+                        n = aux.Number;
+                    o.RowNumbers[(index, displayRow)] = n;
+                    first ??= n;
+                    if (key.Length > 0 && rowAnchors)
+                        o.Labels.TryAdd(key, new EpubV2OutlineTarget(index, BlockTypes.Equation, n, null, $"b{index}-eq{displayRow}"));
+                }
+                return first;
+            }
             switch (type)
             {
                 case BlockTypes.Heading:
@@ -127,6 +161,9 @@ public sealed class EpubV2Outline
                         sections[level]++;
                         for (var k = level + 1; k < sections.Length; k++) sections[k] = 0;
                         if (doc.ChapterClass && level == 1) { equations = 0; kinds.Remove("#figure"); kinds.Remove("#table"); kinds.Remove("#code"); }
+                        // Theorem counters numbered within this unit start again.
+                        foreach (var declared in theorems.Values)
+                            if (declared.Within is { } w && WithinLevel(w) is { } wl && wl >= level) kinds.Remove(declared.Counter);
                         number = string.Join(".", Enumerable.Range(1, level).Select(k => Math.Max(sections[k], 0)));
                     }
                     break;
@@ -136,18 +173,29 @@ public sealed class EpubV2Outline
                     var kind = EpubV2Json.Str(content, "theoremType");
                     if (kind.Length == 0) kind = "theorem";
                     if (!kind.Equals("proof", StringComparison.OrdinalIgnoreCase) && !kind.EndsWith('*') && !EpubV2Json.IsFalse(content, "numbered"))
-                        number = (kinds[kind] = kinds.GetValueOrDefault(kind) + 1).ToString();
+                    {
+                        // The counter the preamble gives the kind (a lemma sharing the theorem's), within its unit.
+                        var declared = theorems.GetValueOrDefault(kind);
+                        var counter = declared?.Counter ?? kind;
+                        var n = kinds[counter] = kinds.GetValueOrDefault(counter) + 1;
+                        number = declared?.Within is { } within && WithinLevel(within) is { } wl
+                            ? string.Join(".", Enumerable.Range(1, wl).Select(k => Math.Max(sections[k], 0))) + "." + n
+                            : n.ToString();
+                    }
                     break;
                 }
                 case BlockTypes.Equation:
                 {
+                    // Each numbered line takes a number, and each labelled line is a reference target of its own
+                    // (4 Dec 2026): a two-line align with a label per line was one number and two unknown labels.
                     var (mode, numbered) = EquationContent.ReadMode(content);
-                    if (!numbered || mode == "inline") break;
+                    if (mode == "inline") break;
                     var src = EquationContent.ReadMathSource(content);
-                    var rows = mode is "align" or "gather" || EquationContent.HasTopLevelAlignment(src)
-                        ? Math.Max(1, EquationContent.SplitRows(src).Count(r => r.Numbered)) : 1;
-                    number = Within(equations + 1);
-                    equations += rows;
+                    if (string.IsNullOrWhiteSpace(src)) src = EpubV2Json.Str(content, "text");
+                    var display = EpubV2DisplayMath.Read(src, mode, numbered);
+                    number = NumberDisplay(display, display.PerRow);
+                    // A single formula's own \label (no label field) names the block.
+                    if (!display.PerRow && display.Rows[0].Label is { } own) innerLabel = own;
                     break;
                 }
                 case BlockTypes.Figure or BlockTypes.Image or BlockTypes.Table or BlockTypes.Code or BlockTypes.Algorithm:
@@ -172,8 +220,16 @@ public sealed class EpubV2Outline
                     break;
             }
 
+            // Display environments written in a text block (a gather inside a lemma): numbered after the block's own
+            // number, in the order the writer meets them.
+            if (type is not (BlockTypes.Equation or BlockTypes.Code or BlockTypes.Bibliography or BlockTypes.Algorithm or BlockTypes.Embed))
+                foreach (var text in TextStrings(content))
+                    foreach (var (_, _, display) in EpubV2DisplayMath.InText(text))
+                        NumberDisplay(display, rowAnchors: true);
+
             // The label index: the block's label, its number as the last compile printed it when there is one.
             var label = EpubV2Json.Str(content, "label").Trim();
+            if (label.Length == 0 && innerLabel is not null) label = innerLabel;
             if (label.Length > 0)
             {
                 var key = LabelKey.Effective(type == BlockTypes.Image ? BlockTypes.Figure : type, label);
@@ -228,6 +284,33 @@ public sealed class EpubV2Outline
         if (o.TitleText is { Length: > 0 } t) o.Files[0].Title ??= t;
         o.ProseSample = prose.ToString();
         return o;
+    }
+
+    /// <summary>Fields that hold no prose the writer reads as text (sources, paths, settings).</summary>
+    private static readonly HashSet<string> NotProse = new(StringComparer.Ordinal)
+    {
+        "latex", "source", "code", "src", "alt", "label", "data", "image", "mimeType", "engine", "language", "url", "theoremType",
+        "equationMode", "mode", "kind", "variant", "environment", "id",
+    };
+
+    /// <summary>The prose strings of a block's content, in stored order (a list's items, a theorem's text…).</summary>
+    private static IEnumerable<string> TextStrings(JsonElement el)
+    {
+        switch (el.ValueKind)
+        {
+            case JsonValueKind.String:
+                yield return el.GetString() ?? "";
+                break;
+            case JsonValueKind.Object:
+                foreach (var p in el.EnumerateObject())
+                    if (!NotProse.Contains(p.Name))
+                        foreach (var s in TextStrings(p.Value)) yield return s;
+                break;
+            case JsonValueKind.Array:
+                foreach (var x in el.EnumerateArray())
+                    foreach (var s in TextStrings(x)) yield return s;
+                break;
+        }
     }
 
     private static void CollectCites(JsonElement el, List<string> keys, HashSet<string> seen)

@@ -249,6 +249,63 @@ public static class EpubV2Fixtures
         return blocks;
     }
 
+    /// <summary>The preamble of the precision sample: a lemma sharing the theorem counter, definitions upright.</summary>
+    public const string PrecisionPreamble = "\\newtheorem{theorem}{Theorem}[section]\n\\newtheorem{lemma}[theorem]{Lemma}\n\\theoremstyle{definition}\n\\newtheorem{definition}{Definition}";
+
+    public static EpubV2SourceDocument PrecisionDoc() =>
+        new(Guid.Parse("22222222-3333-4444-5555-666666666666"), "Precision", "en", PrecisionPreamble, null, null, false, DateTime.UtcNow);
+
+    /// <summary>
+    /// The comparison's precision cases (4 Dec 2026): display maths inside a lemma and a proof, an align with a label per
+    /// line, styled letters, a TikZ figure, a theorem, a lemma on the shared counter and a definition, a table whose
+    /// header cells are maths only, and links holding a link, a citation, a reference and a note.
+    /// </summary>
+    public static List<(string, string)> Precision() => new()
+    {
+        ("heading", J(new { text = "Spectra", level = 1, label = "sec:spectra" })),
+        ("paragraph", J(new { text = @"Let $A \in \mathbb{R}^{n \times n}$, $\mathcal{O}(h^2)$, $A^{\mathsf{T}}$, $\mathfrak{g}$ and $\mathscr{L}$." })),
+        ("equation", J(new { latex = @"x = 1", equationMode = "display", label = "eq:one" })),
+        ("theorem", J(new { theoremType = "definition", title = "Spectral radius", label = "def:rho", text = @"The spectral radius is $\rho(A) = \max_i |\lambda_i|$." })),
+        ("theorem", J(new { theoremType = "theorem", title = "Gelfand", label = "thm:gelfand", text = @"For every matrix norm, $\rho(A) = \lim_{k} \|A^k\|^{1/k}$." })),
+        ("theorem", J(new { theoremType = "lemma", label = "lem:sums", text = "For $|q| < 1$,\n\\begin{gather}\n  \\sum_{k=0}^{n-1} q^k = \\frac{1 - q^n}{1 - q}, \\label{eq:sums}\\\\\n  \\int_{-\\infty}^{\\infty} e^{-x^2}\\,\\mathrm{d}x = \\sqrt{\\pi}. \\label{eq:integrals}\n\\end{gather}" })),
+        ("theorem", J(new { theoremType = "proof", text = "Sum it:\n\\begin{equation*}\n  1 + q + q^2 = \\frac{1-q^3}{1-q}.\n\\end{equation*}\nDone." })),
+        ("equation", J(new { latex = "\\begin{align}\nc &= a + b, \\label{eq:series}\\\\\n  J &= -D c'. \\label{eq:flux}\n\\end{align}", equationMode = "display" })),
+        ("paragraph", J(new { text = @"The series \eqref{eq:series}, the flux \eqref{eq:flux}, the sums \eqref{eq:sums} and \eqref{eq:integrals}, Lemma~\ref{lem:sums}." })),
+        ("figure", J(new { kind = "tikz", source = @"\begin{tikzpicture}\draw (0,0) -- (6,0);\end{tikzpicture}", caption = "A line.", label = "fig:line" })),
+        ("table", J(new { headers = new[] { "Grid", "$\\Delta x$", "$r$" }, rows = new[] { new[] { "Coarse", "$0.1$", "$0.4$" } }, caption = "Errors." })),
+        ("paragraph", J(new { text = @"Links: \href{https://example.org/a}{see \url{https://example.org/b}}, \href{https://example.org/c}{as \cite{knuth84} says}, \href{https://example.org/d}{by \eqref{eq:one}}, \href{https://example.org/e}{noted\footnote{Inside a link.}}." })),
+    };
+
+    /// <summary>Every KaTeX environment, as display equations (4 Dec 2026: KaTeX wrote columnspacing="" for a one-column
+    /// aligned, which EPUBCheck refuses).</summary>
+    public static readonly string[] KatexEnvironments =
+    {
+        @"\begin{array}{cc} a & b \\ c & d \end{array}",
+        @"\begin{array}{|l|r|} \hline a & b \\ \hline \end{array}",
+        @"\begin{array}{l} a \\ b \end{array}",
+        @"\left\{ \begin{aligned} \frac{\partial U}{\partial x} = M, \\ \frac{\partial U}{\partial y} = N. \end{aligned} \right.",
+        @"\begin{aligned} a &= b \\ c &= d \end{aligned}",
+        @"\begin{gathered} a \\ b \end{gathered}",
+        @"\begin{cases} 1 & x > 0 \\ 0 & \text{else} \end{cases}",
+        @"\begin{rcases} a \\ b \end{rcases}",
+        @"\begin{matrix} a & b \end{matrix} \begin{pmatrix} a \end{pmatrix} \begin{bmatrix} a & b \\ c & d \end{bmatrix} \begin{Bmatrix} a \end{Bmatrix} \begin{vmatrix} a \end{vmatrix} \begin{Vmatrix} a \end{Vmatrix}",
+        @"\begin{smallmatrix} a & b \\ c & d \end{smallmatrix}",
+        @"\begin{matrix*}[r] a & b \end{matrix*}",
+        @"\begin{alignedat}{2} a &= b & c &= d \end{alignedat}",
+        @"\begin{split} a &= b \\ &= c \end{split}",
+        @"\begin{CD} A @>a>> B \\ @VbVV @AAcA \\ C @= D \end{CD}",
+        @"\sum_{\substack{i < n \\ j < m}} a_{ij}",
+        @"\begin{darray}{cc} a & b \end{darray}",
+        @"\begin{equation} x = 1 \end{equation}",
+        @"\begin{align} a &= b \\ c &= d \end{align}",
+        @"\begin{gather} a \\ b \end{gather}",
+        @"\begin{alignat}{2} a &= b & c &= d \end{alignat}",
+    };
+
+    public static List<(string, string)> KatexSample() =>
+        new[] { ("heading", J(new { text = "KaTeX environments", level = 1 })) }
+            .Concat(KatexEnvironments.Select(tex => ("equation", J(new { latex = tex, equationMode = "display" })))).ToList();
+
     /// <summary>Every XHTML file of an EPUB, by name, parsed (throws on malformed XML).</summary>
     public static Dictionary<string, XDocument> Xhtml(byte[] epub)
     {
