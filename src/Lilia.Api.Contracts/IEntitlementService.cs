@@ -55,6 +55,14 @@ public interface IEntitlementService
     /// </summary>
     Task<int?> PdfPagesLeftThisMonthAsync(string userId, CancellationToken ct = default);
 
+    /// <summary>
+    /// Refuse a Word (.docx) export when enforcement is on and this calendar month's Word exports (UTC) on the plan are
+    /// used (the owner, 4 Dec 2026: Free 3 a month, Pro and above unlimited, staff unlimited). Every route that makes a
+    /// .docx of a document calls it: the export screens, the connector's tool and its download link. PDF, LaTeX, HTML and
+    /// Markdown have no limit. Throws <see cref="QuotaExceededException"/> (402 <c>PLAN_EXPORT_LIMIT</c>).
+    /// </summary>
+    Task EnsureCanExportWordAsync(string userId, CancellationToken ct = default) => Task.CompletedTask;
+
     /// <summary>True when the user's plan caps documents (Free); false for unlimited plans.</summary>
     Task<bool> HasFiniteDocumentLimitAsync(string userId, CancellationToken ct = default);
 
@@ -115,6 +123,8 @@ public enum QuotaResource
     Documents,
     ImportsPerMonth,
     AiCredits,
+    /// <summary>Word (.docx) exports this calendar month (<c>wordExportsPerMonth</c>, 4 Dec 2026).</summary>
+    WordExportsPerMonth,
     TeamSeats,
 }
 
@@ -146,7 +156,9 @@ public record PlanNameDto(string Slug, string Name);
 public record PlanUsageDto(bool Enforced, PlanNameDto Plan, PlanMeterDto Documents, PlanMeterDto Imports, PlanAllowanceDto Ask,
     PlanReadOnlyDto? ReadOnly = null,
     // PDF import pages this month (PROD-49, 12 Nov 2026): limit 0 on Free (no PDF import), 100 on Pro.
-    PlanMeterDto? PdfPages = null);
+    PlanMeterDto? PdfPages = null,
+    // Word (.docx) exports this month (4 Dec 2026): limit 3 on Free, -1 (unlimited) on Pro and above and for staff.
+    PlanMeterDto? WordExports = null);
 
 /// <summary>
 /// Over the plan's limit after a downgrade (launch redesign 4d/4e): how many documents are read-only, how many stay

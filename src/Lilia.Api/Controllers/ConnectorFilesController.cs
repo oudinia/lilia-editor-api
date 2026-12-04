@@ -26,6 +26,7 @@ public class ConnectorFilesController(
     Lilia.Engines.IRenderService render,
     ILaTeXRenderService latexRender,
     Lilia.Api.Services.OperationLog operations,
+    IEntitlementService entitlements,
     ILogger<ConnectorFilesController> logger) : ControllerBase
 {
     private string? UserId => User.FindFirst("sub")?.Value
@@ -44,6 +45,13 @@ public class ConnectorFilesController(
         var doc = await documents.GetDocumentAsync(t.DocumentId, t.UserId);
         if (doc is null) return Explain(404, "This document is no longer available.");
         var name = FileName(doc.Title);
+        // Word exports a month (the owner, 4 Dec 2026): counted when the file is taken, so a link made while some were
+        // left is refused once they are used, the same rule as the export screens.
+        if (t.Format == "docx")
+        {
+            try { await entitlements.EnsureCanExportWordAsync(t.UserId); }
+            catch (QuotaExceededException limit) { return Explain(402, limit.Message); }
+        }
         logger.LogInformation("[Connector] {Format} download of {DocId} for {UserId}", t.Format, t.DocumentId, t.UserId);
         // A signed link, no sign-in: the link's user owns what this download caches.
         CacheOwner.Set(t.UserId);

@@ -269,10 +269,11 @@ Open from the avatar (top right) → **Settings**, or the Lilia menu. On a phone
 
 ### Plans and limits
 - **Free**: 3 documents the author owns (documents in the Trash and documents shared with them don't
-  count), 3 imports a month, every export format and page, the compile check, sharing to read and
+  count), 3 imports a month, every export format and page (PDF, LaTeX, HTML and Markdown without limit;
+  Word (.docx) 3 times a month, the next one on the 1st), the compile check, sharing to read and
   comment, and a small monthly Ask Lilia allowance, answered by a fast model. On Free, one answer does a
   section-sized job; a large rewrite stops with a note that it is a Pro-sized job.
-- **Pro** (€10.99 a month, or €99 a year): no document or import limit, a larger Ask Lilia allowance, co-authors who
+- **Pro** (€10.99 a month, or €99 a year): no document, import or Word export limit, a larger Ask Lilia allowance, co-authors who
   edit. To upgrade: **Settings → Plan → See plans**, choose Pro (monthly or yearly), and pay on Stripe's
   secure checkout page. A Pro author changes or cancels with **Manage plan** in the same place.
 - **Pro Plus** (€19.99 a month, monthly only): everything in Pro, three times Pro's Ask Lilia allowance, and
