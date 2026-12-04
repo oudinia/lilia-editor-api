@@ -15,6 +15,7 @@
 else
 {
     <section class="tiles" data-testid="admin-overview">
+        <Tile Label="Online now" Value="@online.Real" Note="@($"real accounts active in the last 5 minutes (approximate: readers who do nothing aren't counted) · {online.Test} test accounts")" Id="online-now" />
         <Tile Label="Real accounts" Value="@o.Users" Note="@($"+ {o.TestUsers} test accounts, not counted here")" Id="users" Href="users" />
         <Tile Label="New real accounts" Value="@o.NewUsers24h" Note="@($"last 24 hours · {o.NewUsersToday} today (UTC) · {o.NewUsers7d} in the last 7 days")" Id="new-users" />
         <Tile Label="Active authors" Value="@o.ActiveAuthors7d" Note="real accounts that edited a document in the last 7 days" Id="active" />
@@ -81,6 +82,12 @@ else
         : $"{o.CompilesFailed7d} failed · {o.CompilesFailedReal7d} by real users";
 
     private Overview? o;
-    protected override async Task OnInitializedAsync() => o = await Queries.OverviewAsync();
+    private (int Real, int Test) online;
+
+    protected override async Task OnInitializedAsync()
+    {
+        o = await Queries.OverviewAsync();
+        online = await Queries.OnlineNowAsync();
+    }
     private static string Usd(decimal d) => d.ToString("$0.00", System.Globalization.CultureInfo.InvariantCulture);
 }
