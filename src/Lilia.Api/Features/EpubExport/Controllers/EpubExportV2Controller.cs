@@ -119,6 +119,9 @@ public sealed class EpubExportV2Controller : ControllerBase
         bool runAce = true)
     {
         Lilia.Engines.CompileSlots.Detach();
+        // The job's caches (pictures, fragments, the check's verdict) are the person's (4 Dec 2026): said here, where the
+        // job runs detached from its request, rather than left to what the request's context carried over.
+        Lilia.Api.Services.CacheOwner.Set(user);
         await using var scope = scopes.CreateAsyncScope();
         var sp = scope.ServiceProvider;
         var exporter = sp.GetRequiredService<EpubV2Exporter>();

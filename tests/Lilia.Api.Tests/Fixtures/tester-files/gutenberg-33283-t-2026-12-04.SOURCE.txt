@@ -1,0 +1,7 @@
+gutenberg-33283-t-2026-12-04.tex
+
+Source: Project Gutenberg EBook #33283, Calculus Made Easy by Silvanus P. Thompson (2nd edition, 1914; public domain in
+the USA), the LaTeX file 33283-t.tex as Project Gutenberg distributes it, unchanged, with its Project Gutenberg licence
+inside (which allows copying it with the licence kept). Taken from the tester's import on the test copy (4 Dec 2026,
+user epub-1203), where it showed \DPPageSep{…}{…} as text, chapters as "XIX{On Finding Areas…}", a \BindMath{ cut open
+("File ended while scanning use of \BindMath"), package dates and "#1" printed in the PDF.

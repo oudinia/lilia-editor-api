@@ -1,0 +1,60 @@
+% Minimal LaTeX title-math repro for the Lilia / arXiv 2505.13991 issue.
+% The original note uses amsart and:
+%   \title[The $abc$ conjecture almost always]{The $abc$ conjecture is true almost always}
+% On the test copy the imported title showed the raw dollars: The $abc$ conjecture...
+%
+% Expected behaviour:
+% - In typeset PDF output, $abc$ in \title / \section should render as italic maths.
+% - In PDF bookmarks / hyperref metadata, maths is not allowed: use \texorpdfstring
+%   or the bookmark will show raw $ or a warning ("Token not allowed in a PDF string").
+% - Lilia's import path currently appears to treat the title as a plain-text metadata
+%   field and to keep the $...$ delimiters visible in the UI (observed on the test copy).
+% - \thanks should become a title footnote, not a raw command in the metadata field.
+% - A \section{...$abc$...} should not leak dollars into a TOC entry if the importer
+%   renders maths; it will if the TOC is built as raw source text.
+%
+% Compile with pdflatex (amsart + hyperref). Four variants are shown in one file:
+% the original title form, a \texorpdfstring title, a title with \thanks, and a
+% section heading that contains maths.
+\documentclass[11pt]{amsart}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb}
+\usepackage[colorlinks]{hyperref}
+
+% Variant A — as in arXiv 2505.13991 (short title + long title, both with $abc$).
+\title[The $abc$ conjecture almost always]{The $abc$ conjecture is true almost always}
+
+% Variant B — bookmark-safe alternative (comment A and uncomment B to compare):
+%\title[The \texorpdfstring{$abc$}{abc} conjecture almost always]{%
+%  The \texorpdfstring{$abc$}{abc} conjecture is true almost always}
+
+% Variant C — title with \thanks (comment A and uncomment C to compare):
+%\title{The $abc$ conjecture is true almost always%
+%  \thanks{Expository note, cf.\ arXiv:2505.13991.}}
+
+\author{Test Author}
+\date{4 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This file exists so a Lilia import can be compared against the observed raw
+\texttt{\$abc\$} title on arXiv:2505.13991. The body text also contains $abc$
+in ordinary maths, which should render.
+\end{abstract}
+
+% Variant D — maths in a section heading (and a safe form immediately after).
+\section{The $abc$ conjecture in a section heading}
+\label{sec:plain}
+
+A short paragraph with inline maths $a+b=c$ and the radical $\operatorname{rad}(abc)$.
+
+\section{The \texorpdfstring{$abc$}{abc} conjecture with texorpdfstring}
+\label{sec:safe}
+
+Same heading, wrapped for bookmarks. Cross-reference to
+Section~\ref{sec:plain}.
+
+\end{document}
+

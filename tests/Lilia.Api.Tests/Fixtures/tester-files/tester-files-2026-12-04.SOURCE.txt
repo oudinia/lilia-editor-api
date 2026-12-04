@@ -1,0 +1,5 @@
+tester-rtl-arabic-2026-12-04.tex, tester-deep-nesting-quote-2026-12-04.tex, tester-title-math-repro-2026-12-04.tex, fandol-ctex-2026-12-04.tex
+
+Source: the tester's own synthetic files from the 4 Dec 2026 retest (test copy imports by epub-r6-c "rtl-arabic",
+epub-r6-b "deep-nesting", epub-r6-a "title-math-repro", and /home/oudinia/lilia-data/test-inputs-2026-12-04/fandol/fandol-test.tex), unchanged.
+Written by the tester for Lilia's tests; no third-party text.

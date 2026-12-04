@@ -1554,7 +1554,12 @@ public class LaTeXRenderService : ILaTeXRenderService
                 // No error in the log (4 Dec 2026: the tester's poetry book gave a bare "LaTeX compilation failed:"): its end.
                 throw new InvalidOperationException(errorLines.Count > 0
                     ? $"LaTeX compilation failed:\n{string.Join("\n", errorLines)}"
-                    : "LaTeX compilation failed: the PDF was left unfinished and LaTeX wrote no error. The end of its log:\n" + LogTail(log));
+                    // Stopped by a signal (exit 128 + n: 137 is SIGKILL, the kernel's out-of-memory killer's) is said as such
+                    // (4 Dec 2026: War and Peace's PDF on the test copy stopped after page 31 with no error and no time-out;
+                    // the same book made its 1,372 pages in 219 s on a quiet machine).
+                    : exitCode > 128
+                        ? $"LaTeX compilation failed: LaTeX was stopped from outside (exit {exitCode}, signal {exitCode - 128}; on this server most often memory running out) before the PDF was finished. The end of its log:\n" + LogTail(log)
+                        : "LaTeX compilation failed: the PDF was left unfinished and LaTeX wrote no error. The end of its log:\n" + LogTail(log));
             }
 
             // Read the .aux before the finally block deletes the directory. It

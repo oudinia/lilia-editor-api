@@ -47,4 +47,53 @@ public static class TitleMaths
 
         static string Restore(string part) => part.Replace(Escaped.ToString(), @"\$");
     }
+
+    private static readonly Dictionary<string, string> Symbols = new(StringComparer.Ordinal)
+    {
+        ["times"] = "×", ["cdot"] = "·", ["pm"] = "±", ["mp"] = "∓", ["div"] = "÷", ["le"] = "≤", ["leq"] = "≤", ["ge"] = "≥",
+        ["geq"] = "≥", ["neq"] = "≠", ["ne"] = "≠", ["approx"] = "≈", ["sim"] = "∼", ["equiv"] = "≡", ["to"] = "→",
+        ["rightarrow"] = "→", ["leftarrow"] = "←", ["infty"] = "∞", ["ldots"] = "…", ["dots"] = "…", ["cdots"] = "⋯",
+        ["in"] = "∈", ["subset"] = "⊂", ["cup"] = "∪", ["cap"] = "∩", ["partial"] = "∂", ["nabla"] = "∇", ["sum"] = "∑",
+        ["prod"] = "∏", ["int"] = "∫", ["sqrt"] = "√", ["circ"] = "∘", ["degree"] = "°",
+        ["alpha"] = "α", ["beta"] = "β", ["gamma"] = "γ", ["delta"] = "δ", ["epsilon"] = "ε", ["varepsilon"] = "ε", ["zeta"] = "ζ",
+        ["eta"] = "η", ["theta"] = "θ", ["iota"] = "ι", ["kappa"] = "κ", ["lambda"] = "λ", ["mu"] = "μ", ["nu"] = "ν",
+        ["xi"] = "ξ", ["pi"] = "π", ["rho"] = "ρ", ["sigma"] = "σ", ["tau"] = "τ", ["phi"] = "φ", ["varphi"] = "φ",
+        ["chi"] = "χ", ["psi"] = "ψ", ["omega"] = "ω", ["Gamma"] = "Γ", ["Delta"] = "Δ", ["Theta"] = "Θ", ["Lambda"] = "Λ",
+        ["Pi"] = "Π", ["Sigma"] = "Σ", ["Phi"] = "Φ", ["Psi"] = "Ψ", ["Omega"] = "Ω",
+    };
+
+    private static readonly Dictionary<char, char> Superscripts = new()
+    {
+        ['0'] = '⁰', ['1'] = '¹', ['2'] = '²', ['3'] = '³', ['4'] = '⁴', ['5'] = '⁵', ['6'] = '⁶', ['7'] = '⁷', ['8'] = '⁸', ['9'] = '⁹',
+        ['+'] = '⁺', ['-'] = '⁻', ['n'] = 'ⁿ',
+    };
+
+    /// <summary>
+    /// The title as plain text, its maths written with characters (4 Dec 2026, the tester's retest): "A $200 \times 12$
+    /// table" is "A 200 × 12 table" where only text can go (a browser tab, a file's title). Common operators, relations and
+    /// Greek letters become their characters, a single-character power its superscript; other commands and braces go.
+    /// </summary>
+    public static string Plain(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return string.Empty;
+        var sb = new System.Text.StringBuilder();
+        foreach (var (text, isMaths) in Split(title))
+        {
+            if (!isMaths)
+            {
+                // A dollar that opens no maths ("Costs $5") is a dollar: kept through the plain-text pass, which drops "$".
+                var plain = LatexText.Plain(text.Replace("$", "\uE001")).Replace("\uE001", "$");
+                sb.Append(plain.Length > 0 ? (char.IsWhiteSpace(text[0]) ? " " : "") + plain + (char.IsWhiteSpace(text[^1]) ? " " : "") : text.Trim().Length == 0 ? text : "");
+                continue;
+            }
+            var m = Regex.Replace(text, @"\\([A-Za-z]+)\s*", x => Symbols.TryGetValue(x.Groups[1].Value, out var c) ? " " + c + " " : "");
+            m = Regex.Replace(m, @"\\[,;:! ]", " ");
+            m = Regex.Replace(m, @"\^\{?([0-9+\-n])\}?", x => Superscripts[x.Groups[1].Value[0]].ToString());
+            m = m.Replace("{", "").Replace("}", "").Replace("^", "").Replace("_", "");
+            m = Regex.Replace(m, @"\s+", " ").Trim();
+            m = Regex.Replace(m, @"\(\s+|\s+\)", x => x.Value.Trim());
+            sb.Append(m);
+        }
+        return Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
+    }
 }

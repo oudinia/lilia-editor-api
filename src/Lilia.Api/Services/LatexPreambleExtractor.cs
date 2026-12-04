@@ -30,6 +30,68 @@ public static class LatexPreambleExtractor
     private static readonly Regex UsePackageRe =
         new(@"\\usepackage\s*(?:\[([^\]]*)\])?\s*\{([^}]+)\}", RegexOptions.Compiled);
 
+    // A package loaded inside a switch, with the date it asks for (\usepackage{indentfirst}[1995/11/23], Project Gutenberg's
+    // books date every package): taken out with its date. Only the \usepackage{…} went (4 Dec 2026), so "[1995/11/23]" was
+    // left in the kept preamble as text: TeX stopped with "Missing \begin{document}" and, run on, printed the dates on page 1.
+    private static readonly Regex EngineSwitchStart = new(@"^\\(?:ifPDFTeX|iftutex|ifXeTeX|ifLuaTeX|ifxetex|ifluatex|ifpdftex|ifpdf)(?![A-Za-z@])", RegexOptions.Compiled);
+
+    // polyglossia's and fontspec's language and font setup (and babel's \babelfont, xeCJK's \setCJK…font).
+    private static readonly Regex LanguageSetupRe = new(
+        @"\\(?:setmainlanguage|setdefaultlanguage|setotherlanguages?|setmainfont|setsansfont|setmonofont|babelfont|setCJK(?:main|sans|mono)font)\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}(?:\s*\[[^\]]*\])?"
+        + @"|\\newfontfamily\s*\\[A-Za-z@]+\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}(?:\s*\[[^\]]*\])?", RegexOptions.Compiled);
+
+    /// <summary>The engine switches of a preamble (\ifPDFTeX … \fi, \iftutex … \fi), as start and end offsets, nesting counted.</summary>
+    internal static List<(int Start, int End)> EngineSwitches(string preamble)
+    {
+        var spans = new List<(int, int)>();
+        var noComments = Regex.Replace(preamble, @"(?<!\\)%[^\n]*", m => new string(' ', m.Length));
+        foreach (Match m in Regex.Matches(noComments, @"\\(?:ifPDFTeX|iftutex|ifXeTeX|ifLuaTeX|ifxetex|ifluatex|ifpdftex|ifpdf)(?![A-Za-z@])"))
+        {
+            if (spans.Any(sp => m.Index > sp.Item1 && m.Index < sp.Item2)) continue;
+            var depth = 0;
+            foreach (Match t in Regex.Matches(noComments[m.Index..], @"\\(if[A-Za-z@]*|fi)(?![A-Za-z@])"))
+            {
+                var name = t.Groups[1].Value;
+                if (name == "fi") { if (--depth == 0) { spans.Add((m.Index, m.Index + t.Index + t.Length)); break; } }
+                else if (name != "ifthenelse") depth++;
+            }
+        }
+        return spans;
+    }
+
+    private static readonly Regex MacroImageRe = new(@"\\includegraphics\*?\s*(?:\[[^\]]*\])?\s*\{(?<name>[^{}]+)\}", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Each <c>\includegraphics</c> in a kept definition, its name holding the macro's arguments (<c>./images/#2.pdf</c>),
+    /// as the image when LaTeX finds it (as written, or under figures/), else a "Missing figure" frame naming it.
+    /// </summary>
+    internal static string GuardMacroImages(string definition) => MacroImageRe.Replace(definition, m =>
+    {
+        var name = m.Groups["name"].Value.Trim();
+        if (name.Contains('\\') && !name.Contains('#')) return m.Value;
+        var bare = name.StartsWith("./", StringComparison.Ordinal) ? name[2..] : name;
+        var frame = $@"\fbox{{\parbox{{0.5\linewidth}}{{\small\textit{{[Missing figure: \detokenize{{{name}}}]}}}}}}";
+        var underFigures = m.Value.Replace("{" + name + "}", "{figures/" + bare + "}");
+        return $@"\IfFileExists{{{name}}}{{{m.Value}}}{{\IfFileExists{{figures/{bare}}}{{{underFigures}}}{{{frame}}}}}";
+    });
+
+    // A list's or the contents' name given its own layout (Calculus Made Easy: \renewcommand{\contentsname}{\protect\Large
+    // \protect\normalfont\protect\centering CONTENTS.\\}). The name also goes into the running head, set on one line, where
+    // \\ stops LaTeX ("Not allowed in LR mode" at the next page, 4 Dec 2026). Lilia names its contents and lists itself.
+    private static readonly Regex LaidOutNameRe = new(
+        @"^\\(?:re|provide)?newcommand\*?\s*\{?\\(?:contentsname|listfigurename|listtablename|indexname|bibname|refname|abstractname|chaptername|appendixname)\}?\s*\{(?<body>[\s\S]*)\}$",
+        RegexOptions.Compiled);
+
+    private static bool LaidOutName(string definition) =>
+        LaidOutNameRe.Match(definition.Trim()) is { Success: true } m
+        && Regex.IsMatch(m.Groups["body"].Value, @"\\\\|\\(?:protect|centering|raggedright|raggedleft|normalfont|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|bfseries|par|vspace|hfill)(?![A-Za-z])");
+
+    private static readonly Regex PaperSizeRe =
+        new(@"\\setlength\s*\{?\\paper(?:width|height)\}?\s*\{[^{}]*\}%?", RegexOptions.Compiled);
+
+    private static readonly Regex UsePackageWithDateRe =
+        new(@"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{[^}]+\}(?:[ \t]*\[[^\]\n]*\])?", RegexOptions.Compiled);
+
     // Capture the WHOLE macro definition verbatim, in source order.
     private static readonly Regex[] MacroRes =
     {
@@ -85,8 +147,14 @@ public static class LatexPreambleExtractor
         // Packages → JSON array of { name, options? } (matches Document.LatexPackages).
         var pkgs = new List<object>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var engineSwitches = EngineSwitches(preamble);
         foreach (Match m in UsePackageRe.Matches(preamble))
         {
+            // A package loaded for one engine only (\ifPDFTeX inputenc, fontenc, babel \else fontspec, polyglossia \fi): both
+            // branches went into the list, and the document then "chose its own language" (babel and polyglossia both
+            // there), so Lilia set up no Arabic: the tester's RTL file printed no Arabic, its \setmainlanguage undefined and its
+            // arguments on page 1 (4 Dec 2026). Lilia loads the engine's encoding, fonts and language itself.
+            if (engineSwitches.Any(r => m.Index > r.Start && m.Index < r.End)) continue;
             var opts = m.Groups[1].Success ? m.Groups[1].Value.Trim() : "";
             foreach (var rawName in m.Groups[2].Value.Split(','))
             {
@@ -140,12 +208,28 @@ public static class LatexPreambleExtractor
             var text = rawLatex.Substring(start, length).Trim();
             // A switch kept whole (\ifthenelse, \IfFileExists, \if… \fi; 3 Dec 2026) may load packages: those are in the
             // package list already, and loaded twice with other options they clash.
-            if (SwitchStart.IsMatch(text)) text = UsePackageRe.Replace(text, "").Trim();
+            if (SwitchStart.IsMatch(text)) text = UsePackageWithDateRe.Replace(text, "").Trim();
+            // The paper's size set by hand (a Gutenberg book's \setlength{\paperwidth}{6in} for screens): the page is Lilia's
+            // page setup, and kept here it shrank the paper under Lilia's text block, the lines cut at the edge (4 Dec 2026).
+            text = PaperSizeRe.Replace(text, "").Trim();
+            if (text.Length == 0 || LaidOutName(text)) continue;
+            // A macro that places an image of the source's folder (\Graphic → \includegraphics{./images/#2.pdf}): the image
+            // may never be uploaded, and LaTeX stopped at its first use ("File `./images/pubmark.pdf' not found", 4 Dec
+            // 2026). Guarded as a raw block's images are: the image if it is there, else the Missing figure frame.
+            if (text.Contains(@"\includegraphics", StringComparison.Ordinal)) text = GuardMacroImages(text);
+            // An engine switch's language and font setup is Lilia's to make (see the package list above); a switch left
+            // with nothing else is left out.
+            if (EngineSwitchStart.IsMatch(text))
+            {
+                text = LanguageSetupRe.Replace(text, "");
+                if (Regex.Replace(text, @"\\(?:if[A-Za-z@]*|else|fi)(?![A-Za-z@])|%[^\n]*|\s+", "").Length == 0) continue;
+                text = Regex.Replace(text, @"\n[ \t]*(?=\n)", "").Trim();
+            }
             if (seenDefinitions.Add(text)) hits.Add((start, text));
         }
         foreach (var re in MacroRes)
             foreach (Match m in re.Matches(rawLatex))
-                if (!InPicture(m.Index) && !InStatement(m.Index) && seenDefinitions.Add(m.Value.Trim()))
+                if (!InPicture(m.Index) && !InStatement(m.Index) && !LaidOutName(m.Value) && seenDefinitions.Add(m.Value.Trim()))
                     hits.Add((m.Index, m.Value.Trim()));
         // TikZ setup (\usetikzlibrary, \tikzset, \pgfplotsset, \tikzstyle …), wherever it is
         // outside a picture: the body parser drops it, and the pictures need it on export and

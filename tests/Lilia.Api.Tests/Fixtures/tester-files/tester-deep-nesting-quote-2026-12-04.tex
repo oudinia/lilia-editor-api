@@ -1,0 +1,58 @@
+% Nested lists (6 deep) and nested environments.
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amsthm}
+\usepackage{enumitem}
+\setlistdepth{12}
+\renewlist{itemize}{itemize}{12}
+\renewlist{enumerate}{enumerate}{12}
+\setlist[itemize]{label=\textbullet}
+\setlist[enumerate]{label=\arabic*.}
+\usepackage{hyperref}
+\newtheorem{remark}{Remark}
+\title{Deep nesting}
+\author{Lilia EPUB fixtures}
+\date{4 December 2026}
+\begin{document}
+\maketitle
+\section{Lists six levels deep}
+\begin{itemize}
+  \item Level 1 text, with $x_{1}$.
+  \begin{itemize}
+    \item Level 2 text, with $x_{2}$.
+    \begin{itemize}
+      \item Level 3 text, with $x_{3}$.
+      \begin{itemize}
+        \item Level 4 text, with $x_{4}$.
+        \begin{itemize}
+          \item Level 5 text, with $x_{5}$.
+          \begin{itemize}
+            \item Level 6 text, with $x_{6}$.
+            \begin{itemize}
+              \item The innermost item, six list environments deep.
+            \end{itemize}
+          \end{itemize}
+        \end{itemize}
+      \end{itemize}
+    \end{itemize}
+  \end{itemize}
+\end{itemize}
+
+\section{Nested environments}
+\begin{quote}
+  \begin{remark}
+    \begin{minipage}{0.85\linewidth}
+      \begin{enumerate}
+        \item Outer enumerate inside a minipage inside a remark inside a quote.
+        \item
+          \begin{align}
+            (x+y)^2 &= x^2 + 2xy + y^2 \\
+            (x-y)^2 &= x^2 - 2xy + y^2
+          \end{align}
+        \item Back to the list after a nested align.
+      \end{enumerate}
+    \end{minipage}
+  \end{remark}
+\end{quote}
+\end{document}
+

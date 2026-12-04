@@ -1,0 +1,45 @@
+% RTL / Arabic fixture. Preferred engine: lualatex (fontspec + polyglossia).
+% Under pdfLaTeX the Arabic will not shape correctly, but the Unicode is still
+% in the source for an importer to handle. Font on this box: Harmattan / DejaVu.
+\documentclass[12pt]{article}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \usepackage[english]{babel}
+\else
+  \usepackage{fontspec}
+  \usepackage{polyglossia}
+  \setmainlanguage{arabic}
+  \setotherlanguage{english}
+  \newfontfamily\arabicfont[Script=Arabic]{Harmattan}
+  \newfontfamily\englishfont{DejaVu Sans}
+\fi
+\usepackage{hyperref}
+\title{نص عربي مع فقرة إنجليزية}
+\author{مُختبِر ليليا}
+\date{4 ديسمبر 2026}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+هذه ملاحظة قصيرة لاختبار اتجاه اليمين-إلى-اليسار واستيراد الحروف العربية.
+\end{abstract}
+
+\section{مقدمة}
+السلام عليكم. هذه فقرة عربية كاملة، وفي وسطها رقم $123$ وصيغة $a+b=c$.
+يجب أن يظهر النص من اليمين إلى اليسار، مع بقاء الرياضيات في اتجاهها المعتاد.
+
+\section{Mixed direction}
+\ifPDFTeX
+Mixed English and Arabic in one pdfTeX paragraph: مرحبا بالعالم, then English again.
+\else
+\begin{english}This is an English paragraph between two Arabic sections.\end{english}
+
+فقرة أخرى: «كتاب» و«قلم» ورحلة من بيروت إلى الدار البيضاء.
+
+\begin{english}The Arabic sections should stay RTL; this sentence should stay LTR.\end{english}
+\fi
+
+\end{document}
+

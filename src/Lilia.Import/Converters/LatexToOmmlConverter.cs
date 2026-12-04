@@ -371,6 +371,9 @@ file sealed class OmmlParser
             @"\underset" => ParseLimLow(),
             @"\boxed"    => ParseBorderBox(),
             @"\begin"    => ParseBegin(),
+            // \operatorname{rad} (a paper's \DeclareMathOperator\rad{rad}, expanded): an upright function name, as \sin is.
+            // It printed "operatorname" then "rad" in italics (the tester's retest, 4 Dec 2026).
+            @"\operatorname" or @"\operatornamewithlimits" => ParseOperatorName(),
             @"\text" or @"\mathrm" or @"\mathit" or @"\mathbf"
                         or @"\mathsf" or @"\mathtt" or @"\boldsymbol"
                         => ParseTextRun(cmd),
@@ -618,6 +621,28 @@ file sealed class OmmlParser
         if (arg.Count == 0) return fNameContent;
         return new XElement(_m + "func", new XElement(_m + "funcPr"), new XElement(_m + "fName", fNameContent),
             new XElement(_m + "e", arg));
+    }
+
+    /// <summary>\operatorname{name} (and \operatorname*{name}): the name as a function, upright, with its limits and argument.</summary>
+    private XElement? ParseOperatorName()
+    {
+        if (CurKind == LatexToOmmlConverter.TokKind.Char && Cur.Value == "*") Consume();
+        if (CurKind != LatexToOmmlConverter.TokKind.LeftBrace) return null;
+        Consume(); // {
+        var sb = new StringBuilder();
+        var depth = 1;
+        while (CurKind != LatexToOmmlConverter.TokKind.End && depth > 0)
+        {
+            if (CurKind == LatexToOmmlConverter.TokKind.LeftBrace) { depth++; Consume(); }
+            else if (CurKind == LatexToOmmlConverter.TokKind.RightBrace) { depth--; Consume(); }
+            else
+            {
+                var v = Consume().Value;
+                // \, in "arc\,cos" is a thin space; another command keeps its name's character or nothing.
+                sb.Append(v.StartsWith('\\') ? (v is @"\," or @"\;" or @"\:" or @"\ " ? "\u2009" : _commandToChar.TryGetValue(v, out var c) ? c : "") : v);
+            }
+        }
+        return ParseFunc(sb.ToString());
     }
 
     // ── Text runs (\text, \mathrm, …) ────────────────────────────────────────

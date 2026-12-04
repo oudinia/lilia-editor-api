@@ -66,6 +66,11 @@ public class TypstExportService : ITypstExportService
     private static string? FigureWord;
     [ThreadStatic]
     private static bool EmittedMath;
+    // The document's own maths macros (4 Dec 2026, the tester's retest: \DeclareMathOperator\rad{rad} printed "r a d", the
+    // letters of an unknown command). Expanded before a formula is written, an operator as \operatorname, which Typst
+    // writes op("rad"). Per build and per thread, like the state above.
+    [ThreadStatic]
+    private static IReadOnlyDictionary<string, Lilia.Core.Capabilities.MacroDefinition>? DocumentMacros;
     private readonly IImportTelemetrySink _telemetry;
 
     public TypstExportService(
@@ -132,6 +137,7 @@ public class TypstExportService : ITypstExportService
         Accessible = options.Accessible;
         FigureCount = 0;
         EmittedMath = false;
+        DocumentMacros = MathMacrosOf(doc.CustomPreamble);
         FigureWord = options.Accessible ? FigureName(options.Language) : null;
         try
         {
@@ -158,6 +164,21 @@ public class TypstExportService : ITypstExportService
         FigureCount = 0;
         FigureWord = null;
         EmittedMath = false;
+        DocumentMacros = null;
+    }
+
+    /// <summary>The preamble's macros as the maths reads them: an operator (\DeclareMathOperator) is its \operatorname.</summary>
+    internal static IReadOnlyDictionary<string, Lilia.Core.Capabilities.MacroDefinition>? MathMacrosOf(string? customPreamble)
+    {
+        if (string.IsNullOrWhiteSpace(customPreamble)) return null;
+        var collected = Lilia.Core.Capabilities.PreambleMacroCollector.Collect(customPreamble);
+        if (collected.Count == 0) return null;
+        return collected.ToDictionary(kv => kv.Key, kv => kv.Value.Form switch
+        {
+            "DeclareMathOperator" => kv.Value with { Body = $@"\operatorname{{{kv.Value.Body}}}" },
+            "DeclareMathOperator*" => kv.Value with { Body = $@"\operatorname*{{{kv.Value.Body}}}" },
+            _ => kv.Value,
+        }, StringComparer.Ordinal);
     }
 
     /// <summary>"Figure", in the document's language, for a figure's alt text when it has no description or caption.</summary>
@@ -1488,6 +1509,7 @@ public class TypstExportService : ITypstExportService
     {
         // Every formula the build writes passes here: the accessible PDF goes to LaTeX when there is one (#259).
         EmittedMath = true;
+        if (DocumentMacros is { Count: > 0 } macros) latex = Lilia.Core.Capabilities.MacroExpander.Expand(latex, macros).Source;
         return LatexToTypst.Convert(latex);
     }
 

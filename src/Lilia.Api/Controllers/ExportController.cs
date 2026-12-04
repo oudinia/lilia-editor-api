@@ -343,6 +343,19 @@ public class ExportController : ControllerBase
             }
             else
             {
+                // The live preview of a very large document (4 Dec 2026, the tester's War and Peace, 12,044 blocks): a compile of
+                // two minutes and more ran in the request and Cloudflare cut it at 100 s (524), after every edit. Above
+                // Export:PreviewMaxBlocks (5,000) the preview says so at once; Export → PDF (download=true) runs as a job.
+                var limit = HttpContext.RequestServices.GetService<IConfiguration>()?.GetValue("Export:PreviewMaxBlocks", 5000) ?? 5000;
+                if (limit > 0 && HttpContext.RequestServices.GetService<Lilia.Infrastructure.Data.LiliaDbContext>() is { } db
+                    && await db.Blocks.CountAsync(b => b.DocumentId == docId) is var blocks && blocks > limit)
+                    return UnprocessableEntity(new
+                    {
+                        error = "too_large_to_preview",
+                        message = $"This document has {blocks:N0} blocks, more than the live preview compiles ({limit:N0}). Use Export → PDF: it is made in the background.",
+                        blocks,
+                        limit,
+                    });
                 var made = await _documentExportService.ExportToPdfWithProblemsAsync(docId, engine, look, printSafe);
                 compiled = (made.Pdf, made.Engine);
                 problems = made.Problems;
@@ -581,7 +594,8 @@ public class ExportController : ControllerBase
     /// </summary>
     private static string BuildHtmlExportWrapper(Lilia.Core.DTOs.DocumentDto doc, string body)
     {
-        var encodedTitle = System.Net.WebUtility.HtmlEncode(doc.Title ?? "Untitled");
+        // The browser tab's title is plain text: its maths as characters ("A 200 × 12 table", 4 Dec 2026), not "$200 \times 12$".
+        var encodedTitle = System.Net.WebUtility.HtmlEncode(Lilia.Engines.TitleMaths.Plain(doc.Title ?? "Untitled"));
         // Sparse, opinion-light CSS — just enough to make the file
         // legible standalone. Anyone wanting branded styling should
         // open it in their own template; we don't impose tokens here

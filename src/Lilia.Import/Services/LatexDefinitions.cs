@@ -121,6 +121,11 @@ public static class LatexDefinitions
             if (!Shapes.TryGetValue(m.Groups[1].Value, out var shape)) continue;
             // \foo inside \foobar is not \foo (the regex already takes the whole name); skip nested and commented.
             if (Inside(m.Index) || InComment(source, m.Index) || Kept(m.Index)) continue;
+            // A length set inside an environment or a display of the body is that place's own (Calculus Made Easy's
+            // \[ \setlength{\arraycolsep}{1.5em} \begin{array}…): taken out, it left a blank line in the display ("Missing $
+            // inserted") and widened every array of the book (4 Dec 2026).
+            if (m.Groups[1].Value is "setlength" or "addtolength" && m.Index > Math.Max(preambleEnd, 0)
+                && InEnvironmentOrDisplay(source, Math.Max(preambleEnd, 0), m.Index)) continue;
             var end = ReadArguments(source, m.Index + m.Length, shape);
             if (end is int e)
             {
@@ -140,6 +145,22 @@ public static class LatexDefinitions
 
         found.Sort((a, b) => a.Start.CompareTo(b.Start));
         return found;
+    }
+
+    /// <summary>Whether <paramref name="pos"/> of the body is inside an environment (other than document) or a \[ … \] display.</summary>
+    private static bool InEnvironmentOrDisplay(string source, int bodyStart, int pos)
+    {
+        var open = 0;
+        foreach (Match t in Regex.Matches(source[bodyStart..pos], @"\\(begin|end)\s*\{([^{}]*)\}|\\\[|\\\]"))
+        {
+            // Text environments become paragraphs, where a length setting has no place to stay: those still give it to the
+            // preamble (a title page's \setlength{\MySkip}{12pt} in a center printed "12pt").
+            if (t.Groups[2].Value is "document" or "center" or "flushleft" or "flushright" or "quote" or "quotation"
+                or "itemize" or "enumerate" or "description" or "abstract") continue;
+            if (t.Value == @"\[" || t.Groups[1].Value == "begin") open++;
+            else if (open > 0) open--;
+        }
+        return open > 0;
     }
 
     /// <summary>The statements' text, in order.</summary>

@@ -514,7 +514,9 @@ public sealed class EpubV2Exporter
             {
                 var entry = zip.CreateEntry("EPUB/" + href, mime is "image/png" or "image/jpeg" or "image/gif" or "image/webp" ? CompressionLevel.NoCompression : CompressionLevel.Optimal);
                 await using var s = entry.Open();
-                await s.WriteAsync(data, ct);
+                // A drawn picture's SVG without its six-decimal coordinates and repeated colours (4 Dec 2026: 8.6 MB of SVG
+                // in the tester's book), drawn the same (EpubV2SvgMinify).
+                await s.WriteAsync(mime == "image/svg+xml" ? EpubV2SvgMinify.Minify(data) : data, ct);
                 Manifest.Add(new EpubV2ManifestItem(Path.GetFileNameWithoutExtension(href), href, mime, p));
             }
             _pendingImages.Clear();

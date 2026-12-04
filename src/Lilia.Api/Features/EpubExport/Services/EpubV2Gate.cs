@@ -102,7 +102,29 @@ public sealed class EpubV2Gate
         bool runAce = true)
     {
         var timings = new Dictionary<string, long>(StringComparer.Ordinal);
+        // The same book checked again (a second download, the other button of the same version) is answered from the
+        // verdict kept for it (EpubV2CheckCache, 4 Dec 2026): the tester's second export spent 66 s of 69 in the checkers.
+        var aceApplies = !target.IsEpub2 && runAce;
+        var clock = Stopwatch.StartNew();
+        string? key = null;
+        try
+        {
+            key = await Task.Run(() => EpubV2CheckCache.Key(epubPath, target.Slug, aceApplies, aceApplies ? AceBlockBudget : 0,
+                aceApplies ? new[] { JavaPath, EpubCheckJar, AcePath } : new[] { JavaPath, EpubCheckJar }), ct);
+            if (await EpubV2CheckCache.GetAsync(key) is { } known)
+            {
+                timings["cached"] = clock.ElapsedMilliseconds;
+                _logger.LogInformation("[EpubV2] check of {Blocks} blocks ({Target}): {Verdict}, kept from an earlier check of the same book ({Ms} ms)",
+                    result.Blocks, target.Slug, known.Passed ? "passed" : "failed", clock.ElapsedMilliseconds);
+                return known with { Timings = timings };
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException)
+        {
+            _logger.LogInformation("[EpubV2] the book couldn't be read for its check's key ({Error}): checked without", ex.GetType().Name);
+        }
         var report = await CheckCoreAsync(epubPath, result, target, timings, runAce, ct);
+        if (key is not null) await EpubV2CheckCache.SetAsync(key, report);
         _logger.LogInformation("[EpubV2] check of {Blocks} blocks ({Target}): {Verdict} ({Timings})", result.Blocks, target.Slug,
             report.Unavailable ?? (report.Passed ? "passed" : "failed"), string.Join(", ", timings.Select(t => $"{t.Key} {t.Value} ms")));
         return report with { Timings = timings };

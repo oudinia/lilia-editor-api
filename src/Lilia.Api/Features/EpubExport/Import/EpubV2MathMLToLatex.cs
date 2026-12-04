@@ -159,6 +159,14 @@ public static class EpubV2MathMLToLatex
         return Regex.IsMatch(body, @"\\[a-zA-Z]+$") ? body + " " : body;
     }
 
+    /// <summary>A superscript that is only primes (', '', \prime), as the primes to write after the base; else null.</summary>
+    private static string? Primes(string sup)
+    {
+        var t = Regex.Replace(sup.Trim(), @"^\{(.*)\}$", "$1").Trim();
+        t = Regex.Replace(t, @"\\prime\b\s*", "'");
+        return t.Length > 0 && t.All(c => c == '\'') ? t : null;
+    }
+
     private static string Group(string s)
     {
         var t = s.Trim();
@@ -234,9 +242,11 @@ public static class EpubV2MathMLToLatex
             }
             case "ms": return $"\\text{{\"{EscapeText(el.Value)}\"}}";
             case "mspace": return @"\,";
-            case "msup": return $"{Group(K(0))}^{Group(K(1))}";
+            // A prime is written after its base (r', d_3'): MathML puts ′ in a superscript, and "r^'" or "d_3^'" stopped the
+            // PDF ("Missing {", "Double superscript"; the tester's linear-algebra book, 4 Dec 2026).
+            case "msup": return Primes(K(1)) is { } p1 ? $"{Group(K(0))}{p1}" : $"{Group(K(0))}^{Group(K(1))}";
             case "msub": return $"{Group(K(0))}_{Group(K(1))}";
-            case "msubsup": return $"{Group(K(0))}_{Group(K(1))}^{Group(K(2))}";
+            case "msubsup": return Primes(K(2)) is { } p2 ? $"{Group(K(0))}_{Group(K(1))}{p2}" : $"{Group(K(0))}_{Group(K(1))}^{Group(K(2))}";
             case "mfrac":
                 return (string?)el.Attribute("linethickness") is "0" or "0px" or "0em"
                     ? $"\\binom{{{K(0)}}}{{{K(1)}}}" : $"\\frac{{{K(0)}}}{{{K(1)}}}";
@@ -338,6 +348,11 @@ public static class EpubV2MathMLToLatex
             return @"\begin{aligned}" + string.Join(@" \\ ", rows.Select(r => string.Join(" & ", r))) + @"\end{aligned}";
         if (env == "cases-body")
             return @"\begin{matrix}" + string.Join(@" \\ ", rows.Select(r => string.Join(" & ", r))) + @"\end{matrix}";
+        // amsmath's matrix takes ten columns (MaxMatrixCols): a wider table stopped the PDF with "Extra alignment tab" (the
+        // tester's linear-algebra book, 4 Dec 2026). An array as wide as the widest row instead.
+        var columns = rows.Count == 0 ? 0 : rows.Max(r => r.Count);
+        if (columns > 10)
+            return @"\begin{array}{" + new string('c', columns) + "} " + string.Join(@" \\ ", rows.Select(r => string.Join(" & ", r))) + @" \end{array}";
         return @"\begin{matrix} " + string.Join(@" \\ ", rows.Select(r => string.Join(" & ", r))) + @" \end{matrix}";
     }
 
@@ -363,7 +378,22 @@ public static class EpubV2MathMLToLatex
             if (Open.Contains(o) && Close.Contains(c) && (tall || stretchy))
                 return $"\\left{Fence(o)} {string.Concat(parts.Skip(1).Take(parts.Count - 2))} \\right{Fence(c)}";
         }
-        return string.Concat(parts);
+        return Join(parts);
+    }
+
+    /// <summary>
+    /// The pieces of a row, a space between a command and a letter that would extend its name (4 Dec 2026, the tester's
+    /// linear-algebra book: "B^\ast" then "A" read "B^\astA", "Undefined control sequence").
+    /// </summary>
+    private static string Join(List<string> parts)
+    {
+        var sb = new StringBuilder();
+        foreach (var p in parts)
+        {
+            if (sb.Length > 0 && p.Length > 0 && char.IsLetter(p[0]) && Regex.IsMatch(sb.ToString(), @"\\[A-Za-z]+$")) sb.Append(' ');
+            sb.Append(p);
+        }
+        return sb.ToString();
     }
 
     /// <summary>Tables inside ( ) or [ ] become pmatrix / bmatrix; spaces settle.</summary>

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Text;
 
 namespace Lilia.Engines;
@@ -296,8 +297,15 @@ public static class LatexToTypst
                     return;
 
                 case "operatorname":
-                    sb.Append("op(\"").Append(ReadGroup()).Append("\")");
+                {
+                    // The name as written (4 Dec 2026: \operatorname{rad} came out op("r a d"), its letters spread as maths
+                    // variables): a thin space stays a space, another command its name.
+                    if (!AtEnd && Current == '*') _i++;
+                    var opName = Regex.Replace(ReadGroupRaw(), @"\\[,;:! ]", " ");
+                    opName = Regex.Replace(opName, @"\\([A-Za-z]+)", "$1").Replace("\"", "");
+                    sb.Append("op(\"").Append(opName.Trim()).Append("\")");
                     return;
+                }
             }
 
             if (LatexToTypstSymbols.Accents.TryGetValue(name, out var accent))
