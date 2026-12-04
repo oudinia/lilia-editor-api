@@ -88,6 +88,9 @@ public sealed class EpubV2Outline
         var needNewFile = true;
         var currentHasContent = false;
         var lastPage = 0;
+        // Headings whose text holds a reference ("Proof of Theorem \ref{thm:deBr}"): their text is read again at the end,
+        // when every label's number is known (4 Dec 2026, the reader check: the contents read "Proof of Theorem thm:deBr").
+        var withRefs = new List<(int Heading, IReadOnlyList<EpubV2InlineNode> Nodes)>();
 
         var index = -1;
         await foreach (var block in source.BlocksAsync(ct))
@@ -273,13 +276,21 @@ public sealed class EpubV2Outline
             if (type == BlockTypes.Heading)
             {
                 var level = Math.Clamp(EpubV2Json.Int(content, "level", 1), 1, 6);
-                var text = EpubV2InlineParser.Plain(parser.Parse(HeadingAnchor.WithoutTypedNumber(EpubV2Json.Str(content, "text"))));
+                var nodes = parser.Parse(HeadingAnchor.WithoutTypedNumber(EpubV2Json.Str(content, "text")));
+                var text = EpubV2InlineParser.Plain(nodes);
                 if (text.Length == 0) text = number ?? "Section";
+                if (nodes.Any(n => n is EpubV2InlineXref)) withRefs.Add((o.Headings.Count, nodes));
                 o.Headings.Add(new EpubV2OutlineHeading(index, level, text, number, file));
                 o.Files[file].Title ??= text;
             }
         }
 
+        foreach (var (h, nodes) in withRefs)
+        {
+            var text = EpubV2InlineParser.Plain(nodes, x =>
+                o.Labels.TryGetValue(x.Key, out var target) ? (x.Form == "eqref" ? $"({target.Number ?? target.Text ?? x.Key})" : target.Number ?? target.Text) : null);
+            if (text.Length > 0) o.Headings[h] = o.Headings[h] with { Text = text };
+        }
         if (o.Files.Count == 0) o.Files.Add(new EpubV2OutlineFile { Name = "ch001.xhtml" });
         if (o.TitleText is { Length: > 0 } t) o.Files[0].Title ??= t;
         o.ProseSample = prose.ToString();

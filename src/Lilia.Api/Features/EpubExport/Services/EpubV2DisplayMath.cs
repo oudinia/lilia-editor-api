@@ -16,8 +16,11 @@ public sealed record EpubV2MathRow(string Tex, bool Numbered, string? Label, str
 /// </summary>
 public sealed record EpubV2Display(string Kind, IReadOnlyList<EpubV2MathRow> Rows, string Tex)
 {
-    /// <summary>A number per line: align and gather with more than one line.</summary>
-    public bool PerRow => Kind is "align" or "gather" && Rows.Count > 1;
+    /// <summary>A number per line: align and gather with more than one line (or a part of one, split at its text).</summary>
+    public bool PerRow => Kind is "align" or "gather" && (Rows.Count > 1 || RowsAlways);
+
+    /// <summary>A part of a per-row display split at an <c>\intertext</c>: its lines keep their numbers even alone.</summary>
+    public bool RowsAlways { get; init; }
 
     /// <summary>The numbered lines (per-row displays) or the one number (others), in order.</summary>
     public IEnumerable<EpubV2MathRow> NumberedRows => PerRow ? Rows.Where(r => r.Numbered) : Rows.Take(1).Where(r => r.Numbered);
@@ -169,6 +172,119 @@ public static class EpubV2DisplayMath
         }
         return null;
     }
+
+    private static readonly Regex EmbedDisplay = new(
+        @"^\\begin\{(?:DP)?(?<env>align|gather|equation|multline|flalign|alignat|eqnarray)(?<star>\*?)\}(?:\[[^\]]*\])?(?<body>.*)\\end\{(?:DP)?\k<env>\k<star>\}$",
+        RegexOptions.Compiled | RegexOptions.Singleline);
+
+    /// <summary>
+    /// An embed's raw LaTeX read as one display of maths, unnumbered (the outline counts no numbers in an embed), when it is
+    /// one display environment: amsmath's, or a proofreaders' copy of one (<c>DPalign*</c>, <c>DPgather*</c>, whose
+    /// <c>\lintertext</c> and <c>\rintertext</c> are <c>\intertext</c>). Null otherwise (a picture, a table, text…).
+    /// </summary>
+    public static EpubV2Display? FromEmbed(string code)
+    {
+        if (EmbedDisplay.Match(code.Trim()) is not { Success: true } m) return null;
+        var body = Regex.Replace(m.Groups["body"].Value, @"\\[lr]intertext(?![A-Za-z])", @"\intertext");
+        // Anything but maths inside (a picture, a table, a float) isn't a display.
+        if (Regex.IsMatch(body, @"\\(?:includegraphics|begin\{(?:tikzpicture|tabular|figure|table|picture)\})")) return null;
+        var env = m.Groups["env"].Value + m.Groups["star"].Value;
+        return Read(@"\begin{" + env + "}" + body + @"\end{" + env + "}", "display", numbered: false);
+    }
+
+    private static readonly Regex IntertextCommand = new(@"\\(?:short)?intertext\s*(?=\{)", RegexOptions.Compiled);
+    private static readonly Regex AlignedOpen = new(@"^\\begin\{alignedat\}\{(?<cols>\d+)\}", RegexOptions.Compiled);
+
+    /// <summary>Whether a display holds an <c>\intertext</c> (text between its lines, which KaTeX doesn't know).</summary>
+    public static bool HasIntertext(EpubV2Display d) => IntertextCommand.IsMatch(d.Tex);
+
+    /// <summary>
+    /// A display split at its <c>\intertext{…}</c> (and <c>\shortintertext</c>) into formulas and the text between them
+    /// (4 Dec 2026, the reader check: the Calculus book's <c>aligned</c> with <c>\intertext</c> stayed raw LaTeX, cut off in
+    /// Calibre). KaTeX has no <c>\intertext</c>; LaTeX prints the text as a paragraph between the lines, so the export does
+    /// too: each formula part is a display of its own, the text between them. A per-row display's parts keep their lines
+    /// (with each line's number, label and tag) in order, so the numbers the outline counted stay the same; any other
+    /// display is split inside its alignment environment, each part closed and reopened.
+    /// </summary>
+    public static List<(string? Text, EpubV2Display? Display)> Segments(EpubV2Display d)
+    {
+        var parts = new List<(string? Text, EpubV2Display? Display)>();
+        if (d.PerRow)
+        {
+            var cols = AlignedOpen.Match(d.Tex) is { Success: true } a ? a.Groups["cols"].Value : null;
+            var rows = new List<EpubV2MathRow>();
+            void Flush()
+            {
+                if (rows.Count == 0) return;
+                var joined = string.Join(@"\\", rows.Select(r => r.Tex));
+                var tex = rows.Count == 1 && d.Kind == "gather" ? rows[0].Tex
+                    : d.Kind == "gather" ? @"\begin{gathered}" + joined + @"\end{gathered}"
+                    : cols is not null ? $@"\begin{{alignedat}}{{{cols}}}" + joined + @"\end{alignedat}"
+                    : @"\begin{aligned}" + joined + @"\end{aligned}";
+                parts.Add((null, new EpubV2Display(d.Kind, rows.ToList(), tex) { RowsAlways = true }));
+                rows.Clear();
+            }
+            foreach (var row in d.Rows)
+            {
+                var pieces = SplitIntertext(row.Tex);
+                var mathPieces = pieces.Count(p => !p.IsText);
+                var seen = 0;
+                foreach (var (isText, value) in pieces)
+                {
+                    if (isText) { Flush(); parts.Add((value, null)); continue; }
+                    // The row's number, label and tag go with its last formula piece (LaTeX ends the line there).
+                    seen++;
+                    rows.Add(seen == mathPieces ? row with { Tex = value } : new EpubV2MathRow(value, false, null, null));
+                }
+            }
+            Flush();
+            return parts;
+        }
+        foreach (var (isText, value) in SplitIntertext(d.Tex))
+            parts.Add(isText ? (value, null) : (null, new EpubV2Display("equation", new[] { new EpubV2MathRow(value, false, null, null) }, value)));
+        return parts;
+    }
+
+    /// <summary>
+    /// LaTeX split at each <c>\intertext{…}</c>: formula pieces and text pieces, in order, empty pieces left out. An
+    /// <c>\intertext</c> inside an environment (an <c>aligned</c>) closes it before the text and opens it again after;
+    /// the <c>\\</c> before the text is dropped.
+    /// </summary>
+    public static List<(bool IsText, string Value)> SplitIntertext(string tex)
+    {
+        var parts = new List<(bool, string)>();
+        var guard = 0;
+        while (guard++ < 100 && IntertextCommand.Match(tex) is { Success: true } m)
+        {
+            if (EpubV2KatexTex.Group(tex, m.Index + m.Length) is not { } text) break;
+            var before = tex[..m.Index];
+            var after = tex[text.End..];
+            // The innermost environment open at the \intertext.
+            var open = new Stack<(string Name, string Header)>();
+            foreach (Match e in Regex.Matches(before, @"\\(?<k>begin|end)\{(?<n>[^{}]+)\}(?<a>\{\d+\})?"))
+            {
+                if (e.Groups["k"].Value == "begin") open.Push((e.Groups["n"].Value, @"\begin{" + e.Groups["n"].Value + "}" + e.Groups["a"].Value));
+                else if (open.Count > 0) open.Pop();
+            }
+            var head = Regex.Replace(before, @"(\\\\\s*)+$", "").TrimEnd();
+            head = Regex.Replace(head, @"\\\\\s*$", "").TrimEnd();
+            if (open.Count > 0)
+            {
+                var (name, header) = open.Peek();
+                head += @"\end{" + name + "}";
+                after = header + after;
+            }
+            if (!IsEmptyMath(head)) parts.Add((false, head));
+            if (!string.IsNullOrWhiteSpace(text.Body)) parts.Add((true, text.Body.Trim()));
+            tex = after;
+        }
+        if (!IsEmptyMath(tex)) parts.Add((false, tex.Trim()));
+        return parts;
+    }
+
+    /// <summary>A formula piece with nothing to show: blank, or an environment holding only spaces and line breaks.</summary>
+    private static bool IsEmptyMath(string tex) =>
+        string.IsNullOrWhiteSpace(Regex.Replace(tex, @"\\(?:begin|end)\{[^{}]+\}(?:\{\d+\})?|\\\\|\\(?:nonumber|notag)\b", ""));
 
     /// <summary>
     /// KaTeX's MathML of a per-row display (an <c>aligned</c> or <c>gathered</c> table) with each line's number added as

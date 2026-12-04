@@ -20,6 +20,10 @@ public sealed record EpubV2InlineBreak : EpubV2InlineNode;
 /// <summary>A display environment written in text (<c>\begin{gather}…\end{gather}</c> in a lemma): displayed and numbered
 /// as LaTeX does (4 Dec 2026; before, its command was dropped and its LaTeX printed as text).</summary>
 public sealed record EpubV2InlineDisplay(EpubV2Display Display) : EpubV2InlineNode;
+/// <summary>A picture placed in text (<c>\includegraphics</c>, a preamble macro that places one, or what an import left of
+/// one): the document's image when it has it, else a placeholder naming it (4 Dec 2026). <see cref="Number"/>: the figure
+/// number it carried, if any.</summary>
+public sealed record EpubV2InlineGraphic(string File, string? Number) : EpubV2InlineNode;
 
 /// <summary>
 /// Lilia's inline prose (the LML marks and the LaTeX commands authors type) read into <see cref="EpubV2InlineNode"/>s.
@@ -38,7 +42,7 @@ public sealed class EpubV2InlineParser
     {
         ["textbf"] = "bold", ["bf"] = "bold", ["mathbf"] = "bold",
         ["emph"] = "italic", ["textit"] = "italic", ["textsl"] = "italic", ["it"] = "italic",
-        ["underline"] = "underline", ["uline"] = "underline",
+        ["underline"] = "underline", ["uline"] = "underline", ["textsc"] = "smallcaps", ["scshape"] = "smallcaps",
         ["sout"] = "strike", ["st"] = "strike",
         ["texttt"] = "code",
         ["textsuperscript"] = "superscript", ["textsubscript"] = "subscript",
@@ -75,10 +79,44 @@ public sealed class EpubV2InlineParser
     private static readonly Regex CiteCommand = new(@"^(?:no)?cite[a-zA-Z]*$|^(?:paren|text|auto|foot)cite$", RegexOptions.Compiled);
 
     private readonly List<EpubV2Delim> _delims;
+    private readonly EpubV2PreambleMacros _macros;
 
-    public EpubV2InlineParser(EpubV2Catalog catalog)
+    /// <summary>The layout and page commands that print nothing a reader reads (4 Dec 2026, the reader check: a Gutenberg
+    /// book showed "12pt", "Front MatterFront Matter", "BoilerplateBoilerplate", page labels). Their arguments go too.</summary>
+    private static readonly HashSet<string> Silent = new(StringComparer.Ordinal)
     {
+        "label", "index", "vspace", "hspace", "color", "rule", "strut", "phantom", "hphantom", "vphantom",
+        "pdfbookmark", "phantomsection", "Pagelabel", "pagelabel", "DPPageSep", "DPnote", "addcontentsline", "markboth", "markright",
+        "thispagestyle", "pagestyle", "pagenumbering", "setlength", "addtolength", "settowidth", "settoheight", "settodepth",
+        "enlargethispage", "newpage", "clearpage", "cleardoublepage", "pagebreak", "nopagebreak", "null", "vfill", "vfil", "hfil",
+        "fontsize", "selectfont", "setcounter", "addtocounter", "stepcounter", "refstepcounter", "frontmatter", "mainmatter",
+        "backmatter", "tableofcontents", "listoffigures", "listoftables", "hypersetup", "bookmarksetup", "pdfstringdefDisableCommands",
+        "indent", "allowbreak", "nolinebreak", "displaybreak", "allowdisplaybreaks", "FloatBarrier", "suppressfloats",
+    };
+
+    // A length given as a command's argument ("12pt", "2\MySkip", "0.5\textwidth"): never text to read.
+    private static readonly Regex LengthArgument = new(
+        @"^\s*[-+]?(?:(?:\d+(?:\.\d*)?|\.\d+)\s*(?:pt|pc|in|cm|mm|em|ex|bp|sp|dd|cc|mu|px)\b(?:\s+(?:plus|minus)\s+\S+)*|(?:\d+(?:\.\d*)?|\.\d+)?\s*\\[A-Za-z]*(?:width|height|skip|Skip|Width|Height|sep|indent|Len))\s*$",
+        RegexOptions.Compiled);
+
+    // What an import left of a scanned book's page and figure macros once their names went (4 Dec 2026, the reader check:
+    // "001.pngi" from \DPPageSep{001.png}{i}; "022a4" from \Figure[2.5in]{022a}{4}): a page image's name glued to a braced
+    // label is dropped; a three-digit picture name glued to a braced figure number is that figure's placeholder.
+    // A length an import left of a layout command (\setlength{\MySkip}{12pt}, \enlargethispage{12pt}) once its name went:
+    // at the start of the text or glued after punctuation ("12pt **CALCULUS**", "once wrote:12pt"), or glued to the argument
+    // that followed it ("-12pt{\Graphic{197b}}", a \raisebox without its name).
+    private static readonly Regex LengthLeftover = new(
+        @"(?:^\s*|(?<=[:;,.!?]))[-+]?\d+(?:\.\d+)?pt(?=\s|$)\s*|(?<![\w.])[-+]?\d+(?:\.\d+)?(?:pt|ex|em|mm|cm|in)(?=\{)", RegexOptions.Compiled);
+    private static readonly Regex PageImageLeftover = new(@"(?<![\\\w])[\w-]+\.(?:png|jpe?g|gif|pdf|svg|eps)\{[^{}]*\}", RegexOptions.Compiled);
+    private static readonly Regex FigureLeftover = new(
+        @"(?<![\\\w.])(?<file>\d{3}[a-z]?)(?:\{(?<file>\d{3}[a-z]?)\})*(?:\{(?<n>\d{1,3}[a-z]?)\})+", RegexOptions.Compiled);
+
+    public EpubV2InlineParser(EpubV2Catalog catalog, string? preamble = null)
+    {
+        _macros = EpubV2PreambleMacros.Read(preamble);
         _delims = new List<EpubV2Delim>();
+        // The editor's small capitals (^^text^^, LML), which the catalog has no row for: a span with a class.
+        _delims.Add(new EpubV2Delim("^^", "^^", "smallcaps", false));
         foreach (var row in catalog.Inlines.Values.Where(r => r.TemplateKey == "inline-mark" && r.Direction != "import"))
         {
             var syntax = row.LmlSyntax ?? "";
@@ -99,6 +137,17 @@ public sealed class EpubV2InlineParser
     public IReadOnlyList<EpubV2InlineNode> Parse(string? text)
     {
         if (string.IsNullOrEmpty(text)) return Array.Empty<EpubV2InlineNode>();
+        if (text.Contains("pt", StringComparison.Ordinal) || text.Contains('{')) text = LengthLeftover.Replace(text, "");
+        if (text.Contains('{'))
+        {
+            text = PageImageLeftover.Replace(text, "");
+            // One figure ("022a{4}") or a pair side by side ("019a{019b}{2}{3}"): a placeholder per figure number.
+            text = FigureLeftover.Replace(text, m =>
+            {
+                var files = m.Groups["file"].Captures.Select(c => c.Value).ToList();
+                return string.Join(" ", m.Groups["n"].Captures.Select((n, k) => $"\\includegraphics{{{files[Math.Min(k, files.Count - 1)]}}}{{{n.Value}}}"));
+            });
+        }
         // A price is not maths (CurrencyDollar): its sign is protected as \$ before reading.
         return ParseRange(CurrencyDollar.Protect(text, p => p));
     }
@@ -253,7 +302,16 @@ public sealed class EpubV2InlineParser
         {
             switch (next)
             {
-                case '\\': add(new EpubV2InlineBreak()); break;
+                case '\\':
+                    add(new EpubV2InlineBreak());
+                    // \\* and \\[3pt]: the break's star and space are layout, never text ("[\MySkip]" printed "[]").
+                    var after = i + 2;
+                    if (after < s.Length && s[after] == '*') after++;
+                    var k = after;
+                    while (k < s.Length && s[k] is ' ' or '\t') k++;
+                    if (k < s.Length && s[k] == '[' && s.IndexOf(']', k) is var sq and > 0 && sq - k < 40) after = sq + 1;
+                    i = after;
+                    return true;
                 // \, is a thin space that never breaks (TeX's kern): "20\,°C" stays on one line.
                 case ',': text.Append('\u202F'); break;
                 case ';' or ' ' or ':': text.Append(' '); break;
@@ -325,8 +383,18 @@ public sealed class EpubV2InlineParser
                 add(new EpubV2InlineBreak());
                 return true;
             // Struts and phantoms print nothing a reader reads: "\rule[-12pt]{0pt}{32pt}" wrote "0pt32pt" into a header
-            // cell (4 Dec 2026, the tester's Gutenberg book).
-            case "label" or "index" or "vspace" or "hspace" or "color" or "rule" or "strut" or "phantom" or "hphantom" or "vphantom":
+            // cell (4 Dec 2026, the tester's Gutenberg book); nor do page and layout commands, nor the document's own
+            // macros that only set a label or a bookmark (\DPPageSep, \Pagelabel).
+            case var silent when Silent.Contains(silent) || _macros.Silent.Contains(silent):
+                return true;
+            case "includegraphics" when args.Count >= 1:
+                add(new EpubV2InlineGraphic(args[0].Trim(), args.Count > 1 ? args[1].Trim() : null));
+                return true;
+            case var pick when _macros.Picks.TryGetValue(pick, out var k) && args.Count >= k:
+                foreach (var n in ParseRange(args[k - 1])) add(n);
+                return true;
+            case var graphic when _macros.Graphics.Contains(graphic) && args.Count >= 1:
+                add(new EpubV2InlineGraphic(args[0].Trim(), null));
                 return true;
             case "textcolor" or "colorbox" when args.Count >= 2:
                 foreach (var n in ParseRange(args[^1])) add(n);
@@ -341,8 +409,9 @@ public sealed class EpubV2InlineParser
                 text.Append(args[0]);
                 return true;
         }
-        // Anything else: its arguments' text, the command itself dropped (\mbox{x} → x).
-        foreach (var arg in args) foreach (var n in ParseRange(arg)) add(n);
+        // Anything else: its arguments' text, the command itself dropped (\mbox{x} → x); an argument that is a length
+        // ("\enlargethispage{12pt}", "\raisebox{-12pt}{…}") is layout, not text.
+        foreach (var arg in args.Where(a => !LengthArgument.IsMatch(a))) foreach (var n in ParseRange(arg)) add(n);
         return true;
     }
 
@@ -367,8 +436,9 @@ public sealed class EpubV2InlineParser
         return -1;
     }
 
-    /// <summary>The plain text of nodes: maths as their LaTeX, notes left out (navigation labels, titles, metadata).</summary>
-    public static string Plain(IEnumerable<EpubV2InlineNode> nodes)
+    /// <summary>The plain text of nodes: maths as their LaTeX, notes left out (navigation labels, titles, metadata).
+    /// <paramref name="reference"/>: a reference's text when known (its target's number), else its key.</summary>
+    public static string Plain(IEnumerable<EpubV2InlineNode> nodes, Func<EpubV2InlineXref, string?>? reference = null)
     {
         var sb = new StringBuilder();
         void Walk(IEnumerable<EpubV2InlineNode> ns)
@@ -381,8 +451,12 @@ public sealed class EpubV2InlineParser
                     case EpubV2InlineLink l: Walk(l.Children); break;
                     case EpubV2InlineMath x: sb.Append(x.Tex.Trim()); break;
                     case EpubV2InlineDisplay d: sb.Append(' ').Append(d.Display.Tex.Trim()).Append(' '); break;
-                    case EpubV2InlineXref r: sb.Append(r.Kind is null ? r.Key : r.Kind + " " + r.Key); break;
+                    case EpubV2InlineXref r:
+                        var shown = reference?.Invoke(r) ?? r.Key;
+                        sb.Append(r.Kind is null ? shown : r.Kind + " " + shown);
+                        break;
                     case EpubV2InlineCite: break;
+                    case EpubV2InlineGraphic: break;
                     case EpubV2InlineBreak: sb.Append(' '); break;
                 }
         }
@@ -435,7 +509,8 @@ public sealed class EpubV2InlineWriter
             switch (node)
             {
                 case EpubV2InlineText t:
-                    sb.Append(EpubV2Xml.Text(t.Text));
+                    // Inside a paragraph of known direction, a run of the other direction keeps its own (4 Dec 2026).
+                    sb.Append(_ctx.TextRtl is { } rtl && _ctx.Target.Attribute("dir") ? EpubV2Direction.Write(t.Text, rtl) : EpubV2Xml.Text(t.Text));
                     break;
                 case EpubV2InlineBreak:
                     sb.Append(_ctx.Target.ElementNamed("br") is { } br ? $"<{br}/>" : " ");
@@ -448,6 +523,9 @@ public sealed class EpubV2InlineWriter
                     break;
                 case EpubV2InlineDisplay d:
                     await WriteDisplayAsync(d.Display, sb, inText: true);
+                    break;
+                case EpubV2InlineGraphic g:
+                    WriteGraphic(g, sb);
                     break;
                 case EpubV2InlineLink l when _inLink:
                     _ctx.Warn($"{_ctx.BlockType}: a link inside a link's text is written as text ({Short(l.Url.Trim())}); a link can't hold another");
@@ -499,8 +577,28 @@ public sealed class EpubV2InlineWriter
     /// <summary>The element an inline row writes for the target (its EPUB 2 element in EPUB 2), or null.</summary>
     private string? ElementOf(EpubInlineMapping row) => _ctx.Target.Element(_ctx.Target.InlineElementId(row));
 
+    /// <summary>
+    /// A picture placed in text: the document's image when it has the file (the <c>img</c> token, as a figure's), else a
+    /// placeholder naming the figure (4 Dec 2026, the reader check: "pubmark", "022a4" printed as words). Its alt text is the
+    /// figure's name and number, never the file's name.
+    /// </summary>
+    private void WriteGraphic(EpubV2InlineGraphic g, StringBuilder sb)
+    {
+        var alt = g.Number is { Length: > 0 } n ? $"{_ctx.Names.Figure} {n}" : _ctx.Names.Figure;
+        sb.Append(EpubV2Tokens.T("img", System.Text.Json.JsonSerializer.Serialize(new { src = g.File, alt })));
+    }
+
     private async Task WriteMarkAsync(EpubV2InlineMark m, StringBuilder sb, bool inNote)
     {
+        if (m.MarkKey == "smallcaps")
+        {
+            // No catalog row (the editor's own mark): a span with a class, small capitals by the stylesheet.
+            var span = _ctx.Target.ElementNamed("span");
+            if (span is not null) sb.Append('<').Append(span).Append(" class=\"smallcaps\">");
+            await WriteAsync(m.Children, sb, inNote);
+            if (span is not null) sb.Append("</").Append(span).Append('>');
+            return;
+        }
         var row = Row(m.MarkKey);
         var element = row is null ? null : ElementOf(row);
         if (element is null)
@@ -579,12 +677,10 @@ public sealed class EpubV2InlineWriter
             sb.Append("<code class=\"tex\">").Append(EpubV2Xml.Text(tex)).Append("</code>");
             return false;
         }
-        _ctx.HasMath = true;
-        AddProperties(row!);
+        // The LaTeX as text that wraps (4 Dec 2026, the reader check): it was one MathML mtext, which never wraps, so
+        // Calibre showed it in a scrolling box, cut off. Now XHTML text (code.tex: pre-wrap, breaks anywhere), as in EPUB 2.
         _ctx.Warn($"maths kept as LaTeX text (MathML conversion failed): {Short(tex)}");
-        var alt = _ctx.Target.Attribute("alttext") ? $" alttext=\"{EpubV2Xml.Attr(tex)}\"" : "";
-        sb.Append($"<math xmlns=\"http://www.w3.org/1998/Math/MathML\"{alt}{(display ? " display=\"block\"" : "")}>" +
-                  $"<semantics><mtext>{EpubV2Xml.Text(tex)}</mtext><annotation encoding=\"application/x-tex\">{EpubV2Xml.Text(tex)}</annotation></semantics></math>");
+        sb.Append(display ? "<code class=\"tex display\">" : "<code class=\"tex\">").Append(EpubV2Xml.Text(tex)).Append("</code>");
         return false;
     }
 
@@ -599,6 +695,12 @@ public sealed class EpubV2InlineWriter
     /// </summary>
     public async Task WriteDisplayAsync(EpubV2Display d, StringBuilder sb, bool inText)
     {
+        // Text between the lines (\intertext, 4 Dec 2026): the formula's parts as displays, the text between them.
+        if (EpubV2DisplayMath.HasIntertext(d) && EpubV2DisplayMath.Segments(d) is var segments && segments.Any(x => x.Text is not null))
+        {
+            await WriteSegmentsAsync(d, segments, sb, inText);
+            return;
+        }
         if (d.PerRow)
         {
             var first = _ctx.DisplayRows;
@@ -640,6 +742,45 @@ public sealed class EpubV2InlineWriter
         sb.Append("</span>");
         if (numbered) sb.Append("<span class=\"eq-number\">").Append(EpubV2Tokens.T("eqrow", row.ToString())).Append("</span>");
         sb.Append("</span>");
+    }
+
+    /// <summary>
+    /// A display split at its <c>\intertext</c> (<see cref="EpubV2DisplayMath.Segments"/>): each formula part a
+    /// <c>span.equation</c>, each text part a <c>span.intertext</c> (spans, so the same writing is valid inside a
+    /// paragraph or a cell). A per-row display's parts number their own lines, continuing the block's count; another
+    /// display's one number goes beside its last part.
+    /// </summary>
+    private async Task WriteSegmentsAsync(EpubV2Display d, List<(string? Text, EpubV2Display? Display)> segments, StringBuilder sb, bool inText)
+    {
+        var numbered = !d.PerRow && d.NumberedRows.Any();
+        var last = segments.FindLastIndex(x => x.Display is not null);
+        for (var i = 0; i < segments.Count; i++)
+        {
+            var (text, part) = segments[i];
+            if (text is not null)
+            {
+                sb.Append("<span class=\"intertext\">");
+                await WriteAsync(_ctx.Parser.Parse(text), sb);
+                sb.Append("</span>");
+                continue;
+            }
+            if (part is null) continue;
+            if (d.PerRow)
+            {
+                await WriteDisplayAsync(part, sb, inText: true);
+                continue;
+            }
+            var withNumber = numbered && i == last;
+            var row = withNumber && inText ? ++_ctx.DisplayRows : 0;
+            sb.Append("<span class=\"equation\"");
+            if (row > 0) sb.Append(" id=\"").Append(EpubV2Tokens.T("id", $"eq{row}")).Append('"');
+            sb.Append("><span class=\"eq-body\">");
+            await WriteMathAsync(part.Tex, true, sb);
+            sb.Append("</span>");
+            if (withNumber)
+                sb.Append(inText ? $"<span class=\"eq-number\">{EpubV2Tokens.T("eqrow", row.ToString())}</span>" : EpubV2Tokens.T("eqno"));
+            sb.Append("</span>");
+        }
     }
 
     /// <summary>What a formula reads as: its MathML's characters without the LaTeX annotation ("Δx", "3.2×10−3").</summary>

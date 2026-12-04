@@ -46,6 +46,8 @@ public class EpubV2ValidationTests : IntegrationTestBase
         { "precision", "3.4" }, { "precision", "3.3" }, { "precision", "3.0" }, { "precision", "2.0.1" },
         // Every KaTeX environment's MathML attributes, as EPUBCheck's MathML schema reads them (4 Dec 2026).
         { "katex", "3.4" }, { "katex", "3.0" }, { "katex", "2.0.1" },
+        // The reader check's arXiv paper (2505.13991, 4 Dec 2026): EPUB 3 was refused, RSC-005 "element mo not allowed here".
+        { "arxiv", "3.4" }, { "arxiv", "3.0" }, { "arxiv", "2.0.1" },
     };
 
     private async Task<string> WriteSampleAsync(string sample, string version) => (await ExportSampleAsync(sample, version)).Path;
@@ -66,6 +68,7 @@ public class EpubV2ValidationTests : IntegrationTestBase
             "known-bad" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Known bad cases"), EpubV2Fixtures.KnownBad()),
             "precision" => new InMemoryEpubSource(EpubV2Fixtures.PrecisionDoc(), EpubV2Fixtures.Precision(), EpubV2Fixtures.Entries()),
             "katex" => new InMemoryEpubSource(EpubV2Fixtures.Doc("KaTeX environments"), EpubV2Fixtures.KatexSample()),
+            "arxiv" => await EpubV2Fixtures.TesterFileAsync("arxiv-2505.13991-abcAMM.tex"),
             _ => new InMemoryEpubSource(EpubV2Fixtures.Doc("A Long Book"), EpubV2Fixtures.Large(300)),
         };
         var (epub, result) = await EpubV2ExportTests.ExportAsync(catalog, source, version, pictures: pictures);
