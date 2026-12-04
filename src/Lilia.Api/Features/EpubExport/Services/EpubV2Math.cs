@@ -111,7 +111,8 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
         _idle.TryTake(out var worker);
         try
         {
-            return worker is null ? null : await worker.RenderAsync(tex, display, set, ct);
+            // KaTeX reads a normalized copy (array column specs it refuses, 4 Dec 2026); alttext keeps the source.
+            return worker is null ? null : await worker.RenderAsync(EpubV2KatexTex.Normalize(tex), tex, display, set, ct);
         }
         finally
         {
@@ -127,7 +128,7 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
         private Process? _process;
         private long _next;
 
-        public async Task<string?> RenderAsync(string tex, bool display, MacroSet set, CancellationToken ct)
+        public async Task<string?> RenderAsync(string tex, string source, bool display, MacroSet set, CancellationToken ct)
         {
             if (!EnsureStarted()) return null;
             if (!_macroKeys.Contains(set.Key))
@@ -138,7 +139,7 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
             var answer = await AskAsync(new { op = "render", key = set.Key, tex, display }, ct);
             if (answer is not { } a || !a.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True) return null;
             var html = a.TryGetProperty("mathml", out var m) ? m.GetString() : null;
-            return html is null ? null : Clean(html, tex, display);
+            return html is null ? null : Clean(html, source, display);
         }
 
         private async Task<JsonElement?> AskAsync(object request, CancellationToken ct)
@@ -251,16 +252,19 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
         math = EpubV2MathVariants.Apply(math);
         // Attribute values EPUB's MathML schema refuses (columnspacing="") taken out.
         math = EpubV2MathAttributes.Sanitize(math);
+        System.Xml.Linq.XElement root;
         try
         {
-            using var reader = XmlReader.Create(new StringReader(math), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
-            while (reader.Read()) { }
+            root = System.Xml.Linq.XElement.Parse(math);
         }
         catch (XmlException)
         {
             return null;
         }
-        return math;
+        // The structure EPUB's MathML schema wants (4 Dec 2026, arXiv 2505.13991: KaTeX's \mathop{\sum\sum} is an mo
+        // holding mo's, RSC-005): repaired where sure, else not MathML at all (a picture or the LaTeX instead).
+        if (EpubV2MathSchema.Repair(root, out var changed).Count > 0) return null;
+        return changed ? root.ToString(System.Xml.Linq.SaveOptions.DisableFormatting) : math;
     }
 
     private string? FindNode()

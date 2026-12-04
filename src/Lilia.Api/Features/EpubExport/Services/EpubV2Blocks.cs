@@ -50,6 +50,15 @@ public sealed class EpubV2BlockContext
     public EpubV2PictureBudget? Pictures { get; init; }
     public EpubV2SourceDocument? Document { get; init; }
 
+    /// <summary>The book's direction (its language's): a block of the other direction says so with its own <c>dir</c>.</summary>
+    public bool BookRtl { get; init; }
+
+    /// <summary>
+    /// The direction of the text being written (set by <see cref="DirAttribute"/> for a paragraph, a heading, a list item;
+    /// null elsewhere): inside it, a run of the other direction is written in a <c>span dir</c> (4 Dec 2026).
+    /// </summary>
+    public bool? TextRtl { get; set; }
+
     public StringBuilder Out { get; } = new();
     public StringBuilder Notes { get; } = new();
     public HashSet<string> Properties { get; } = new(StringComparer.Ordinal);
@@ -164,15 +173,31 @@ public sealed class EpubV2BlockContext
     public string? OpenNamed(string name, string? cssClass = null, string? id = null, string? extra = null) =>
         Open(Catalog.Find("xhtml-element", name)?.Id, cssClass, null, null, id, extra);
 
-    /// <summary>The block's text as paragraphs (a blank line starts the next one).</summary>
+    /// <summary>The block's text as paragraphs (a blank line starts the next one), each with its own direction.</summary>
     public async Task ParagraphsAsync(string text, string? cssClass = null)
     {
         foreach (var para in Regex.Split(text ?? "", @"\r?\n\s*\r?\n").Where(p => !string.IsNullOrWhiteSpace(p)))
         {
-            var p = OpenNamed("p", cssClass);
+            var p = OpenNamed("p", cssClass, extra: DirAttribute(para));
             await InlineAsync(para.Trim());
             Close(p);
+            TextRtl = null;
         }
+    }
+
+    /// <summary>
+    /// A piece of text's own direction (4 Dec 2026, the reader check: in an Arabic book the English paragraphs ran right to
+    /// left, full stop on the left): its first strong character's, as the Unicode bidirectional algorithm reads a
+    /// paragraph (<c>dir="auto"</c>, written out because EPUB 2's XHTML has only ltr and rtl). Returns the attribute when
+    /// it differs from the book's, null otherwise (nothing to say), and sets <see cref="TextRtl"/> for the runs inside.
+    /// The import keeps no language per paragraph, so no <c>lang</c> is guessed.
+    /// </summary>
+    public string? DirAttribute(string? text)
+    {
+        var rtl = EpubV2Direction.FirstStrong(Parser.Parse(text));
+        TextRtl = rtl ?? BookRtl;
+        if (rtl is null || rtl == BookRtl || !Target.Attribute("dir")) return null;
+        return rtl.Value ? "dir=\"rtl\"" : "dir=\"ltr\"";
     }
 
     public static string? Join(params string?[] classes)
@@ -258,10 +283,12 @@ public static class EpubV2BlockWriters
             ctx.SectionOpen = open.ToString();
             ctx.SectionClose = $"</{section}>";
         }
-        var h = ctx.OpenNamed($"h{level}", id: SelfId);
+        var headingText = HeadingAnchor.WithoutTypedNumber(ctx.Str("text"));
+        var h = ctx.OpenNamed($"h{level}", id: SelfId, extra: ctx.DirAttribute(headingText));
         ctx.Out.Append(EpubV2Tokens.T("secno"));
-        await ctx.InlineAsync(HeadingAnchor.WithoutTypedNumber(ctx.Str("text")));
+        await ctx.InlineAsync(headingText);
         ctx.Close(h);
+        ctx.TextRtl = null;
     }
 
     private static async Task Paragraph(EpubV2BlockContext ctx)
@@ -273,9 +300,19 @@ public static class EpubV2BlockWriters
         if (string.IsNullOrWhiteSpace(text)) return;
         foreach (var para in Regex.Split(text, @"\r?\n\s*\r?\n").Where(p => !string.IsNullOrWhiteSpace(p)))
         {
-            var p = ctx.OpenRow();
+            // A paragraph that is only a picture (what an import left of a figure macro): a figure, not a paragraph.
+            var nodes = ctx.Parser.Parse(para.Trim());
+            if (nodes.Any(n => n is EpubV2InlineGraphic) && nodes.All(n => n is EpubV2InlineGraphic || n is EpubV2InlineText t && string.IsNullOrWhiteSpace(t.Text)))
+            {
+                var f = ctx.OpenNamed("figure", "inline-figure");
+                await ctx.InlineAsync(para.Trim());
+                ctx.Close(f);
+                continue;
+            }
+            var p = ctx.OpenRow(extra: ctx.DirAttribute(para));
             await ctx.InlineAsync(para.Trim());
             ctx.Close(p);
+            ctx.TextRtl = null;
         }
     }
 
@@ -322,7 +359,8 @@ public static class EpubV2BlockWriters
         }
         var display = EpubV2DisplayMath.Read(source, mode, numbered);
         if (string.IsNullOrWhiteSpace(display.Tex)) return;
-        var div = ctx.OpenRow(id: SelfId, extraClass: display.PerRow ? "equation-rows" : null);
+        var div = ctx.OpenRow(id: SelfId, extraClass: EpubV2BlockContext.Join(display.PerRow ? "equation-rows" : null,
+            EpubV2DisplayMath.HasIntertext(display) ? "equation-split" : null));
         await new EpubV2InlineWriter(ctx).WriteDisplayAsync(display, ctx.Out, inText: false);
         ctx.Close(div);
         // Only when MathML was written: a formula drawn as a picture makes no MathML page.
@@ -405,7 +443,7 @@ public static class EpubV2BlockWriters
         {
             ctx.Warn("a figure has no image");
             var p = ctx.OpenNamed("p", "lilia-missing-image");
-            ctx.Out.Append(EpubV2Xml.Text(alt.Length > 0 ? $"[{alt}]" : "[Figure]"));
+            ctx.Out.Append(EpubV2Xml.Text(alt.Length > 0 ? $"[{alt}]" : captionPlain.Length > 0 ? $"[{captionPlain}]" : $"[{ctx.Names.Figure}]"));
             ctx.Close(p);
         }
         await FigureCaption(ctx, fig, caption, ctx.Names.Figure);
@@ -430,8 +468,9 @@ public static class EpubV2BlockWriters
         if (picture is null)
         {
             ctx.Warn($"a {what} could not be drawn for the EPUB: {Short(error)}");
+            // A clean placeholder (4 Dec 2026): what the picture shows when known, else "Figure"; never the tool's name.
             var p = ctx.OpenNamed("p", "lilia-missing-image");
-            ctx.Out.Append(EpubV2Xml.Text(alt.Length > 0 ? $"[{alt}]" : captionPlain.Length > 0 ? $"[{captionPlain}]" : $"[{what}]"));
+            ctx.Out.Append(EpubV2Xml.Text(alt.Length > 0 ? $"[{alt}]" : captionPlain.Length > 0 ? $"[{captionPlain}]" : $"[{ctx.Names.Figure}]"));
             ctx.Close(p);
             return;
         }
@@ -475,6 +514,16 @@ public static class EpubV2BlockWriters
             if (body.Length == 0)
             {
                 ctx.Warn("embed: the block has no LaTeX to draw");
+                ctx.Close(fig);
+                return;
+            }
+            // Raw LaTeX that is one display of maths (a proofreaders' DPalign* with \lintertext, 4 Dec 2026, the reader
+            // check: Calculus Made Easy has 190): written as the maths it is (MathML, or the formula's picture or text as
+            // for an equation), its text between lines as text, instead of a whole-block picture or a placeholder.
+            if (EpubV2DisplayMath.FromEmbed(body) is { } maths)
+            {
+                await new EpubV2InlineWriter(ctx).WriteDisplayAsync(maths, ctx.Out, inText: true);
+                await FigureCaption(ctx, fig, caption, null);
                 ctx.Close(fig);
                 return;
             }
@@ -716,8 +765,8 @@ public static class EpubV2BlockWriters
         var list = ctx.Open(row.ElementId, EpubV2BlockContext.Join(row.CssClass, description ? "description" : null), row.EpubTypeId, row.AriaRoleId, extra: extra);
         foreach (var item in items.EnumerateArray())
         {
-            var li = ctx.Open(row.InnerElementId);
             var text = ListItemKind.Text(item);
+            var li = ctx.Open(row.InnerElementId, extra: ctx.DirAttribute(text));
             if (description && item.ValueKind == JsonValueKind.Object && EpubV2Json.Str(item, "description") is { Length: > 0 } desc)
             {
                 ctx.Out.Append("<span class=\"term\">");
@@ -726,6 +775,7 @@ public static class EpubV2BlockWriters
                 await ctx.InlineAsync(desc);
             }
             else await ctx.InlineAsync(text);
+            ctx.TextRtl = null;
             if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("children", out var children)
                 && children.ValueKind == JsonValueKind.Array && children.GetArrayLength() > 0)
             {
@@ -983,8 +1033,10 @@ public static class EpubV2BlockWriters
 public sealed class EpubV2BlockRenderer
 {
     /// <summary>Bump when a writer changes what it writes for the same block, so cached fragments are not reused. 2026-12-04.2: raw-LaTeX pictures
-    /// drawn in batches with the definitions they need; formula pictures with Lilia's Unicode list; a refused picture's reason by line.</summary>
-    public const string WriterVersion = "2026-12-04.2";
+    /// drawn in batches with the definitions they need; formula pictures with Lilia's Unicode list; a refused picture's reason by line.
+    /// 2026-12-04.3 (the reader check): MathML repaired to EPUB's schema, array specs and \intertext for KaTeX, wrapping LaTeX
+    /// text, a dir per paragraph, page and layout commands silent, pictures in text, maths embeds as maths.</summary>
+    public const string WriterVersion = "2026-12-04.3";
 
     private readonly EpubV2Catalog _catalog;
     private readonly EpubV2Target _target;
@@ -998,6 +1050,7 @@ public sealed class EpubV2BlockRenderer
     private readonly EpubV2PictureBudget? _pictures;
     private readonly EpubV2SourceDocument? _document;
     private readonly IReadOnlyDictionary<string, EpubV2TheoremKind> _theorems;
+    private readonly bool _bookRtl;
 
     public EpubV2Target Target => _target;
     public int Hits { get; private set; }
@@ -1005,8 +1058,9 @@ public sealed class EpubV2BlockRenderer
 
     public EpubV2BlockRenderer(EpubV2Catalog catalog, EpubV2Target target, IEpubV2MathConverter math, IEpubV2FragmentCache cache,
         IReadOnlyDictionary<string, string> macros, LanguageNames names, IReadOnlyDictionary<string, string>? theoremNames,
-        EpubV2PictureBudget? pictures = null, EpubV2SourceDocument? document = null)
+        EpubV2PictureBudget? pictures = null, EpubV2SourceDocument? document = null, bool bookRtl = false)
     {
+        _bookRtl = bookRtl;
         _pictures = pictures;
         _document = document;
         _theorems = EpubV2Theorems.Read(document?.CustomPreamble);
@@ -1014,13 +1068,13 @@ public sealed class EpubV2BlockRenderer
         _target = target;
         _math = math;
         _cache = cache;
-        _parser = new EpubV2InlineParser(catalog);
+        _parser = new EpubV2InlineParser(catalog, document?.CustomPreamble);
         _macros = macros;
         _names = names;
         _theoremNames = theoremNames;
         var context = JsonSerializer.Serialize(new
         {
-            WriterVersion, catalog = catalog.Version, target = target.Slug, names, theoremNames,
+            WriterVersion, catalog = catalog.Version, target = target.Slug, names, theoremNames, bookRtl,
             macros = macros.OrderBy(m => m.Key, StringComparer.Ordinal).Select(m => m.Key + "=" + m.Value),
             // What a picture is compiled with (piece 2): another preamble or engine draws it again.
             pictures = pictures is not null,
@@ -1092,7 +1146,7 @@ public sealed class EpubV2BlockRenderer
     {
         Catalog = _catalog, Target = target, Row = row, BlockType = type, Content = content, Math = _math, Macros = _macros,
         Names = _names, TheoremNames = _theoremNames, Parser = _parser, Pictures = _pictures, Document = _document,
-        Theorems = _theorems,
+        Theorems = _theorems, BookRtl = _bookRtl,
     };
 
     private static void Placeholder(EpubV2BlockContext ctx, string reason)

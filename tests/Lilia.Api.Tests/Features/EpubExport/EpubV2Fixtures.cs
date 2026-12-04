@@ -306,6 +306,33 @@ public static class EpubV2Fixtures
         new[] { ("heading", J(new { text = "KaTeX environments", level = 1 })) }
             .Concat(KatexEnvironments.Select(tex => ("equation", J(new { latex = tex, equationMode = "display" })))).ToList();
 
+    /// <summary>
+    /// A tester file from <c>Fixtures/tester-files</c>, imported in-process as the LaTeX import maps it (no database), as
+    /// an EPUB source with its preamble and packages (4 Dec 2026: arXiv 2505.13991, whose EPUB 3 EPUBCheck refused).
+    /// </summary>
+    public static async Task<InMemoryEpubSource> TesterFileAsync(string fileName, string? language = "en")
+    {
+        var tex = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "tester-files", fileName));
+        // As the import route reads it (LatexImportJobExecutor): the title block first, display maths as equations.
+        var parsed = await new Lilia.Import.Services.LatexParser().ParseTextAsync(tex, new Lilia.Import.Interfaces.LatexImportOptions
+        {
+            ExtractDocumentTitle = true,
+            ConvertEquationEnvironments = true,
+            ConvertDisplayMath = true,
+        });
+        var blocks = new List<(string Type, string Json)>();
+        if (Lilia.Api.Services.LatexImportJobExecutor.TitleBlockFor(parsed) is { } title) blocks.Add((title.type, JsonSerializer.Serialize(title.content)));
+        blocks.AddRange(Lilia.Api.Services.LatexImportJobExecutor.MapElements(parsed.Elements).Select(m => (m.type, JsonSerializer.Serialize(m.content))));
+        var pre = Lilia.Api.Services.LatexPreambleExtractor.Extract(tex);
+        var name = string.IsNullOrEmpty(parsed.Title) ? Path.GetFileNameWithoutExtension(fileName) : parsed.Title;
+        var source = new EpubV2SourceDocument(Guid.NewGuid(), name, language, pre.CustomPreamble, null, null, false, DateTime.UtcNow)
+        {
+            OwnerId = "epub-tester-files",
+            LatexPackages = pre.PackagesJson,
+        };
+        return new InMemoryEpubSource(source, blocks);
+    }
+
     /// <summary>Every XHTML file of an EPUB, by name, parsed (throws on malformed XML).</summary>
     public static Dictionary<string, XDocument> Xhtml(byte[] epub)
     {

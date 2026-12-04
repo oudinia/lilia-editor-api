@@ -54,6 +54,7 @@ public sealed class EpubV2Exporter
     private readonly int _maxPictures;
     private readonly TimeSpan _pictureTime;
     private readonly int _prepassWorkers;
+    private readonly int _tocDepth;
 
     public EpubV2Exporter(EpubV2CatalogProvider catalogs, IEpubV2MathConverter math, IEpubV2FragmentCache cache, ILogger<EpubV2Exporter> logger,
         IEpubV2PictureRenderer? pictures = null, IConfiguration? configuration = null)
@@ -70,6 +71,9 @@ public sealed class EpubV2Exporter
         _pictureTime = TimeSpan.FromSeconds(Math.Clamp(configuration?.GetValue<double?>("EpubExport:PictureSeconds") ?? 60, 1, 600));
         // As many as the maths converter can serve at once (its pool), at least one.
         _prepassWorkers = Math.Clamp(configuration?.GetValue<int?>("EpubExport:PrepassWorkers") ?? (math as EpubV2KatexMath)?.Workers ?? 2, 1, 8);
+        // 4 Dec 2026, the reader check: how many heading levels the contents list (EPUB 3 nav, EPUB 2 NCX), counted from the
+        // book's top level; 3 by default (chapters, sections, subsections).
+        _tocDepth = Math.Clamp(configuration?.GetValue<int?>("EpubExport:TocDepth") ?? 3, 1, 6);
     }
 
     /// <summary>The target named by <paramref name="version"/>, or why it can't be written.</summary>
@@ -103,15 +107,15 @@ public sealed class EpubV2Exporter
         var names = DocumentLanguage.Names(language);
         var pictures = _pictures is null ? null : new EpubV2PictureBudget(_pictures, _maxPictures, _pictureTime);
         var theoremNames = DocumentLanguage.TheoremNames(language);
-        var renderer = new EpubV2BlockRenderer(catalog, target, math, _cache, macros, names, theoremNames, pictures, doc);
+        var renderer = new EpubV2BlockRenderer(catalog, target, math, _cache, macros, names, theoremNames, pictures, doc, language.Rtl);
         // The pre-pass (3 Dec 2026): every block written in parallel into the fragment cache, the formulas KaTeX refuses
         // gathered and drawn together; the writing pass below then reads fragments and answers it already has.
         var mark = clock.ElapsedMilliseconds;
-        var (prepassHits, prepassMisses) = await PrepassAsync(source, catalog, target, math, macros, names, theoremNames, pictures, doc, ct);
+        var (prepassHits, prepassMisses) = await PrepassAsync(source, catalog, target, math, macros, names, theoremNames, pictures, doc, language.Rtl, ct);
         timings["prepass"] = clock.ElapsedMilliseconds - mark;
 
         var bibliography = await BibliographyAsync(source, outline, ct);
-        var state = new EpubV2WriteState(target, outline, doc, names, language, bibliography, source);
+        var state = new EpubV2WriteState(target, outline, doc, names, language, bibliography, source) { TocDepth = _tocDepth };
         if (bibliography.Count > 0 && outline.BibliographyBlock is null)
         {
             // Cited references and no bibliography block: the references get a file of their own, at the end.
@@ -205,7 +209,7 @@ public sealed class EpubV2Exporter
     /// </summary>
     private async Task<(int Hits, int Misses)> PrepassAsync(IEpubV2DocumentSource source, EpubV2Catalog catalog, EpubV2Target target,
         IEpubV2MathConverter math, IReadOnlyDictionary<string, string> macros, LanguageNames names, IReadOnlyDictionary<string, string>? theoremNames,
-        EpubV2PictureBudget? pictures, EpubV2SourceDocument doc, CancellationToken ct)
+        EpubV2PictureBudget? pictures, EpubV2SourceDocument doc, bool bookRtl, CancellationToken ct)
     {
         if (pictures is not null) pictures.Gathering = true;
         var hits = 0;
@@ -216,7 +220,7 @@ public sealed class EpubV2Exporter
         var workers = Enumerable.Range(0, _prepassWorkers).Select(n => Task.Run(async () =>
         {
             var own = EpubV2Target.Resolve(catalog, target.Slug, out _)!;
-            var r = new EpubV2BlockRenderer(catalog, own, math, _cache, macros, names, theoremNames, pictures, doc);
+            var r = new EpubV2BlockRenderer(catalog, own, math, _cache, macros, names, theoremNames, pictures, doc, bookRtl);
             try
             {
                 await foreach (var block in channel.Reader.ReadAllAsync(stop.Token))
@@ -358,6 +362,8 @@ public sealed class EpubV2Exporter
         public List<string> Spine { get; } = new();
         public List<string> Warnings { get; } = new();
         public int? BibliographyFile { get; set; }
+        /// <summary>The heading levels the contents list, from the book's top level.</summary>
+        public int TocDepth { get; init; } = 3;
         public int CurrentFile { get; private set; } = -1;
         public StreamWriter? Writer { get; private set; }
         public bool HasMath { get; private set; }
@@ -727,6 +733,32 @@ public sealed class EpubV2Exporter
 
     // ── Navigation, NCX, package ─────────────────────────────────────
 
+    /// <summary>
+    /// The contents, the same for the EPUB 3 navigation document and the EPUB 2 NCX (4 Dec 2026, the reader check: the NCX
+    /// left out the references the nav listed): the headings to <see cref="EpubV2WriteState.TocDepth"/> levels below the
+    /// book's top one, the references where they are (the bibliography block, or the references file at the end), in
+    /// reading order. A book without headings lists its files. Level is relative (1 the top).
+    /// </summary>
+    private static List<(int Level, string Href, string Text, int Block)> TocEntries(EpubV2WriteState st)
+    {
+        var o = st.Outline;
+        var top = o.Headings.Count > 0 ? o.Headings.Min(h => h.Level) : 1;
+        var entries = o.Headings.Where(h => h.Level - top < st.TocDepth)
+            .Select(h => (Level: h.Level - top + 1, Href: $"{o.FileName(h.File)}#{o.AnchorOf(h.Block)}", Text: h.Number is null ? h.Text : $"{h.Number} {h.Text}", h.Block))
+            .ToList();
+        if (entries.Count == 0)
+            entries = o.Files.Select((f, i) => (1, f.Name, st.Title(i), int.MaxValue - o.Files.Count + i)).ToList();
+        if (st.BibliographyFile is { } bf)
+        {
+            var bb = o.BibliographyBlock;
+            // A heading right before the bibliography already names it ("References" as a section): not listed twice.
+            var named = bb is { } b && o.Headings.Any(h => h.Block == b - 1);
+            if (!named)
+                entries.Add((1, bb is { } at ? $"{o.FileName(bf)}#{o.AnchorOf(at)}" : o.FileName(bf), st.Names.References, bb ?? int.MaxValue));
+        }
+        return entries.OrderBy(e => e.Block).ToList();
+    }
+
     private static void WriteNav(ZipArchive zip, EpubV2WriteState st)
     {
         var t = st.Target;
@@ -738,11 +770,7 @@ public sealed class EpubV2Exporter
         if (t.SemanticNamed("structural-semantic", "toc") is { } tocType && t.Use("nav-type", "toc")) sb.Append(" epub:type=\"").Append(tocType).Append('"');
         if (tocRow is not null && t.Semantic(tocRow.AriaRoleId) is { } tocRole) sb.Append(" role=\"").Append(tocRole).Append('"');
         sb.Append(">\n<h1>").Append(EpubV2Xml.Text(st.Names.Contents)).Append("</h1>\n");
-        var entries = o.Headings.Select(h => (h.Level, Href: $"{o.FileName(h.File)}#{o.AnchorOf(h.Block)}", Text: h.Number is null ? h.Text : $"{h.Number} {h.Text}")).ToList();
-        if (entries.Count == 0)
-            entries = o.Files.Select((f, i) => (1, f.Name, st.Title(i))).ToList();
-        if (st.BibliographyFile is { } bf && o.BibliographyBlock is null) entries.Add((1, o.FileName(bf), st.Names.References));
-        sb.Append(NestedList(entries));
+        sb.Append(NestedList(TocEntries(st).Select(e => (e.Level, e.Href, e.Text)).ToList()));
         sb.Append("</").Append(navEl).Append(">\n");
 
         // Landmarks: each one's epub:type from the catalog, written only when the target has it.
@@ -802,16 +830,15 @@ public sealed class EpubV2Exporter
     private static void WriteNcx(ZipArchive zip, EpubV2WriteState st)
     {
         var o = st.Outline;
+        var entries = TocEntries(st);
         var sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">\n<head>\n")
             .Append("<meta name=\"dtb:uid\" content=\"").Append(Identifier(st.Doc.Id)).Append("\"/>\n")
-            .Append("<meta name=\"dtb:depth\" content=\"").Append(Math.Max(1, o.Headings.Select(h => h.Level).Distinct().Count())).Append("\"/>\n")
+            .Append("<meta name=\"dtb:depth\" content=\"").Append(Math.Max(1, entries.Select(e => e.Level).DefaultIfEmpty(1).Max())).Append("\"/>\n")
             .Append("<meta name=\"dtb:totalPageCount\" content=\"0\"/>\n<meta name=\"dtb:maxPageNumber\" content=\"0\"/>\n</head>\n<docTitle><text>")
-            .Append(EpubV2Xml.Text(st.Doc.Title)).Append("</text></docTitle>\n<navMap>\n");
-        var entries = o.Headings.Select(h => (h.Level, Href: $"{o.FileName(h.File)}#{o.AnchorOf(h.Block)}", Text: h.Number is null ? h.Text : $"{h.Number} {h.Text}")).ToList();
-        if (entries.Count == 0) entries = o.Files.Select((f, i) => (1, f.Name, st.Title(i))).ToList();
+            .Append(EpubV2Xml.Text(string.IsNullOrWhiteSpace(o.TitleText) ? st.Doc.Title : o.TitleText)).Append("</text></docTitle>\n<navMap>\n");
         var depth = new Stack<int>();
         var order = 0;
-        foreach (var (level, href, text) in entries)
+        foreach (var (level, href, text, _) in entries)
         {
             while (depth.Count > 0 && depth.Peek() >= level) { depth.Pop(); sb.Append("</navPoint>\n"); }
             order++;
@@ -1062,7 +1089,10 @@ public sealed class EpubV2Exporter
         .noteref { vertical-align: super; font-size: 0.75em; }
         .footnote { font-size: 0.9em; }
         .references li { margin-bottom: 0.4em; }
-        .lilia-unsupported, .lilia-missing-image { color: #a33; font-style: italic; }
+        .lilia-unsupported { color: #a33; font-style: italic; }
+        .lilia-missing-image { color: #555; border: 1px dashed #999; padding: 0.2em 0.5em; display: inline-block; font-size: 0.9em; }
+        figure.inline-figure { margin: 0.8em 0; text-align: center; }
+        .smallcaps { font-variant: small-caps; }
         img.math-image { max-width: 100%; }
         img.math-image.display { display: block; margin: 0.5em auto; }
         .equation img.math-image.display { display: inline-block; }
@@ -1072,5 +1102,9 @@ public sealed class EpubV2Exporter
         .tnote a { text-decoration: none; }
         .group-head th { border-bottom: 1px solid #444; }
         figure.embed img, img.drawn { max-width: 100%; height: auto; }
+        code.tex { white-space: pre-wrap; overflow-wrap: anywhere; word-wrap: break-word; word-break: break-word; }
+        code.tex.display, .eq-body code.tex { display: block; text-align: left; }
+        .equation-split { display: block; }
+        .intertext { display: block; margin: 0.4em 0; text-align: left; }
         """;
 }
