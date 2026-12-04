@@ -335,8 +335,13 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
 
     // The name is the title's text: "for\\Risk-Aware", "\thanks{Funding…}" and "{*Note…}" were in it (launch-bot #226
     // retest, 19 Nov 2026).
+    // A title's inline maths as text first ($200 \times 12$ is "200 × 12"): read as LaTeX, the operator went and the name
+    // read "A 200 12 table" (4 Dec 2026, the tester's huge-table.tex).
     internal static string DocumentName(string latexTitle) =>
-        Lilia.Engines.LatexText.Plain(latexTitle) is { Length: > 0 } plain ? plain : latexTitle.Trim();
+        Lilia.Engines.LatexText.Plain(System.Text.RegularExpressions.Regex.Replace(latexTitle, @"(?<![\\$])\$(?!\$)([^$\n]+?)(?<![\\$])\$(?!\$)|\\\((.+?)\\\)", // the title rule of #751 (TitleMaths in #752)
+           
+            m => Lilia.Engines.ProseLatex.PlainForWord("$" + (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value) + "$")))
+            is { Length: > 0 } plain ? plain : latexTitle.Trim();
 
     /// <summary>
     /// The title block a LaTeX preamble implies, or null if it implies none.

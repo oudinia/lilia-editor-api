@@ -1106,6 +1106,10 @@ public class LatexParser : ILatexParser
 
         // Remove document setup commands
         documentContent = Regex.Replace(documentContent, @"\\maketitle\b", "");
+        // Language switches keep their text (4 Dec 2026, the tester's Arabic document: \begin{english}…, \textenglish{…},
+        // \selectlanguage stayed raw, and the PDF compiled "with problems"). Lilia sets each script in its own language
+        // and direction from its letters (DocumentLanguage), so the switch itself has nothing left to say.
+        documentContent = LanguageSwitches(documentContent);
         // \tableofcontents is kept: it becomes a contents block (the dispatcher's "toc"). Stripped here, every imported
         // document lost its contents (the document sweep's chunk 7, 16 Nov 2026).
         // A numbered list that starts later (\setcounter{enumi}{4} first, the usual way) as enumitem's [start=5], which the
@@ -3126,6 +3130,24 @@ public class LatexParser : ILatexParser
                             ? firstMatch.match.Groups[2].Value.Trim('[', ']')
                             : null;
                         var body = firstMatch.match.Groups[3].Value.Trim();
+                        // Structure a theorem's text can't hold (a minipage of text, a list holding a display, a tabular):
+                        // the theorem kept whole as raw LaTeX, which the PDF prints as written. Its minipage's list was
+                        // moved out after it and its words before and after met, or its inner environments were left as raw
+                        // text that compiled "with problems" (4 Dec 2026, the tester's stress batch: a remark holding a
+                        // minipage holding an enumerate holding an align). A minipage figure or table is still its float.
+                        if (NestedStructure(body) && !Regex.IsMatch(body, @"\\captionof|\\includegraphics|\\begin\{(?:figure|table|tikzpicture)"))
+                        {
+                            document.Elements.Add(new ImportLatexPassthrough
+                            {
+                                Order = elementOrder++,
+                                LatexCode = RestoreTikz(firstMatch.match.Value.Trim(), tikz ?? []),
+                                Description = $"{envName} with nested structure (raw LaTeX)",
+                            });
+                            var nestedNote = $"Kept a {envName} holding a minipage, a table or a list with displayed maths as raw LaTeX: Lilia's theorem block holds text and maths.";
+                            if (!document.Warnings.Any(w => w.Message == nestedNote))
+                                document.Warnings.Add(new ImportWarning { Type = ImportWarningType.UnsupportedElement, Message = nestedNote });
+                            break;
+                        }
                         // A minipage figure or table (\captionof) in a theorem or proof is its own float after it, with its
                         // caption and label: in the proof's text, its caption sat in a narrow column beside the proof and
                         // its \ref printed the wrong number (18 Nov 2026, launch-bot #140).
@@ -3686,39 +3708,85 @@ public class LatexParser : ILatexParser
     }
 
     /// <summary>
-    /// Collapse \ifxetexorluatex ... \else ... \fi (and siblings) to the
-    /// pdflatex branch. Our compile pipeline is pdflatex-only; shipping both
-    /// branches made us load fontspec / unicode-math which abort pdflatex.
-    /// Handles nested siblings in a single linear pass.
+    /// Collapse \ifxetexorluatex ... \else ... \fi (and siblings: iftex's \ifPDFTeX, \iftutex, \ifXeTeX, \ifLuaTeX, and the
+    /// lower-case \ifpdftex, \ifxetex, \ifluatex) to the branch the engine Lilia compiles with runs. In the preamble that is
+    /// pdflatex's (shipping both branches loaded fontspec / unicode-math, which abort pdflatex). In the body, a document
+    /// whose text holds Chinese, Japanese, Korean, Arabic, Hebrew, Cyrillic or another script pdflatex can't print is
+    /// compiled with XeLaTeX (CJK) or LuaLaTeX (the others): the branch for that engine is kept, the other dropped. Both
+    /// stayed raw TeX in the body before (4 Dec 2026, the tester's stress batch: CJK and Arabic in an \ifPDFTeX's \else).
+    /// Handles nested siblings by running until stable.
     /// </summary>
     private static string StripXeLuaConditionals(string content)
     {
-        // Match \ifxetexorluatex ... [\else ...] \fi, \ifxetex, \ifluatex,
-        // \ifpdftex. The two former expect true when running under XeTeX/LuaTeX,
-        // so the else branch is what pdflatex runs. \ifpdftex is the opposite
-        // — true under pdflatex.
         var rx = new Regex(
-            @"\\(ifxetexorluatex|ifxetex|ifluatex|ifpdftex)\b([\s\S]*?)(?:\\else([\s\S]*?))?\\fi\b",
-            RegexOptions.Singleline);
-        // Non-overlapping replacement. Re-run until stable to collapse nested occurrences.
+            // Not one a comment names ("% iftex's \ifPDFTeX …"): read from there, it ran to the body's \else and \fi.
+            @"(?<!(?<!\\)%[^\n]*)\\(ifxetexorluatex|ifxetex|ifluatex|ifpdftex|iftutex)(?![A-Za-z@])([\s\S]*?)(?:(?<!(?<!\\)%[^\n]*)\\else([\s\S]*?))?(?<!(?<!\\)%[^\n]*)\\fi(?![A-Za-z@])",
+            RegexOptions.Singleline | RegexOptions.IgnoreCase);
+        var bodyAt = content.IndexOf(@"\begin{document}", StringComparison.Ordinal);
+        var body = bodyAt < 0 ? "" : content[bodyAt..];
+        var cjk = CjkScript.IsMatch(body);
+        var unicode = cjk || OtherScript.IsMatch(body);
         string prev;
         do
         {
             prev = content;
             content = rx.Replace(content, m =>
             {
-                var kind = m.Groups[1].Value;
+                var kind = m.Groups[1].Value.ToLowerInvariant();
                 var thenBranch = m.Groups[2].Value;
                 var elseBranch = m.Groups[3].Success ? m.Groups[3].Value : "";
-                // For Xe/Lua guards the pdflatex path is the else branch.
-                // For \ifpdftex it's the then branch.
-                return string.Equals(kind, "ifpdftex", StringComparison.OrdinalIgnoreCase)
-                    ? thenBranch
-                    : elseBranch;
+                // The preamble, or a document pdflatex compiles: pdflatex's branch.
+                var xe = cjk && bodyAt >= 0 && m.Index > bodyAt;
+                var lua = !cjk && unicode && bodyAt >= 0 && m.Index > bodyAt;
+                var isTrue = kind switch
+                {
+                    "ifpdftex" => !xe && !lua,
+                    "ifxetex" => xe,
+                    "ifluatex" => lua,
+                    _ => xe || lua, // \ifxetexorluatex, \iftutex
+                };
+                return isTrue ? thenBranch : elseBranch;
             });
         } while (prev != content);
         return content;
     }
+
+    private const string LanguageNames =
+        "english|american|british|arabic|hebrew|persian|farsi|urdu|french|german|ngerman|spanish|italian|portuguese|dutch|"
+        + "russian|ukrainian|greek|polish|czech|turkish|swedish|danish|norwegian|finnish|catalan|latin|chinese|japanese|korean|hindi";
+
+    private static readonly Regex LanguageEnvironment = new(
+        @"\\(?:begin\{(?:otherlanguage\*?\}\s*(?:\[[^\]]*\])?\s*\{[A-Za-z]+\}|(?:" + LanguageNames + @")\}(?:\[[^\]]*\])?)|end\{(?:otherlanguage\*?|" + LanguageNames + @")\})",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// babel's and polyglossia's language switches unwrapped to their text: <c>\begin{english}…\end{english}</c>,
+    /// <c>\begin{otherlanguage}{english}</c>, <c>\textenglish{…}</c>, <c>\foreignlanguage{arabic}{…}</c>; <c>\selectlanguage</c>
+    /// goes.
+    /// </summary>
+    internal static string LanguageSwitches(string body)
+    {
+        if (body.IndexOf("language", StringComparison.Ordinal) < 0 && !Regex.IsMatch(body, @"\\(?:begin\{|text)(?:" + LanguageNames + ")")) return body;
+        body = LanguageEnvironment.Replace(body, "");
+        body = Regex.Replace(body, @"\\selectlanguage\s*\{[A-Za-z]+\}\s*", "");
+        // One level of braces inside the text, as everywhere a command's argument is read here.
+        body = Regex.Replace(body, @"\\foreignlanguage\s*(?:\[[^\]]*\])?\s*\{[A-Za-z]+\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}", "$1");
+        body = Regex.Replace(body, @"\\text(?:" + LanguageNames + @")(?![A-Za-z@])\s*(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}", "$1");
+        return body;
+    }
+
+    /// <summary>Whether a theorem's body holds structure its text can't: a tabular, a minipage holding an environment, or a list holding a display.</summary>
+    private static bool NestedStructure(string body) =>
+        Regex.IsMatch(body, @"\\begin\{(?:tabular\*?|tabularx|longtable)\}")
+        // A minipage of text stays in the theorem's text; one holding an environment (a list, an alignment) can't.
+        || Regex.Matches(body, @"\\begin\{minipage\}([\s\S]*?)\\end\{minipage\}").Any(m => m.Groups[1].Value.Contains(@"\begin{", StringComparison.Ordinal))
+        || Regex.Matches(body, @"\\begin\{(itemize|enumerate|description)\}([\s\S]*?)\\end\{\1\}")
+            .Any(m => Regex.IsMatch(m.Groups[2].Value, @"\\begin\{(?:align|equation|gather|multline|flalign|alignat)\*?\}|\\\[|\$\$"));
+
+    // Scripts Lilia compiles with XeLaTeX (Chinese, Japanese, Korean) or LuaLaTeX (Arabic, Hebrew, Cyrillic, Greek, Indic,
+    // Thai…; Latin with marks pdflatex can't print is decided later by the export) rather than pdflatex.
+    private static readonly Regex CjkScript = new(@"[\u1100-\u11FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]", RegexOptions.Compiled);
+    private static readonly Regex OtherScript = new(@"[\u0400-\u052F\u0590-\u08FF\u0900-\u0DFF\u0E00-\u0E7F\uFB1D-\uFDFF\uFE70-\uFEFF]", RegexOptions.Compiled);
 
     /// <summary>
     /// Pull CV-style personal-info macros out of the preamble and put them on

@@ -33,12 +33,31 @@ public static class UnicodeFacesText
     public static bool Needs(char c) =>
         c is >= '\u0400' and <= '\u052F'                 // Cyrillic and its supplement
             or >= '\u1C80' and <= '\u1C8F' or >= '\u2DE0' and <= '\u2DFF' or >= '\uA640' and <= '\uA69F'
-        || (c is >= '\u0370' and <= '\u03FF' or >= '\u1F00' and <= '\u1FFF') && char.IsLetter(c) && !Shimmed.Contains(c);
+        || (c is >= '\u0370' and <= '\u03FF' or >= '\u1F00' and <= '\u1FFF') && char.IsLetter(c) && !Shimmed.Contains(c)
+        // A combining mark left after composing (x́, a mark on a letter with no precomposed form), or a Latin letter T1
+        // doesn't have (ọ, ǹ): the import writes them as characters since 4 Dec 2026 (the tester's stress batch: \'{x},
+        // \textcombining…, ^^^^0301 stayed raw), and pdflatex can't print them.
+        || c is >= '\u0300' and <= '\u036F'
+        || (c is >= '\u0180' and <= '\u024F' or >= '\u1E00' and <= '\u1EFF') && char.IsLetter(c) && !PdflatexLatin.Contains(c);
+
+    /// <summary>The letters of Latin Extended-B and Additional pdflatex prints from UTF-8 with T1 (t1enc.dfu), as TextAccents.</summary>
+    private static readonly HashSet<char> PdflatexLatin =
+    [
+        'Ǎ', 'ǎ', 'Ǐ', 'ǐ', 'Ǒ', 'ǒ', 'Ǔ', 'ǔ', 'Ǧ', 'ǧ', 'Ǩ', 'ǩ',
+        'Ǫ', 'ǫ', 'ǰ', 'Ǵ', 'ǵ', 'Ȳ', 'ȳ', 'Ḃ', 'ḃ', 'ḍ', 'Ḟ', 'ḟ',
+        'Ḡ', 'ḡ', 'ḥ', 'Ḱ', 'ḱ', 'ḷ', 'ṃ', 'ṅ', 'ṇ', 'ṛ', 'ṣ', 'ṭ',
+        'Ẏ', 'ẏ', 'Ẑ', 'ẑ', 'Ỳ', 'ỳ',
+    ];
 
     public static bool Contains(string? text)
     {
         if (string.IsNullOrEmpty(text)) return false;
+        var quick = false;
         foreach (var c in text)
+            if (Needs(c)) { quick = true; break; }
+        if (!quick) return false;
+        // Composed as the export composes it: e + U+0301 is é, which pdflatex prints.
+        foreach (var c in text.Normalize(System.Text.NormalizationForm.FormC))
             if (Needs(c)) return true;
         return false;
     }

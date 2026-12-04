@@ -1,0 +1,26 @@
+% Synthetic fixture (Lilia, 4 Dec 2026): the tester's stress batch, a remark holding a minipage holding an
+% enumerate holding an align, and a title with $\times$. No real text.
+\documentclass{article}
+\usepackage{amsmath,amsthm}
+\newtheorem{remark}{Remark}
+\title{A $200 \times 12$ table}
+\begin{document}
+\maketitle
+\section{Nested}
+\begin{remark}\label{rem:nested}
+Before the box.
+\begin{minipage}{0.8\textwidth}
+\begin{enumerate}
+\item First, the identity
+\begin{align}
+a + b &= c \label{eq:first}\\
+c - b &= a
+\end{align}
+\item Second, a plain item.
+\end{enumerate}
+\end{minipage}
+After the box.
+\end{remark}
+
+See Remark~\ref{rem:nested} and \eqref{eq:first}.
+\end{document}

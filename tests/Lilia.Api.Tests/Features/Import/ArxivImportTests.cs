@@ -519,7 +519,8 @@ public class ArxivImportTests
     [Theory]
     [InlineData(@"\r{a} \r a \u{a} \v{s} \v s \H{o} \c{c} \k{a}", "å å ă š š ő ç ą")]
     [InlineData(@"\`a \'e \'{\i} \^o \""u \~n \=a \.z", "à é í ô ü ñ ā ż")]
-    [InlineData(@"\d{o} \b{o} \t{oo}", @"\d{o} \b{o} \t{oo}")]
+    // Characters too since 4 Dec 2026 (the tester's stress batch); such a document compiles with LuaLaTeX (UnicodeFacesText).
+    [InlineData(@"\d{o} \b{o} \t{oo}", "ọ o\u0331 o\u0361o")]
     [InlineData(@"name\char64 domain, \char""41, \char'101, \char`\}", @"name@domain, A, A, \}")]
     public async Task Text_accents_and_char_are_their_characters_in_the_body(string written, string expected)
     {

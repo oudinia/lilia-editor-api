@@ -23,6 +23,17 @@ internal static class TextAccents
     private static readonly Regex Char = new(
         @"(?<!\\)\\char\s*(?:(?<dec>\d+)|""(?<hex>[0-9A-Fa-f]+)|'(?<oct>[0-7]+)|`\\?(?<chr>[^\s]))\s?", RegexOptions.Compiled);
 
+    private static readonly Regex CombiningCommand = new(@"(?<!\\)\\textcombining(?<name>[a-z]+)\s*\{\s*(?<ch>\p{L})\s*\}", RegexOptions.Compiled);
+
+    // tipa's names for the marks it combines (\textcombiningacuteaccent{x}).
+    private static readonly Dictionary<string, string> CombiningMarks = new(StringComparer.Ordinal)
+    {
+        ["acuteaccent"] = "\u0301", ["graveaccent"] = "\u0300", ["circumflexaccent"] = "\u0302", ["tilde"] = "\u0303",
+        ["macron"] = "\u0304", ["breve"] = "\u0306", ["dotaccent"] = "\u0307", ["diaeresis"] = "\u0308",
+        ["ringabove"] = "\u030A", ["doubleacuteaccent"] = "\u030B", ["caron"] = "\u030C", ["dotbelow"] = "\u0323",
+        ["cedilla"] = "\u0327", ["ogonek"] = "\u0328", ["macronbelow"] = "\u0331", ["tildebelow"] = "\u0330",
+    };
+
     private static readonly Dictionary<char, char> Marks = new()
     {
         ['\''] = '́', ['`'] = '̀', ['^'] = '̂', ['"'] = '̈', ['~'] = '̃', ['='] = '̄',
@@ -30,21 +41,11 @@ internal static class TextAccents
         ['r'] = '̊', ['d'] = '̣', ['b'] = '̱', ['t'] = '͡',
     };
 
-    // The accented letters pdflatex prints from UTF-8 with T1 (t1enc.dfu): Latin-1, Latin Extended-A and these. Any other
-    // (\d{o}, \b{o}, \t{oo}) stays a command in the body, where it compiles.
-    private static readonly HashSet<char> PdflatexExtra =
-    [
-        'Ǎ', 'ǎ', 'Ǐ', 'ǐ', 'Ǒ', 'ǒ', 'Ǔ', 'ǔ', 'Ǧ', 'ǧ', 'Ǩ', 'ǩ',
-        'Ǫ', 'ǫ', 'ǰ', 'Ǵ', 'ǵ', 'Ȳ', 'ȳ', 'Ḃ', 'ḃ', 'ḍ', 'Ḟ', 'ḟ',
-        'Ḡ', 'ḡ', 'ḥ', 'Ḱ', 'ḱ', 'ḷ', 'ṃ', 'ṅ', 'ṇ', 'ṛ', 'ṣ', 'ṭ',
-        'Ẏ', 'ẏ', 'Ẑ', 'ẑ', 'Ỳ', 'ỳ',
-    ];
-
     /// <summary>
     /// <paramref name="text"/> with its accents and <c>\char</c>s as characters. A brace from <c>\char</c> comes back escaped
-    /// (<c>\{</c>), as do <c>&amp; % # _ $</c>. With <paramref name="keep"/> (the body), an accent pdflatex can't print as a
-    /// character, or a <c>\char</c> that isn't a plain one, goes through it as LaTeX to set aside; without it (the title
-    /// block's author text, read by TitleAuthors), every accent is a character.
+    /// (<c>\{</c>), as do <c>&amp; % # _ $</c>. Every accent is a character (4 Dec 2026: one pdflatex can't print, \d{o}, was
+    /// kept as LaTeX; a document holding such a character is compiled with LuaLaTeX now). With <paramref name="keep"/> (the
+    /// body), a <c>\char</c> that isn't a plain one goes through it as LaTeX to set aside.
     /// </summary>
     public static string Resolve(string text, Func<string, string>? keep = null)
     {
@@ -65,6 +66,12 @@ internal static class TextAccents
                 _ => m.Value,
             };
         });
+        // TeX's ^^^^0301 (four hex digits, XeTeX and LuaTeX's way of writing any character) and tipa's
+        // \textcombining…{x}: the character, and the letter with its mark (4 Dec 2026, the tester's stress batch).
+        text = Regex.Replace(text, @"\^\^\^\^([0-9a-fA-F]{4})", m => ((char)Convert.ToInt32(m.Groups[1].Value, 16)).ToString());
+        text = CombiningCommand.Replace(text, m => CombiningMarks.TryGetValue(m.Groups["name"].Value, out var mark)
+            ? (m.Groups["ch"].Value + mark).Normalize(NormalizationForm.FormC)
+            : m.Value);
         // Innermost first: \~{\^e} is ê, then ễ.
         for (var pass = 0; pass < 3; pass++)
         {
@@ -79,8 +86,9 @@ internal static class TextAccents
                 var composed = mark == 't'
                     ? letters[0] + "͡" + letters[1]
                     : (letters + Marks[mark]).Normalize(NormalizationForm.FormC);
-                var printable = composed.Length == 1 && (composed[0] is >= 'À' and <= 'ſ' || PdflatexExtra.Contains(composed[0]));
-                return printable || keep is null ? composed : keep($@"\{mark}{{{written}}}");
+                // As the character, whatever pdflatex can print (4 Dec 2026, the tester's stress batch: \'{x} and \d{o} stayed
+                // raw): a document holding one pdflatex can't print is compiled with LuaLaTeX (UnicodeFacesText).
+                return composed;
             });
             if (text == before) break;
         }
