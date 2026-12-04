@@ -15,6 +15,13 @@ public interface IEmailService
     Task SendAccountEmailAsync(string to, string subject, string htmlBody, string? textBody = null) =>
         SendEmailAsync(to, subject, htmlBody, textBody);
     /// <summary>
+    /// A message from the support form to the support inbox (launch-bot #308, 4 Dec 2026), with Reply-To set to the
+    /// person so the inbox's Reply reaches them. <paramref name="logSubject"/> is what the email log keeps (the topic,
+    /// not their words). Test doubles that don't care get the plain send.
+    /// </summary>
+    Task SendSupportRequestAsync(string to, string replyTo, string subject, string htmlBody, string textBody, string logSubject, string? triggeredBy) =>
+        SendEmailAsync(to, subject, htmlBody, textBody);
+    /// <summary>
     /// Welcome to Lilia (17 Oct design), in the person's language: once per account (OnboardingService).
     /// <paramref name="fromConnector"/>: the account began in an AI app's connect flow (1 Dec 2026), so the email
     /// gives three example requests to ask that app, and the editor's link as a second line.
