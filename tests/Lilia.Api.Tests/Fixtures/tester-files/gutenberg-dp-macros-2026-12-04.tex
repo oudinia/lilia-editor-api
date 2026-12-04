@@ -1,0 +1,213 @@
+% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% %
+%                                                                         %
+% The Free Library eBook of A Short Course in Change, by B. Sample        %
+%                                                                         %
+% Title: A Short Course in Change                                         %
+% Author: B. Sample                                                       %
+% Release Date: December 4, 2026 [EBook #99998]                           %
+%                                                                         %
+% *** START OF THIS FREE LIBRARY EBOOK A SHORT COURSE IN CHANGE ***       %
+%                                                                         %
+% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% %
+%
+% Synthetic fixture (Lilia, 4 Dec 2026): the macros a proofreaders' team's
+% LaTeX book uses, after the tester's retest of a real one (Calculus Made
+% Easy): \phantomsection\pdfbookmark, \TNote, \Chapter, \Section,
+% \Paragraph, \Pagelabel, \DPtypo, \DPnote, \ibar, \stretchyspace, PGtext,
+% \ifthenelse{\boolean{ForPrinting}}, a publisher's mark image that isn't
+% uploaded, and a size switch before small capitals. No real book's text.
+
+\def\ebook{99998}
+\documentclass[12pt,oneside]{book}[2005/09/16]
+
+\usepackage[utf8]{inputenc}[2006/05/05]
+\usepackage{ifthen}[2001/05/26]
+\usepackage{amsmath}[2000/07/18]
+\usepackage{amssymb}[2002/01/22]
+\usepackage{alltt}[1997/06/16]
+\usepackage{graphicx}[1999/02/16]
+\usepackage{calc}[2005/08/06]
+\usepackage{fancyhdr}
+
+\providecommand{\ebook}{00000}
+
+\newenvironment{PGtext}{%
+\begin{alltt}
+\fontsize{9.2}{10.5}\ttfamily\selectfont}%
+{\end{alltt}}
+
+\newboolean{ForPrinting}
+%\setboolean{ForPrinting}{true}
+
+\ifthenelse{\boolean{ForPrinting}}{%
+  \newcommand{\HLinkColor}{black}%
+  \newcommand{\PDFPageLayout}{TwoPageRight}%
+  \newcommand{\TransNote}{Transcriber's Note}%
+  \newcommand{\TransNoteText}{%
+    Minor typographical corrections have been made.
+    This ebook is optimized for printing.
+  }%
+}{%
+  \newcommand{\HLinkColor}{blue}%
+  \newcommand{\PDFPageLayout}{SinglePage}%
+  \newcommand{\TransNote}{Transcriber's Note}%
+  \newcommand{\TransNoteText}{%
+    Minor typographical corrections have been made.
+    This ebook is optimized for screen viewing.
+  }%
+}
+
+\usepackage[pdftex,
+  hyperfootnotes=false,
+  pdftitle={The Free Library eBook \#\ebook: A Short Course in Change},
+  pdfauthor={B. Sample},
+  pdfstartview=Fit,
+  pdfpagelayout=\PDFPageLayout,
+  bookmarksopen=true,
+  colorlinks=true,
+  linkcolor=\HLinkColor]{hyperref}[2007/02/07]
+
+%%%% Corrections and notes %%%%
+\newcommand{\DPtypo}[2]{#2}
+\newcommand{\DPnote}[1]{}
+\newcommand{\TNote}[1]{%
+  \ifthenelse{\boolean{ForPrinting}}{}{\textit{[#1]}}%
+}
+
+%%%% Sectional units %%%%
+\newcommand{\ChapHead}[1]{\section*{\centering\normalfont\large\MakeUppercase{#1}}}
+\newcommand{\Chapter}[2][]{%
+  \clearpage\fancyhf{}\cleardoublepage\phantomsection
+  \ifthenelse{\equal{#1}{}}{%
+    \addcontentsline{toc}{chapter}{#2}%
+  }{%
+    \addcontentsline{toc}{chapter}{#1}%
+  }%
+  \chapter*{#2}%
+}
+\newcommand{\Section}[1]{\subsection*{\centering\normalfont\scshape #1}}
+\newcommand{\Paragraph}[1]{\paragraph*{#1}}
+\newcommand{\Pagelabel}[1]{\phantomsection\label{page:#1}}
+\newcommand{\Pageref}[1]{\pageref{page:#1}}
+
+%%%% Maths wrappers (the shapes the tester's slices broke on: "Missing \begin{document}. l.477 }{}",
+%%%% "File ended while scanning use of \BindMath") %%%%
+\newcommand{\BindMath}[1]{\mbox{$\displaystyle #1$}}
+\ifthenelse{\boolean{ForPrinting}}{\newcommand{\Xsep}{a}}{\newcommand{\Xsep}{b}}
+\providecommand{\Hint}[2][]{\ifthenelse{\equal{#1}{}}{\textit{#2}}{\textit{#1: #2}}}
+\newcommand{\Binding}[2]{\ifthenelse{\boolean{ForPrinting}}{\mbox{$#1$}}{\mbox{$#2$}}}
+\newcommand{\Deep}[1]{\ifthenelse{\boolean{ForPrinting}}{\mbox{\textbf{\emph{#1}}}}{#1}}%
+\providecommand{\PadTo}[3][]{#2}
+
+%%%% Symbols and spacing %%%%
+\newcommand{\ibar}{\ensuremath{\bar{\imath}}}
+\newcommand{\stretchyspace}{\spaceskip0.5em plus 0.5em minus 0.25em}
+\newcommand{\dd}{\,d}
+
+\begin{document}
+
+\pagestyle{empty}
+\pagenumbering{alph}
+\phantomsection
+\pdfbookmark[-1]{Front Matter}{Front Matter}
+
+%%%% PG BOILERPLATE %%%%
+\phantomsection
+\pdfbookmark[0]{PG Boilerplate}{Free Library Boilerplate}
+
+\begin{center}
+\begin{minipage}{\textwidth}
+\small
+\begin{PGtext}
+The Free Library eBook of A Short Course in Change, by B. Sample
+
+Title: A Short Course in Change
+
+Author: B. Sample
+
+Release Date: December 4, 2026 [EBook #99998]
+
+*** START OF THIS FREE LIBRARY EBOOK A SHORT COURSE IN CHANGE ***
+\end{PGtext}
+\end{minipage}
+\end{center}
+\clearpage
+
+%%%% Credits and transcriber's note %%%%
+\begin{center}
+\begin{minipage}{\textwidth}
+\begin{PGtext}
+Produced by volunteers of a proofreading team.
+\end{PGtext}
+\end{minipage}
+\end{center}
+\vfill
+
+\begin{minipage}{0.85\textwidth}
+\small
+\phantomsection
+\pdfbookmark[0]{Transcriber's Note}{Transcriber's Note}
+\subsection*{\centering\normalfont\scshape%
+\normalsize\MakeLowercase{\TransNote}}%
+
+\raggedright
+\TransNoteText
+\end{minipage}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%% FRONT MATTER %%%%%%%%%%%%%%%%%%%%%%%%%%
+\frontmatter
+\pagenumbering{roman}
+
+\begin{center}
+\includegraphics[width=1in]{./images/pubmark.pdf}
+
+{\Large A SHORT COURSE IN CHANGE}\\[2ex]
+\normalsize\textsc{Those who change} \\
+{\normalsize THOSE WHO CHANGE LITTLE}\\
+\normalsize THOSE WHO CHANGE MUCH\\
+\small BY B. SAMPLE
+\end{center}
+
+\ChapHead{Preface}
+\normalsize THOSE who read this book are asked to begin at the beginning.
+
+\mainmatter
+\pagenumbering{arabic}
+\pagestyle{plain}
+
+\phantomsection
+\pdfbookmark[0]{Prologue}{Prologue}
+\Chapter{Prologue}
+\Pagelabel{1}
+\stretchyspace
+To grow a little is to change by $dx$; then $y = x^2$ grows by
+$2x\dd x + (dx)^2$, a \DPtypo{smal}{small} part.\DPnote{** No change.}
+The bar over \ibar\ is drawn.\TNote{A word was missing here and has been added.}
+
+\Section{Of Small Things}
+Small things are small. See page~\Pageref{1}. Bound: \BindMath{x^2 + y^2}, \Binding{a}{b}, \Deep{deep}, \Hint{look},
+\Hint[Note]{look again}, \PadTo{padded}{x}{y} and \Xsep.
+
+\Paragraph{A note.} A paragraph with its own heading.
+
+\Chapter[On Small Quantities]{Chapter I.\\ On Small Quantities}
+\Pagelabel{2}
+\[
+\frac{dy}{dx} = 2x.
+\]
+
+\backmatter
+\cleardoublepage
+\phantomsection
+\pdfbookmark[-1]{Back Matter}{Back Matter}
+\pdfbookmark[0]{License}{License}
+
+\begin{PGtext}
+End of the Free Library eBook of A Short Course in Change, by B. Sample
+
+THE FULL LICENCE
+
+By using or distributing this work you agree to comply with all the terms
+of the Library's licence, available with this file.
+\end{PGtext}
+\end{document}

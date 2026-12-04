@@ -1,0 +1,73 @@
+% Synthetic fixture (Lilia, 4 Dec 2026): the shape of an arXiv note in amsart after the tester's retest of a real one:
+% maths in the title, an author whose affiliation is written in \author with \\, the paper's own operators
+% (\DeclareMathOperator{\rad}{rad}) used in the abstract, theorem kinds, and the AMS front matter commands.
+% No real paper's text.
+\documentclass[11pt]{amsart}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{hyperref}
+
+\DeclareMathOperator{\rad}{rad}
+\newcommand{\N}{\mathbb{N}}
+\newcommand{\abs}[1]{\left|#1\right|}
+
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{conjecture}[theorem]{Conjecture}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+\numberwithin{equation}{section}
+
+\title[Small radicals]{On $abc$ triples with small radical}
+\author{Ada Example\\Department of Mathematics\\Example University}
+\email{ada@example.org}
+\author{Ben Sample}
+\address{Institute of Samples, Sampleville}
+\curraddr{Elsewhere Institute, Elsewhere}
+\email{ben@example.org}
+\urladdr{https://example.org/~ben}
+\dedicatory{To a teacher.}
+\subjclass[2020]{Primary 11D75; Secondary 11J25}
+\keywords{abc conjecture, radical}
+\date{December 4, 2026}
+
+\begin{abstract}
+For coprime $a + b = c$ we bound $c$ in terms of $\rad(abc)$, where $\rad(n)$ is the product of the primes dividing $n$.
+\end{abstract}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}\label{sec:intro}
+Let $a, b, c \in \N$ be coprime with $a + b = c$ and $\abs{a} \le c$.
+
+\begin{conjecture}\label{conj:abc}
+For every $\varepsilon > 0$, $c < \rad(abc)^{1+\varepsilon}$ for all but finitely many triples.
+\end{conjecture}
+
+\begin{definition}\label{def:quality}
+The quality of a triple is $q = \log c / \log \rad(abc)$.
+\end{definition}
+
+\begin{equation}\label{eq:quality}
+q(a,b,c) = \frac{\log c}{\log \rad(abc)}.
+\end{equation}
+
+\begin{theorem}\label{thm:main}
+By Conjecture~\ref{conj:abc} and \eqref{eq:quality}, $q < 2$ for all but finitely many triples.
+\end{theorem}
+
+\begin{proof}
+See Section~\ref{sec:intro}.
+\end{proof}
+
+\begin{remark}
+Nothing more.
+\end{remark}
+
+\begin{thebibliography}{9}
+\bibitem{masser} D. Masser, \emph{Open problems}, 1985.
+\end{thebibliography}
+\end{document}

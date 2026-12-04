@@ -37,6 +37,7 @@ public static class GutenbergBook
     /// </summary>
     public static string Prepare(string body, ImportDocument document, bool chapters)
     {
+        body = ProofreadersMacros(body);
         var texts = new List<string>();
         body = PgText.Replace(body, m =>
         {
@@ -63,7 +64,97 @@ public static class GutenbergBook
         return body.TrimEnd() + section;
     }
 
-    private static readonly Regex HeadingCommand = new(@"\\(chapter|section|subsection|subsubsection)(\*?)\s*\{\s*#([1-9])\s*\}", RegexOptions.Compiled);
+    // The heading around one argument, the argument possibly after size and shape switches or in one wrapper:
+    // \subsection*{\centering\normalfont\scshape #1}, \section*{\centering\large\MakeUppercase{#1}} (a proofreaders' team's
+    // \Section and chapter heads; they stayed in the text as raw macros, 4 Dec 2026).
+    private static readonly Regex HeadingCommand = new(
+        @"\\(chapter|section|subsection|subsubsection|paragraph)(\*?)\s*\{\s*(?:\\[A-Za-z]+\*?\s*|%[^\n]*\n\s*)*(?:\\[A-Za-z]+\s*\{\s*#([1-9])\s*\}|#([1-9]))\s*\}",
+        RegexOptions.Compiled);
+
+    /// <summary>The argument a heading command takes from its macro (either form of <see cref="HeadingCommand"/>).</summary>
+    private static int ArgumentOf(Match m) => int.Parse(m.Groups[3].Success ? m.Groups[3].Value : m.Groups[4].Value);
+
+    /// <summary>
+    /// The macros a proofreaders' team's LaTeX book writes for its readers' sake (4 Dec 2026, the tester's retest of a real
+    /// one): <c>\DPtypo{as printed}{corrected}</c> is the correction, <c>\DPnote{…}</c> the team's note to itself (it prints
+    /// nothing), <c>\TNote{…}</c> the transcriber's note to the reader (a footnote here; it was a raw block),
+    /// <c>\phantomsection</c> and <c>\pdfbookmark[n]{…}{…}</c> the PDF's own bookmarks (Lilia's export makes them; they
+    /// were paragraphs starting "\phantomsection").
+    /// </summary>
+    internal static string ProofreadersMacros(string body)
+    {
+        body = ReplaceCommand(body, "DPtypo", 2, args => args[1]);
+        body = ReplaceCommand(body, "DPnote", 1, _ => "");
+        body = ReplaceCommand(body, "TNote", 1, args => $@"\footnote{{{args[0].Trim()}}}");
+        // \phantomsection first: written against the bookmark (\phantomsection\pdfbookmark{…}{…}), it was glued to the text
+        // after it once the bookmark went ("\phantomsectionBefore.", read as an unknown command). A command left right before
+        // a removed one keeps a space after it for the same reason.
+        body = Regex.Replace(body, @"\\phantomsection(?![A-Za-z@])[ \t]*\n?", m => GluedToCommand(body, m.Index) ? " " : "");
+        body = Regex.Replace(body, @"\\pdfbookmark\s*(?:\[[^\]]*\])?\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\{(?:[^{}]|\{[^{}]*\})*\}[ \t]*\n?",
+            m => GluedToCommand(body, m.Index) ? " " : "");
+        return body;
+    }
+
+    /// <summary><c>\texorpdfstring{TeX}{plain}</c> as its TeX: the plain text is for the PDF's bookmarks only.</summary>
+    internal static string TexOrPdfString(string body) =>
+        body.Contains(@"\texorpdfstring", StringComparison.Ordinal) ? ReplaceCommand(body, "texorpdfstring", 2, args => args[0]) : body;
+
+    /// <summary>
+    /// The uses of a preamble macro that places an image (<c>\newcommand{\Graphic}[2]{\includegraphics[width=#2]{images/#1}}</c>)
+    /// expanded to what it places, so the import reads the image; read as an unknown command, its name went and its
+    /// arguments stayed as text ("010.png{x}"). Macros of up to three arguments without an optional one.
+    /// </summary>
+    public static string ExpandImageMacros(string body, string source)
+    {
+        var preambleEnd = LatexDefinitions.DocumentStart(source);
+        if (preambleEnd < 0 || !source[..preambleEnd].Contains(@"\includegraphics", StringComparison.Ordinal)) return body;
+        foreach (Match d in Regex.Matches(source[..preambleEnd], @"\\(?:re)?newcommand\*?\s*\{?\\(?<name>[A-Za-z]+)\}?\s*(?:\[(?<n>[0-3])\])?\s*\{"))
+        {
+            var open = d.Index + d.Length - 1;
+            var close = ThesisClass.CloseOf(source, open);
+            if (close < 0) continue;
+            var definition = source[(open + 1)..close];
+            if (!definition.Contains(@"\includegraphics", StringComparison.Ordinal)) continue;
+            var n = d.Groups["n"].Success ? int.Parse(d.Groups["n"].Value) : 0;
+            body = ReplaceCommand(body, d.Groups["name"].Value, n, args =>
+            {
+                var expanded = definition;
+                for (var k = 0; k < args.Count; k++) expanded = expanded.Replace("#" + (k + 1), args[k]);
+                return expanded;
+            });
+        }
+        return body;
+    }
+
+    /// <summary>Whether the text right before <paramref name="at"/> ends in a control word (\normalsize), which a letter would extend.</summary>
+    private static bool GluedToCommand(string text, int at) => at > 0 && Regex.IsMatch(text[..at], @"\\[A-Za-z@]+$");
+
+    /// <summary>Each use of <c>\name{…}…</c> with <paramref name="n"/> braced arguments, read balanced, replaced.</summary>
+    private static string ReplaceCommand(string body, string name, int n, Func<List<string>, string> with)
+    {
+        var sb = new StringBuilder(body.Length);
+        var at = 0;
+        foreach (Match m in Regex.Matches(body, @"\\" + name + @"(?![A-Za-z@])"))
+        {
+            if (m.Index < at) continue;
+            var i = m.Index + m.Length;
+            var args = new List<string>();
+            for (var k = 0; k < n; k++)
+            {
+                while (i < body.Length && char.IsWhiteSpace(body[i])) i++;
+                if (i >= body.Length || body[i] != '{') break;
+                var close = ThesisClass.CloseOf(body, i);
+                if (close < 0) break;
+                args.Add(body[(i + 1)..close]);
+                i = close + 1;
+            }
+            if (args.Count != n) continue;
+            sb.Append(body, at, m.Index - at).Append(with(args));
+            at = i;
+        }
+        sb.Append(body, at, body.Length - at);
+        return sb.ToString();
+    }
 
     /// <summary>
     /// The source's own heading macros, used as the heading they make (3 Dec 2026): <c>\newcommand{\Chapter}[2][]{…
@@ -73,7 +164,7 @@ public static class GutenbergBook
     /// </summary>
     public static string ExpandHeadingMacros(string body, string source)
     {
-        var preambleEnd = source.IndexOf(@"\begin{document}", StringComparison.Ordinal);
+        var preambleEnd = LatexDefinitions.DocumentStart(source);
         if (preambleEnd < 0) return body;
         var defs = Regex.Matches(source[..preambleEnd],
             @"\\(?:re)?newcommand\*?\s*\{?\\(?<name>[A-Za-z]+)\}?\s*(?:\[(?<n>[1-3])\])?\s*(?<opt>\[[^\]]*\])?\s*\{");
@@ -86,7 +177,7 @@ public static class GutenbergBook
             var heads = HeadingCommand.Matches(definition).ToList();
             if (heads.Count == 0 || heads.Select(h => h.Groups[1].Value + h.Groups[2].Value).Distinct().Count() != 1) continue;
             var n = d.Groups["n"].Success ? int.Parse(d.Groups["n"].Value) : 0;
-            var arg = heads.Max(h => int.Parse(h.Groups[3].Value));
+            var arg = heads.Max(ArgumentOf);
             if (arg > n) continue;
             var hasOptional = d.Groups["opt"].Success;
             var command = "\\" + heads[0].Groups[1].Value + heads[0].Groups[2].Value;

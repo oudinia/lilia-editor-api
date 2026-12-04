@@ -81,11 +81,20 @@ public static partial class PublisherFrontMatterReader
                 // printed its number as text (launch-bot #143 retest, 18 Nov 2026).
                 var orcid = notes ? OrcidIn(arg, opt) : null;
                 var bare = notes ? OrcidCommand().Replace(RemoveCommand(arg, "thanks"), "") : arg;
+                // An affiliation written in \author itself, after \\ (\author{Ada Example\\Department of Mathematics\\Example
+                // University}, amsart as arXiv papers write it): the lines are the author's, not part of the name, which
+                // read "Ada Example Department of Mathematics Example University" (the tester's retest, 4 Dec 2026).
+                var nameLines = new List<string>();
+                if (notes && Split(bare, "\\\\").ToList() is { Count: > 1 } parts)
+                {
+                    bare = parts[0];
+                    nameLines = parts.Skip(1).Select(Clean).Where(l => l.Length > 0).ToList();
+                }
                 var name = Clean(bare);
                 if (orcid is not null) name += $@"\orcidlink{{{orcid}}}";
                 if (notes && authors.Count == 0) name += string.Concat(titleNotes.Select(n => $@"\thanks{{{n}}}"));
                 if (notes) name += string.Concat(Commands(arg, "thanks").Select(t => $@"\thanks{{{CleanNote(t.Arg)}}}"));
-                authors.Add(new Author(name, []));
+                authors.Add(new Author(name, nameLines));
                 continue;
             }
             // The paper's own note, a \thanks after \title and before the first \author (amsart: funding, a preliminary
@@ -510,7 +519,8 @@ public static partial class PublisherFrontMatterReader
             if (s[i] == '{') depth++;
             else if (s[i] == '}') depth--;
             else if (depth == 0 && string.CompareOrdinal(s, i, sep, 0, sep.Length) == 0
-                && (sep[0] != '\\' || i + sep.Length >= s.Length || !char.IsLetter(s[i + sep.Length])))
+                // A command separator (\and) only where the command ends; \\ ends where it is ("Example\\Department").
+                && (sep[0] != '\\' || !char.IsLetter(sep[^1]) || i + sep.Length >= s.Length || !char.IsLetter(s[i + sep.Length])))
             {
                 parts.Add(s[start..i]);
                 i += sep.Length - 1;

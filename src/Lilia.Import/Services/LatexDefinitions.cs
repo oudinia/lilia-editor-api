@@ -101,7 +101,7 @@ public static class LatexDefinitions
         bool Inside(int pos) => found.Any(f => pos >= f.Start && pos < f.Start + f.Length);
 
         // Switches in the preamble, at the top level: kept whole, with what they define.
-        var preambleEnd = source.IndexOf(@"\begin{document}", StringComparison.Ordinal);
+        var preambleEnd = DocumentStart(source);
         if (preambleEnd > 0)
         {
             var depth = Depths(source, preambleEnd);
@@ -304,6 +304,24 @@ public static class LatexDefinitions
             else if (!AfterNewif(s, m.Index) && IsTexIf(m.Groups[1].Value, s, limit)) depth++;
         }
         return null;
+    }
+
+    /// <summary>
+    /// Where the document's body begins: the first <c>\begin{document}</c> outside a comment, or -1. A preamble comment that
+    /// names it ("% … before \begin{document}") ended the preamble there: the switches and definitions after it were read
+    /// one by one, both branches of an \ifthenelse came out ("Command \Xsep already defined") and the rest spilled ("Missing
+    /// \begin{document}", the tester's Gutenberg slices, 4 Dec 2026).
+    /// </summary>
+    public static int DocumentStart(string source)
+    {
+        if (string.IsNullOrEmpty(source)) return -1;
+        var at = 0;
+        while ((at = source.IndexOf(@"\begin{document}", at, StringComparison.Ordinal)) >= 0)
+        {
+            if (!InComment(source, at)) return at;
+            at += 1;
+        }
+        return -1;
     }
 
     private static bool InComment(string s, int pos)

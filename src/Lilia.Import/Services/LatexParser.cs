@@ -998,7 +998,7 @@ public class LatexParser : ILatexParser
         // to print at \maketitle: both were dropped, as only the body was read (launch-bot #232, 19 Nov 2026). The abstract goes
         // first in the body (the document's abstract block), unless the body has its own; the keywords become the title's,
         // unless the publisher front matter set them.
-        if (options.OnlyDocumentContent && content.IndexOf(@"\begin{document}", StringComparison.Ordinal) is var bodyAt and > 0)
+        if (options.OnlyDocumentContent && LatexDefinitions.DocumentStart(content) is var bodyAt and > 0)
         {
             var preamble = Regex.Replace(content[..bodyAt], @"(?<!\\)%[^\n]*", "");
             if (!Regex.IsMatch(documentContent, @"\\begin\{abstract\}")
@@ -1013,6 +1013,15 @@ public class LatexParser : ILatexParser
         // The source's own heading macros (\Chapter[short]{long} built on \chapter*) read as the heading they make, and a
         // Project Gutenberg book's header, credits and licence (PGtext) moved to one section at the end (3 Dec 2026).
         documentContent = GutenbergBook.ExpandHeadingMacros(documentContent, content);
+        // The tester's Gutenberg slices (4 Dec 2026), whatever the source: \iffalse … \fi is dead code (a book's commented-out
+        // contents came in as raw blocks with paragraphs between); \texorpdfstring{TeX}{plain} is its TeX (a heading read
+        // "The abcabc conjecture"); \phantomsection and \pdfbookmark are the PDF's bookmarks ("\phantomsection
+        // Boilerplate{Boilerplate}"); a macro of the preamble that places an image (\Graphic{010.png}{x}) is what it
+        // places, not its arguments as text.
+        documentContent = DeadCode(documentContent, document);
+        documentContent = GutenbergBook.TexOrPdfString(documentContent);
+        documentContent = GutenbergBook.ProofreadersMacros(documentContent);
+        documentContent = GutenbergBook.ExpandImageMacros(documentContent, content);
         if (GutenbergBook.Is(documentContent))
             documentContent = GutenbergBook.Prepare(documentContent, document,
                 Lilia.Core.Models.HeadingCommands.HasChapters(document.Metadata.DocumentClass) || Regex.IsMatch(documentContent, @"\\chapter\*?\s*[\[{]"));
@@ -2892,9 +2901,16 @@ public class LatexParser : ILatexParser
                     // the section's first paragraph vanished, and every \ref to the
                     // section dangled.
                     var afterSection = remaining[(firstMatch.match.Index + firstMatch.match.Length)..];
-                    var sectionLabel = Regex.Match(afterSection, @"^\s*\\label\{([^}]+)\}");
+                    // After the title, a book's headings often set a mark or an index entry first
+                    // (\chapter{Intro}\markboth{…}{…}\label{ch:intro}): the \label is still the heading's. A \label written
+                    // inside the title is the heading's too (\chapter{Intro\label{ch:intro}}): it stayed in the title, raw,
+                    // and \ref{ch:intro} printed as typed (the tester's book, 4 Dec 2026).
+                    var sectionLabel = HeadingLabelAfter.Match(afterSection);
                     if (sectionLabel.Success) consumedAfterMatch = sectionLabel.Length;
-                    var sectionTitle = NormaliseInlineCommands(firstMatch.match.Groups[2].Value);
+                    var rawTitle = firstMatch.match.Groups[2].Value;
+                    string? labelInTitle = null;
+                    rawTitle = Regex.Replace(rawTitle, @"\s*\\label\{([^}]+)\}", m => { labelInTitle ??= m.Groups[1].Value.Trim(); return ""; });
+                    var sectionTitle = NormaliseInlineCommands(rawTitle);
                     // A class Lilia doesn't know whose body has \chapter reads as a chapter class (ImportMetadata.UsesChapters).
                     var documentClass = !Lilia.Core.Models.HeadingCommands.HasChapters(document.Metadata.DocumentClass) && document.Metadata.UsesChapters
                         ? "report"
@@ -2912,7 +2928,7 @@ public class LatexParser : ILatexParser
                             Order = elementOrder++,
                             Level = level,
                             Text = sectionTitle,
-                            Label = sectionLabel.Success ? sectionLabel.Groups[1].Value.Trim() : null,
+                            Label = sectionLabel.Success ? sectionLabel.Groups["key"].Value.Trim() : labelInTitle,
                             Numbered = !sectionStarred,
                         });
                     }
@@ -3510,6 +3526,46 @@ public class LatexParser : ILatexParser
 
     /// <summary>The Details of a missing \input / \include warning (DiagnosticMapper: missing_asset).</summary>
     public const string MissingIncludedFile = "missing included file";
+
+    /// <summary>
+    /// Every <c>\iffalse … \fi</c> of the body dropped, the conditionals inside it counted (a <c>\ifthenelse</c> is not one),
+    /// with a note saying how many.
+    /// </summary>
+    private static string DeadCode(string body, ImportDocument document)
+    {
+        if (!body.Contains(@"\iffalse", StringComparison.Ordinal)) return body;
+        var sb = new System.Text.StringBuilder(body.Length);
+        var at = 0;
+        var dropped = 0;
+        foreach (Match start in Regex.Matches(body, @"\\iffalse(?![A-Za-z@])"))
+        {
+            if (start.Index < at) continue;
+            var depth = 0;
+            var end = -1;
+            foreach (Match t in Regex.Matches(body[start.Index..], @"\\(?:if(?!thenelse)[A-Za-z@]*|fi)(?![A-Za-z@])"))
+            {
+                depth += t.Value == @"\fi" ? -1 : 1;
+                if (depth == 0) { end = start.Index + t.Index + t.Length; break; }
+            }
+            if (end < 0) break;
+            sb.Append(body, at, start.Index - at);
+            at = end;
+            dropped++;
+        }
+        if (dropped == 0) return body;
+        sb.Append(body, at, body.Length - at);
+        document.Warnings.Add(new ImportWarning(ImportWarningType.FormattingLost,
+            $"Left out {dropped} \\iffalse … \\fi part{(dropped == 1 ? "" : "s")}: LaTeX never prints them."));
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// A heading's <c>\label</c> after its title, past the marks a book's heading sets first: <c>\markboth{…}{…}</c>,
+    /// <c>\markright</c>, <c>\index</c>, <c>\phantomsection</c>, <c>\addcontentsline{…}{…}{…}</c>, <c>\thispagestyle</c>.
+    /// </summary>
+    private static readonly Regex HeadingLabelAfter = new(
+        @"^(?:\s*\\(?:markboth\{[^{}]*\}\{[^{}]*\}|markright\{[^{}]*\}|index\{[^{}]*\}|phantomsection\b|addcontentsline\{[^{}]*\}\{[^{}]*\}\{(?:[^{}]|\{[^{}]*\})*\}|thispagestyle\{[^{}]*\}))*\s*\\label\{(?<key>[^}]+)\}",
+        RegexOptions.Compiled);
 
     private static readonly Regex OnlyControlWords = new(@"^(?:\\[A-Za-z@]+\*?(?:\[[^\]]*\])*\s*)+$", RegexOptions.Compiled);
 

@@ -1764,8 +1764,10 @@ public partial class RenderService : IRenderService
         var code = content.TryGetProperty("code", out var c) ? c.GetString() ?? "" : "";
         // {"latex": …} is what an app writes for raw LaTeX; it printed nothing (MCP-84).
         if (string.IsNullOrEmpty(code) && content.TryGetProperty("latex", out var lx) && lx.ValueKind == JsonValueKind.String) code = lx.GetString() ?? "";
-        // Embed blocks are raw code escape hatches — output the code directly
-        return code;
+        // Embed blocks are raw code escape hatches — output the code directly, an image whose file is missing as a
+        // placeholder rather than a stopped PDF (FigureFile.GuardRawIncludes, 4 Dec 2026).
+        var engine = content.TryGetProperty("engine", out var en) && en.ValueKind == JsonValueKind.String ? en.GetString() : null;
+        return string.IsNullOrEmpty(engine) || engine.Equals("latex", StringComparison.OrdinalIgnoreCase) ? FigureFile.GuardRawIncludes(code) : code;
     }
 
     private string RenderAlgorithmToLatex(JsonElement content)
