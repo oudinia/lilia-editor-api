@@ -69,7 +69,7 @@ public sealed class LiliaMcpTools(
         @cite{key}. Lilia turns them into \ref, \eqref and \cite and numbers them.
         get_latex returns the LaTeX Lilia itself emits, which is what compiles; prefer it over LaTeX written from memory.
         For how-to questions about the app, search_help then get_help; link the author to the article's url.
-        whoami says which account and plan this connection uses and the actions left today. When a reply has a usage
+        whoami says which account and plan this connection uses and the connector credits left this month. When a reply has a usage
         line or a plan limit, tell the author what it says.
         """;
 

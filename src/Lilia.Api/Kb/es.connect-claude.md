@@ -10,7 +10,7 @@ keywords: claude claude-code chatgpt grok codex cursor vscode copilot gemini zed
 ---
 # Conecta tu IA a Lilia
 
-El conector de Lilia permite que la aplicación de IA que ya usas trabaje en tus documentos de Lilia: leerlos, escribirlos y editarlos, comprobar que compilan y exportarlos. Conservas tu IA y su suscripción; Lilia cuenta las acciones en tu plan.
+El conector de Lilia permite que la aplicación de IA que ya usas trabaje en tus documentos de Lilia: leerlos, escribirlos y editarlos, comprobar que compilan y exportarlos. Conservas tu IA y su suscripción; Lilia cuenta créditos de conector en tu plan: 10 al mes en Free, 75 en Pro, que se renuevan el día 1 de cada mes (UTC). Leer y escribir texto no cuesta nada.
 
 ## Pasos {#steps}
 1. En tu aplicación de IA, añade un **conector personalizado** (algunas lo llaman servidor MCP) con esta dirección: `https://editor.liliaeditor.com/api/mcp?ref=help`. Los pasos de cada aplicación están abajo.
@@ -90,7 +90,7 @@ Una aplicación que admite servidores MCP remotos con OAuth se conecta con la mi
 ```
 
 ## Prompts listos para usar {#prompts}
-Lilia ofrece a Claude prompts ya preparados: en Claude, haz clic en **+** (o escribe **/**) y elige un prompt de Lilia, luego rellena dos o tres campos. Cada uno hace el trabajo en el menor número de pasos, lo que ahorra tus acciones del día.
+Lilia ofrece a Claude prompts ya preparados: en Claude, haz clic en **+** (o escribe **/**) y elige un prompt de Lilia, luego rellena dos o tres campos. Cada uno hace el trabajo en el menor número de pasos, lo que ahorra tus créditos de conector.
 - **Escribir un artículo**: un título y el tema; Lilia crea el documento con un primer borrador, lo comprueba y te da el PDF.
 - **Dar formato para una revista**: IEEE, ACM, Springer LNCS, Elsevier y otras.
 - **Arreglar lo que no compila**, **Añadir referencias**, **Exportar** (PDF, LaTeX, Overleaf, Word) e **Importar un archivo**.
@@ -108,4 +108,4 @@ Lilia ofrece a Claude prompts ya preparados: en Claude, haz clic en **+** (o esc
 - Los archivos viajan como enlaces, no por la conversación: `export_document` devuelve un enlace de descarga válido 15 minutos (pdf, tex, zip o docx), y `start_import` devuelve una página donde soltar el archivo que se importa; `import_status` sigue su avance.
 - `import_document` recibe un archivo que tiene el asistente (.tex, .md como texto; .docx, .zip, .pdf, .jpg, .png en base64, hasta 10 MB). Un PDF o el escaneo de apuntes a mano se lee en LaTeX en segundo plano: la respuesta es un `importId` para `import_status`. Los PDF y las imágenes usan las páginas PDF mensuales del plan (una imagen cuenta como una).
 - `start_bulk_import` convierte varios PDF a la vez (cuadernos escaneados, hasta 50), cada uno en su propio documento, en segundo plano: el asistente envía los PDF que tiene (5 por llamada, 10 MB cada uno) o te da el enlace a la página de carga para los más grandes. `bulk_import_status` dice en qué punto está cada archivo y da su documento cuando termina.
-- `whoami` indica la cuenta y el plan que usa la conexión (un correo enmascarado, nunca la dirección completa), las acciones del conector que quedan hoy, los límites del mes y un enlace a los planes y precios de Lilia. Una respuesta de límite del plan nombra el límite, cuándo se renueva y ese mismo enlace.
+- `whoami` indica la cuenta y el plan que usa la conexión (un correo enmascarado, nunca la dirección completa), los créditos de conector que quedan este mes, los límites del mes y un enlace a los planes y precios de Lilia. Una respuesta de límite del plan nombra el límite, cuándo se renueva y ese mismo enlace.

@@ -21,7 +21,7 @@ keywords: importar subir abrir tex latex zip overleaf word docx epub pdf escaneo
 
 ## PDF y apuntes escaneados {#pdf}
 - Un `.pdf`, o la foto o el escaneo de una página (`.jpg`, `.png`, hasta 10 MB), apuntes de matemáticas a mano incluidos, se lee en LaTeX con un servicio de OCR matemático y luego se revisa como cualquier importación. Compara el resultado con tu página: la escritura a mano se lee bien, pero no a la perfección.
-- Los PDF y los escaneos usan las **páginas PDF** mensuales de tu plan (10 al mes en Free, 100 en Pro): cada página de PDF cuenta como una, y cada imagen también. Lilia las comprueba antes de leer el archivo: una importación rechazada no cuesta nada, y las páginas no cuentan en las acciones del conector del día.
+- Los PDF y los escaneos usan las **páginas PDF** mensuales de tu plan (10 al mes en Free, 100 en Pro): cada página de PDF cuenta como una, y cada imagen también. Lilia las comprueba antes de leer el archivo: una importación rechazada no cuesta nada. Desde una aplicación de IA (el conector), la importación de PDF y escaneos es de Pro y usa también créditos de conector.
 - Desde Claude u otro asistente conectado a Lilia, `import_document` recibe el PDF o la imagen, e `import_status` indica cuándo está listo el documento.
 
 ## Qué significa {#beginner}

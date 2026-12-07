@@ -10,7 +10,7 @@ keywords: claude claude-code chatgpt grok codex cursor vscode copilot gemini zed
 ---
 # Connecter votre IA à Lilia
 
-Le connecteur de Lilia permet à l’application d’IA que vous utilisez déjà de travailler dans vos documents Lilia : les lire, les écrire et les modifier, vérifier qu’ils compilent et les exporter. Vous gardez votre IA et son abonnement ; Lilia compte les actions sur votre offre.
+Le connecteur de Lilia permet à l’application d’IA que vous utilisez déjà de travailler dans vos documents Lilia : les lire, les écrire et les modifier, vérifier qu’ils compilent et les exporter. Vous gardez votre IA et son abonnement ; Lilia compte des crédits de connecteur sur votre offre : 10 par mois sur Free, 75 sur Pro, renouvelés le 1er de chaque mois (UTC). Lire et écrire du texte ne coûte rien.
 
 ## Étapes {#steps}
 1. Dans votre application d’IA, ajoutez un **connecteur personnalisé** (certaines l’appellent serveur MCP) avec cette adresse : `https://editor.liliaeditor.com/api/mcp?ref=help`. Les étapes de chaque application sont ci-dessous.
@@ -90,7 +90,7 @@ Une application qui accepte les serveurs MCP distants avec OAuth se connecte ave
 ```
 
 ## Des prompts prêts à l'emploi {#prompts}
-Lilia propose à Claude des prompts tout prêts : dans Claude, cliquez sur **+** (ou tapez **/**) et choisissez un prompt Lilia, puis remplissez deux ou trois champs. Chacun fait le travail en un minimum d'étapes, ce qui économise vos actions du jour.
+Lilia propose à Claude des prompts tout prêts : dans Claude, cliquez sur **+** (ou tapez **/**) et choisissez un prompt Lilia, puis remplissez deux ou trois champs. Chacun fait le travail en un minimum d'étapes, ce qui économise vos crédits de connecteur.
 - **Rédiger un article** : un titre et le sujet ; Lilia crée le document avec un premier jet, le vérifie et vous donne le PDF.
 - **Mettre au format d'une revue** : IEEE, ACM, Springer LNCS, Elsevier et d'autres.
 - **Réparer ce qui ne compile pas**, **Ajouter des références**, **Exporter** (PDF, LaTeX, Overleaf, Word) et **Importer un fichier**.
@@ -108,4 +108,4 @@ Lilia propose à Claude des prompts tout prêts : dans Claude, cliquez sur **+**
 - Les fichiers passent par des liens, pas par la conversation : `export_document` renvoie un lien de téléchargement valable 15 minutes (pdf, tex, zip ou docx), et `start_import` renvoie une page où déposer le fichier à importer ; `import_status` en suit l'avancement.
 - `import_document` prend un fichier que l'assistant a (.tex, .md en texte ; .docx, .zip, .pdf, .jpg, .png en base64, jusqu'à 10 Mo). Un PDF ou le scan de notes manuscrites est lu en LaTeX en arrière-plan : la réponse est un `importId` pour `import_status`. Les PDF et les images utilisent les pages PDF mensuelles de l'offre (une image compte pour une).
 - `start_bulk_import` convertit plusieurs PDF d'un coup (des carnets scannés, jusqu'à 50), chacun en son propre document, en arrière-plan : l'assistant envoie les PDF qu'il a (5 par appel, 10 Mo chacun), ou vous donne le lien de la page de dépôt pour les plus gros. `bulk_import_status` dit où en est chaque fichier et donne son document une fois terminé.
-- `whoami` indique le compte et l'offre qu'utilise la connexion (un e-mail masqué, jamais l'adresse complète), les actions du connecteur restantes aujourd'hui, les limites du mois et un lien vers les offres et tarifs de Lilia. Une réponse de limite d'offre nomme la limite, sa date de renouvellement et ce même lien.
+- `whoami` indique le compte et l'offre qu'utilise la connexion (un e-mail masqué, jamais l'adresse complète), les crédits de connecteur restants ce mois-ci, les limites du mois et un lien vers les offres et tarifs de Lilia. Une réponse de limite d'offre nomme la limite, sa date de renouvellement et ce même lien.
