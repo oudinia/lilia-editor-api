@@ -836,7 +836,9 @@ public class JobService : IJobService
             // Report failure via SignalR
             await tracker.ReportFailedAsync(ex.Message);
 
-            _logger.LogError(ex, "[Import] Job {JobId} failed", job.Id);
+            // A plan limit (a per-document cap at finalize, 7 Dec 2026, #312) is a refusal, not a failure.
+            if (ex is QuotaExceededException) _logger.LogInformation("[Import] Job {JobId} refused: {Reason}", job.Id, ex.Message);
+            else _logger.LogError(ex, "[Import] Job {JobId} failed", job.Id);
             throw;
         }
     }

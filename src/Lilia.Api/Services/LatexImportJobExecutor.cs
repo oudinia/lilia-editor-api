@@ -249,9 +249,22 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
             if (shouldAutoFinalize)
             {
                 var title = string.IsNullOrWhiteSpace(parsed.Title) ? loaded.DocumentTitle : DocumentName(parsed.Title);
-                var finalized = await _reviewService.FinalizeFromStagingAsync(sessionId, loaded.OwnerId, title, force: true, ct);
-                documentId = finalized.Document.Id;
-                documentTitle = finalized.Document.Title;
+                try
+                {
+                    var finalized = await _reviewService.FinalizeFromStagingAsync(sessionId, loaded.OwnerId, title, force: true, ct);
+                    documentId = finalized.Document.Id;
+                    documentTitle = finalized.Document.Title;
+                }
+                catch (Lilia.Api.Mcp.DocumentCapExceededException)
+                {
+                    // Past a per-document cap of the plan (7 Dec 2026, #312): no document; the import waits in review, where
+                    // the author can remove blocks, and its Import button says which cap.
+                    await _context.ImportReviewSessions
+                        .Where(s => s.Id == sessionId)
+                        .ExecuteUpdateAsync(s => s
+                            .SetProperty(x => x.Status, "pending_review")
+                            .SetProperty(x => x.UpdatedAt, DateTime.UtcNow), ct);
+                }
             }
 
             // Phase 8 — Broadcast completion.

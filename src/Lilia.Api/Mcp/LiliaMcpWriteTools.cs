@@ -646,6 +646,11 @@ public sealed class LiliaMcpWriteTools(
                     : "Find and remove it (get_outline, then edit the block), then check_document.",
             };
         }
+        catch (DocumentCapExceededException cap)
+        {
+            // Refused at finalize now (the editor's imports share it, 7 Dec 2026, #312): the connector's own words.
+            return new { error = ConnectorAllowance.CapMessage(cap.Passed), category = "plan-limit" };
+        }
         catch (QuotaExceededException limit)
         {
             return new { error = LiliaMcpAccountTools.PlanLimitMessage(limit), category = "plan-limit" };
