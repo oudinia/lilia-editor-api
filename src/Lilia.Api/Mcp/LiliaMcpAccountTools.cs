@@ -51,6 +51,7 @@ public sealed class LiliaMcpAccountTools(
         // Monthly credits (7 Dec 2026, launch-bot #312): the month's credits and the points table replace the day's actions.
         var monthly = allowance.Monthly;
         var credits = monthly ? await allowance.MonthAsync(userId) : null;
+        var rules = monthly ? await allowance.RulesAsync(userId) : null;
         var today = monthly ? null : await allowance.TodayAsync(userId);
 
         return new
@@ -71,7 +72,7 @@ public sealed class LiliaMcpAccountTools(
                 resetsAt = credits?.ResetsAt,
                 packCreditsLeft = credits is { Packs: > 0 } c ? c.Packs : (int?)null,
                 unlimited = credits is null,
-                points = ConnectorCredits.Table,
+                points = rules is null ? null : ConnectorCredits.Table(rules),
             },
             name = DisplayName(user?.Name) ?? DisplayName(user?.DisplayUsername),
             emailHint = MaskEmail(user?.Email),

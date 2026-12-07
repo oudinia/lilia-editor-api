@@ -51,6 +51,9 @@ public sealed class ConnectorAllowance(
     {
         public static readonly Decision Run = new(null, null);
 
+        /// <summary>The daily guard's key this call was counted under (monthly mode), to give it back if the call fails.</summary>
+        public string? DayKey { get; init; }
+
         /// <summary>
         /// The usage line for the reply, only when it matters (30 Nov 2026, launch-bot #302): 5 or fewer of the day's
         /// actions left. Null on every other call and on a plan without a daily limit. Information, never an offer.
@@ -132,41 +135,81 @@ public sealed class ConnectorAllowance(
     private async Task<int> UsedThisMonthAsync(string userId, DateTime now, CancellationToken ct = default) =>
         int.TryParse(await cache.GetStringAsync(MonthKey(userId, now), ct), out var n) ? n : 0;
 
-    /// <summary>The plan's monthly credits, or null when it has none (a missing key or -1: no monthly limit).</summary>
-    private async Task<(string Slug, int Cap)?> MonthlyPlanAsync(string userId, CancellationToken ct)
+    /// <summary>
+    /// The plan's monthly credits and credit rules, or null when no monthly limit applies (the plan limits off, staff,
+    /// a missing key or -1). The rules are the plan's caps over the defaults (<see cref="ConnectorCredits.For"/>).
+    /// </summary>
+    private async Task<(string Slug, int Cap, ConnectorCredits.Rules Rules, int DailyCap)?> MonthlyPlanAsync(string userId, CancellationToken ct)
     {
         if (!options.Value.Enforce || options.Value.StaffUserIds.Contains(userId, StringComparer.Ordinal)) return null;
         var plan = await entitlements.GetActivePlanAsync(userId, ct);
         if (plan is null || plan.Caps.ValueKind != JsonValueKind.Object || !plan.Caps.TryGetProperty(ConnectorCredits.CapKey, out var v)
             || v.ValueKind != JsonValueKind.Number || v.GetInt32() < 0)
             return null;
-        return (plan.Slug, v.GetInt32());
+        var daily = plan.Caps.TryGetProperty(CapKey, out var d) && d.ValueKind == JsonValueKind.Number ? d.GetInt32() : -1;
+        return (plan.Slug, v.GetInt32(), ConnectorCredits.For(plan.Slug, plan.Caps), daily);
     }
 
+    /// <summary>The plan's credit rules for this author, for the per-document caps; null when none apply.</summary>
+    public async Task<ConnectorCredits.Rules?> RulesAsync(string userId, CancellationToken ct = default) =>
+        Monthly && await MonthlyPlanAsync(userId, ct) is { } plan ? plan.Rules : null;
+
     /// <summary>
-    /// Counts a call in credits: its points from the month's allowance; past it, from packs (any plan with a monthly
-    /// limit); else refused with what it costs, what is left and when the month renews. A read costs nothing.
+    /// Counts a call (the owner's second table, 7 Dec 2026, #312): first the daily guard (Free's 25 actions a day, kept
+    /// against abuse; help and whoami free); then an action that is not on the plan is refused with which plan has it;
+    /// then its points come from the month's allowance, past it from packs (any plan with a monthly limit), else it is
+    /// refused with what it costs, what is left and when the month renews. Reads and text cost 0 points.
     /// </summary>
     public async Task<Decision> DecideMonthlyAsync(string userId, string tool, IReadOnlyDictionary<string, JsonElement>? args, CancellationToken ct)
     {
-        var points = ConnectorCredits.Before(tool, args);
-        if (points == 0) return Decision.Run;
+        if (Free.Contains(tool)) return Decision.Run;
         if (await MonthlyPlanAsync(userId, ct) is not { } plan) return Decision.Run;
-        var settles = ConnectorCredits.Settles(tool, args);
         var now = DateTime.UtcNow;
+
+        // The daily guard: every action but help counts, reads too (an abuse limit, not a price).
+        string? dayKey = null;
+        if (plan.DailyCap >= 0)
+        {
+            dayKey = DayKey(userId, now);
+            var today = int.TryParse(await cache.GetStringAsync(dayKey, ct), out var t) ? t : 0;
+            if (today >= plan.DailyCap) return new Decision(Message(plan.Slug == "free" ? "free" : plan.Slug, plan.DailyCap, now), null);
+            await CountAsync(dayKey, today, now);
+        }
+
+        var (action, points) = ConnectorCredits.Before(plan.Rules, tool, args);
+        if (points == ConnectorCredits.NotOnPlan)
+        {
+            if (dayKey is not null) await GiveBackAsync(dayKey);
+            return new Decision(NotOnPlanMessage(action!), null, Monthly: true);
+        }
+        var settles = ConnectorCredits.Settles(tool, args);
         var key = MonthKey(userId, now);
         var used = await UsedThisMonthAsync(userId, now, ct);
         var left = Math.Max(0, plan.Cap - used);
         if (points <= left)
         {
-            await SetMonthAsync(key, used + points, now);
-            return new Decision(null, null, key, left - points, plan.Cap, points, true, NextMonth(now), settles);
+            if (points > 0) await SetMonthAsync(key, used + points, now);
+            return new Decision(null, null, key, left - points, plan.Cap, points, true, NextMonth(now), settles) { DayKey = dayKey };
         }
         var spend = await packs.TrySpendAsync(userId, tool, points, ct);
         if (spend is not null)
-            return new Decision(null, spend, null, left, plan.Cap, points, true, NextMonth(now), settles);
+            return new Decision(null, spend, null, left, plan.Cap, points, true, NextMonth(now), settles) { DayKey = dayKey };
+        if (dayKey is not null) await GiveBackAsync(dayKey);
         return new Decision(MonthlyMessage(plan.Slug, plan.Cap, left, points, now), null, Points: points, Monthly: true);
     }
+
+    /// <summary>What an action that is not on the author's plan says: which action, that Pro has it, the plans page.</summary>
+    internal static string NotOnPlanMessage(string action)
+    {
+        var what = ConnectorCredits.Actions.TryGetValue(action, out var name) ? name : "This action";
+        what = char.ToUpperInvariant(what[0]) + what[1..];
+        return $"{what} is part of Lilia Pro, not the free plan. Tell the author this; reading, writing and the actions on their plan still work. {LiliaMcpAccountTools.PricingSentence}";
+    }
+
+    /// <summary>What a write that would pass a per-document cap says: which cap, that Pro has none, the plans page.</summary>
+    internal static string CapMessage(string capPassed) =>
+        $"This would pass the free plan's limit of {capPassed}. Nothing was changed. Lilia Pro has no per-document limits. " +
+        $"Tell the author this; the document as it is still works. {LiliaMcpAccountTools.PricingSentence}";
 
     /// <summary>
     /// Settles a call whose cost is known only once it ran (several blocks written, an import): the difference from what
@@ -197,6 +240,7 @@ public sealed class ConnectorAllowance(
     /// <summary>Gives back what a failed call was counted (monthly credits).</summary>
     public async Task GiveBackMonthlyAsync(Decision decision)
     {
+        if (decision.DayKey is { } day) await GiveBackAsync(day);
         if (decision.CountedKey is not { } key || decision.Points <= 0) return;
         var now = DateTime.UtcNow;
         var used = int.TryParse(await cache.GetStringAsync(key, CancellationToken.None), out var n) ? n : 0;
@@ -406,10 +450,11 @@ public sealed class ConnectorAllowance(
         {
             try
             {
-                if (await ConnectorCredits.SettleAsync(db, done.Name, done.Arguments as IReadOnlyDictionary<string, JsonElement>, result, startedAt, ct) is { } actual
+                if (await allowance!.RulesAsync(userId, ct) is { } rules
+                    && await ConnectorCredits.SettleAsync(db, rules, done.Name, done.Arguments as IReadOnlyDictionary<string, JsonElement>, result, startedAt, ct) is { } actual
                     && actual != decision.Points)
                 {
-                    var charged = await allowance!.SettleAsync(userId, decision, actual, ct);
+                    var charged = await allowance.SettleAsync(userId, decision, actual, ct);
                     var left = decision.Cap is { } cap ? Math.Max(0, cap - await allowance.UsedThisMonthForNoteAsync(userId)) : decision.Left;
                     decision = decision with { Points = charged, Left = left };
                 }
