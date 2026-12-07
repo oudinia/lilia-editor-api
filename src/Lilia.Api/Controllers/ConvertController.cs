@@ -1471,6 +1471,11 @@ public class ConvertController : ControllerBase
                     case ImportAbstract ab:
                         blocks.Add(new LatexBlockDto("abstract", new { text = ConvertLatexFormattingToMarkdown(ab.Text) }));
                         break;
+                    case ImportBibliographyEntry { BibTeX: { Length: > 0 } bibtex }:
+                        // An embedded .bib (filecontents): its BibTeX, as the bibliography block reads it (TeX SE 770389).
+                        FlushBib();
+                        blocks.Add(new LatexBlockDto("bibliography", new { title = "References", text = bibtex }));
+                        break;
                     case ImportBibliographyEntry be:
                         bibBuffer.Add(be);
                         break;

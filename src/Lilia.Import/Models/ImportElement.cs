@@ -847,6 +847,13 @@ public class ImportBibliographyEntry : ImportElement
     /// How this bibliography entry was detected.
     /// </summary>
     public BibliographyDetectionReason DetectionReason { get; set; }
+
+    /// <summary>
+    /// The BibTeX of a .bib the source carries itself (<c>\begin{filecontents}{refs.bib}</c>), all its entries: one
+    /// bibliography block of BibTeX, which the PDF prints and the editor reads as the document's references. Null for a
+    /// reference written as text.
+    /// </summary>
+    public string? BibTeX { get; set; }
 }
 
 /// <summary>

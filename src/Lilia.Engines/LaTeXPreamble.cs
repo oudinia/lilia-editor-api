@@ -30,9 +30,17 @@ namespace Lilia.Engines;
 /// </summary>
 public static partial class LaTeXPreamble
 {
-    /// <summary>A citation package the export chooses itself, never carried over from an imported preamble.</summary>
+    /// <summary>
+    /// A citation package the export chooses itself, never carried over from an imported preamble. A <c>biblatex-…</c>
+    /// package (biblatex-chicago) is biblatex under another name: it loads biblatex, and kept beside the export's natbib it
+    /// stopped the compile ("Incompatible package 'natbib'", "\bibhang already defined"; TeX SE 770389, 5 Dec 2026).
+    /// </summary>
     public static bool IsCitationPackage(string name) =>
-        name is "biblatex" or "natbib";
+        name is "biblatex" or "natbib" || IsBiblatexWrapper(name);
+
+    /// <summary>A package that loads biblatex itself: <c>biblatex-chicago</c>, and any <c>biblatex-…</c> package.</summary>
+    public static bool IsBiblatexWrapper(string name) =>
+        name.StartsWith("biblatex-", StringComparison.Ordinal) && name.Length > "biblatex-".Length;
 
     /// <summary>
     /// A package that clashes with the algorithm + algorithmic pair Lilia's algorithm blocks use (algorithm2e,

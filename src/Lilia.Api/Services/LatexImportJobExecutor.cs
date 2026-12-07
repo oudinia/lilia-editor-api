@@ -556,10 +556,17 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
             // A thebibliography's \bibitem entries: one bibliography block of references written as text, one
             // "@cite[key] text" line each, the form the bibliography block reads (BibliographyText), so \cite{key}
             // resolves. Each entry was an empty paragraph and every citation printed ? (launch-bot #142, 17 Nov 2026).
+            // A .bib the source carried itself (filecontents): one bibliography block of its BibTeX, which the PDF prints and the
+            // editor reads as the document's references (BibliographyBlocks; TeX SE 770389, 5 Dec 2026).
+            if (elements[i] is ImportBibliographyEntry { BibTeX: { Length: > 0 } bibtex })
+            {
+                blocks.Add(("bibliography", new { title = "References", text = bibtex }));
+                continue;
+            }
             if (elements[i] is ImportBibliographyEntry)
             {
                 var references = new List<string>();
-                for (; i < elements.Count && elements[i] is ImportBibliographyEntry entry; i++)
+                for (; i < elements.Count && elements[i] is ImportBibliographyEntry { BibTeX: null } entry; i++)
                     if (entry.ReferenceLabel is { Length: > 0 } key)
                         references.Add($"@cite[{key}] {System.Text.RegularExpressions.Regex.Replace(entry.Text, @"\s+", " ").Trim()}");
                 i--;

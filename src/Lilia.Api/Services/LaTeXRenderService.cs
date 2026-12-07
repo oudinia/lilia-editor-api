@@ -288,6 +288,14 @@ public record LatexValidationResult(
     string Log = ""
 );
 
+/// <summary>
+/// LaTeX stopped on an error in the document and made no usable PDF (its log's "! …" lines are the message): about the
+/// document, not a server failure. The PDF export answers it 422 with the lines; it was a 500 (TeX SE 770380, 5 Dec 2026:
+/// an unclosed \textit, "File ended while scanning use of \textit"). Still an InvalidOperationException for the callers
+/// that catch that.
+/// </summary>
+public sealed class LatexCompileException(string message) : InvalidOperationException(message);
+
 public class LaTeXRenderService : ILaTeXRenderService
 {
     private readonly ILogger<LaTeXRenderService> _logger;
@@ -1536,11 +1544,9 @@ public class LaTeXRenderService : ILaTeXRenderService
                 // preamble / package error, not a body glitch.
                 var logContent = File.Exists(logPath) ? await File.ReadAllTextAsync(logPath) : "";
                 var errorLines = CompileErrorLines(logContent, latex);
+                if (errorLines.Any()) throw new LatexCompileException($"LaTeX compilation failed:\n{string.Join("\n", errorLines)}");
                 throw new InvalidOperationException(
-                    errorLines.Any()
-                        ? $"LaTeX compilation failed:\n{string.Join("\n", errorLines)}"
-                        : "LaTeX compilation failed: no PDF was made and LaTeX wrote no error. The end of its log:\n" + LogTail(logContent)
-                );
+                    "LaTeX compilation failed: no PDF was made and LaTeX wrote no error. The end of its log:\n" + LogTail(logContent));
             }
 
             var pdf = await File.ReadAllBytesAsync(pdfPath);
@@ -1551,13 +1557,12 @@ public class LaTeXRenderService : ILaTeXRenderService
             if (!System.Text.Encoding.ASCII.GetString(pdf, Math.Max(0, pdf.Length - 1024), Math.Min(1024, pdf.Length)).Contains("%%EOF"))
             {
                 var errorLines = CompileErrorLines(log, latex);
+                if (errorLines.Count > 0) throw new LatexCompileException($"LaTeX compilation failed:\n{string.Join("\n", errorLines)}");
                 // No error in the log (4 Dec 2026: the tester's poetry book gave a bare "LaTeX compilation failed:"): its end.
-                throw new InvalidOperationException(errorLines.Count > 0
-                    ? $"LaTeX compilation failed:\n{string.Join("\n", errorLines)}"
-                    // Stopped by a signal (exit 128 + n: 137 is SIGKILL, the kernel's out-of-memory killer's) is said as such
-                    // (4 Dec 2026: War and Peace's PDF on the test copy stopped after page 31 with no error and no time-out;
-                    // the same book made its 1,372 pages in 219 s on a quiet machine).
-                    : exitCode > 128
+                // Stopped by a signal (exit 128 + n: 137 is SIGKILL, the kernel's out-of-memory killer's) is said as such
+                // (4 Dec 2026: War and Peace's PDF on the test copy stopped after page 31 with no error and no time-out;
+                // the same book made its 1,372 pages in 219 s on a quiet machine).
+                throw new InvalidOperationException(exitCode > 128
                         ? $"LaTeX compilation failed: LaTeX was stopped from outside (exit {exitCode}, signal {exitCode - 128}; on this server most often memory running out) before the PDF was finished. The end of its log:\n" + LogTail(log)
                         : "LaTeX compilation failed: the PDF was left unfinished and LaTeX wrote no error. The end of its log:\n" + LogTail(log));
             }
@@ -1774,9 +1779,8 @@ public class LaTeXRenderService : ILaTeXRenderService
     {
         var logContent = File.Exists(logPath) ? await File.ReadAllTextAsync(logPath) : "";
         var errorLines = CompileErrorLines(logContent, source);
-        throw new InvalidOperationException(errorLines.Count > 0
-            ? $"LaTeX compilation failed:\n{string.Join("\n", errorLines)}"
-            : InterruptedMessage);
+        if (errorLines.Count > 0) throw new LatexCompileException($"LaTeX compilation failed:\n{string.Join("\n", errorLines)}");
+        throw new InvalidOperationException(InterruptedMessage);
     }
 
     /// <summary>
