@@ -1,0 +1,108 @@
+@page "/credits"
+@inject AdminCredits Credits
+@inject AuthenticationStateProvider Auth
+
+@* 7 Dec 2026 (the owner, launch-bot #312): the connector's credit rules by plan, read by the API from each plan's caps,
+   changed here without a deploy. One column per active plan, a Save per column; only the changed keys are written. *@
+<PageTitle>Credits · Lilia admin</PageTitle>
+<h1>Credits</h1>
+<p class="lede" data-testid="admin-credits-note">These values apply to connector actions (Claude, ChatGPT) while monthly credits are switched on (Connector:MonthlyCredits). Changes apply within a minute.</p>
+<p class="muted">Whole numbers, 0 or more. An empty field with "default" uses the API's built-in value; emptying a field puts the default back. Each save is kept in Actions.</p>
+
+@if (plans is null) { <p class="muted">Loading…</p> }
+else
+{
+    <table class="cards" data-testid="admin-credits">
+        <thead><tr><th>Rule</th>@foreach (var p in plans) { <th data-testid="admin-credits-plan" data-plan="@p.Slug">@p.Name</th> }</tr></thead>
+        <tbody>
+            @foreach (var group in AdminCredits.Fields.GroupBy(f => f.Group))
+            {
+                <tr class="group"><td data-label="" colspan="@(plans.Count + 1)"><strong>@group.Key</strong></td></tr>
+                @foreach (var f in group)
+                {
+                    <tr data-testid="admin-credits-row" data-key="@f.Key">
+                        <td data-label="Rule">@f.Label<br /><code class="muted">@(f.Nested ? $"{AdminCredits.PointsKey}.{f.Key}" : f.Key)</code></td>
+                        @foreach (var p in plans)
+                        {
+                            var raw = Raw(p, f.Key);
+                            var none = f.NoneLabel is not null && raw == "-1";
+                            <td data-label="@p.Name">
+                                <input type="number" step="1" min="@(f.NoneLabel is null ? f.Min : 0)" value="@(none ? "" : raw)" disabled="@none"
+                                       placeholder="default" style="width:5.5em"
+                                       @onchange="e => Set(p, f.Key, e.Value?.ToString())"
+                                       data-testid="admin-credits-input" data-plan="@p.Slug" data-key="@f.Key" />
+                                @if (f.NoneLabel is not null)
+                                {
+                                    <label class="muted" style="white-space:nowrap">
+                                        <input type="checkbox" checked="@none" @onchange="e => SetNone(p, f.Key, e.Value is true)"
+                                               data-testid="admin-credits-none" data-plan="@p.Slug" data-key="@f.Key" /> @f.NoneLabel
+                                    </label>
+                                }
+                                @if (raw == "") { <span class="chip" data-testid="admin-credits-default" data-plan="@p.Slug" data-key="@f.Key">default</span> }
+                            </td>
+                        }
+                    </tr>
+                }
+            }
+            <tr>
+                <td data-label=""></td>
+                @foreach (var p in plans)
+                {
+                    <td data-label="@p.Name">
+                        <button class="go" disabled="@(!Changed(p).Any())" @onclick="() => Save(p)" data-testid="admin-credits-save" data-plan="@p.Slug">Save @p.Name</button>
+                        @if (errors.GetValueOrDefault(p.Slug) is { } err) { <p class="error" data-testid="admin-credits-error" data-plan="@p.Slug">@err</p> }
+                        @if (saved.Contains(p.Slug)) { <p class="muted" data-testid="admin-credits-saved" data-plan="@p.Slug">Saved.</p> }
+                    </td>
+                }
+            </tr>
+        </tbody>
+    </table>
+}
+
+@code {
+    private IReadOnlyList<CreditPlan>? plans;
+    // What the owner typed, by plan then key, as text ("" = default, "-1" = no limit / not on this plan).
+    private readonly Dictionary<string, Dictionary<string, string>> edits = new();
+    private readonly Dictionary<string, string> errors = new();
+    private readonly HashSet<string> saved = new();
+
+    protected override async Task OnInitializedAsync() => plans = await Credits.LoadAsync();
+
+    private static int? Original(CreditPlan p, string key) => p.Values.GetValueOrDefault(key);
+
+    private string Raw(CreditPlan p, string key) =>
+        edits.GetValueOrDefault(p.Slug)?.GetValueOrDefault(key) ?? Original(p, key)?.ToString() ?? "";
+
+    private void Set(CreditPlan p, string key, string? value)
+    {
+        if (!edits.TryGetValue(p.Slug, out var e)) edits[p.Slug] = e = new();
+        e[key] = (value ?? "").Trim();
+        errors.Remove(p.Slug);
+        saved.Remove(p.Slug);
+    }
+
+    // Ticked: -1. Unticked: back to the stored number, or empty (the default) when the stored value was -1 or missing.
+    private void SetNone(CreditPlan p, string key, bool none) =>
+        Set(p, key, none ? "-1" : Original(p, key) is int o && o != -1 ? o.ToString() : "");
+
+    /// <summary>The keys of this plan whose typed text differs from the stored value (unparseable text counts as changed).</summary>
+    private IEnumerable<string> Changed(CreditPlan p) =>
+        (edits.GetValueOrDefault(p.Slug) ?? new()).Where(kv => kv.Value != (Original(p, kv.Key)?.ToString() ?? "")).Select(kv => kv.Key);
+
+    private async Task Save(CreditPlan p)
+    {
+        var changes = new Dictionary<string, int?>();
+        foreach (var key in Changed(p))
+        {
+            var text = edits[p.Slug][key];
+            if (text == "") changes[key] = null;
+            else if (int.TryParse(text, out var n)) changes[key] = n;
+            else { errors[p.Slug] = $"{AdminCredits.Fields.First(f => f.Key == key).Label}: a whole number."; return; }
+        }
+        var admin = (await Auth.GetAuthenticationStateAsync()).User.FindFirst("email")?.Value ?? "unknown";
+        if (await Credits.SaveAsync(p.Slug, changes, admin) is { } error) { errors[p.Slug] = error; return; }
+        edits.Remove(p.Slug);
+        saved.Add(p.Slug);
+        plans = await Credits.LoadAsync();
+    }
+}
