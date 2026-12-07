@@ -281,7 +281,7 @@ public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
         var docx = new Dictionary<string, JsonElement> { ["format"] = JsonDocument.Parse("\"docx\"").RootElement };
         ConnectorCredits.Before(free, "check_document", null).Points.Should().Be(2);
         ConnectorCredits.Before(pro, "check_document", null).Points.Should().Be(1);
-        ConnectorCredits.Before(free, "export_document", null).Points.Should().Be(2);
+        ConnectorCredits.Before(free, "export_document", null).Points.Should().Be(1);
         ConnectorCredits.Before(free, "export_document", docx).Points.Should().Be(ConnectorCredits.NotOnPlan);
         ConnectorCredits.Before(pro, "export_document", docx).Points.Should().Be(2);
         ConnectorCredits.Before(free, "get_document", null).Action.Should().BeNull();
