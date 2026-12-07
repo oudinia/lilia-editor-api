@@ -28,15 +28,22 @@ public sealed class OperationPacks(LiliaDbContext db, ILogger<OperationPacks> lo
         await db.OperationCredits.AsNoTracking().Where(c => c.UserId == userId).SumAsync(c => (int?)c.Delta, ct) ?? 0;
 
     /// <summary>Spends one operation for <paramref name="tool"/>; the spend's id, or null when the balance is empty.</summary>
-    public async Task<Guid?> TrySpendAsync(string userId, string tool, CancellationToken ct = default)
+    public Task<Guid?> TrySpendAsync(string userId, string tool, CancellationToken ct = default) => TrySpendAsync(userId, tool, 1, ct);
+
+    /// <summary>
+    /// Spends exactly <paramref name="count"/> operations as one row, or nothing when the balance is short (monthly
+    /// credits, 7 Dec 2026: an equation costs 3). The row's id, for <see cref="RefundAsync"/>; null when not spent.
+    /// </summary>
+    public async Task<Guid?> TrySpendAsync(string userId, string tool, int count, CancellationToken ct = default)
     {
+        if (count <= 0) return null;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         // One spend at a time per account, so two calls at once can't take the last operation twice.
         if (db.Database.IsNpgsql())
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({"ops:" + userId}))", ct);
         var balance = await db.OperationCredits.Where(c => c.UserId == userId).SumAsync(c => (int?)c.Delta, ct) ?? 0;
-        if (balance <= 0) return null;
-        var spend = new OperationCredit { Id = Guid.NewGuid(), UserId = userId, Delta = -1, Reason = "spend", Tool = tool, CreatedAt = DateTime.UtcNow };
+        if (balance < count) return null;
+        var spend = new OperationCredit { Id = Guid.NewGuid(), UserId = userId, Delta = -count, Reason = "spend", Tool = tool, CreatedAt = DateTime.UtcNow };
         db.OperationCredits.Add(spend);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
