@@ -368,7 +368,9 @@ public class EntitlementService : IEntitlementService
 
     private static string QuotaMessage(string capKey, int cap, DateTime? resetsAt) => capKey switch
     {
-        "maxDocs" => $"Your plan holds {cap} documents. Move one to the Trash or upgrade to start another.",
+        // One wording for the editor and the connector (7 Dec 2026, launch-bot #312): "1 documents" read wrong once Free
+        // held one, and "upgrade" is a promotion the ChatGPT app rules don't allow; the plans page link follows on the connector.
+        "maxDocs" => $"Your plan holds {(cap == 1 ? "1 document" : $"{cap} documents")}. Move one to the Trash to start another; Lilia Pro has no document limit.",
         "maxImportsPerMonth" => $"Your plan includes {cap} imports a month; the next one is available on {resetsAt:d MMMM}.",
         WordExportsCap => $"Your plan includes {cap} Word exports a month; the next one is available on {resetsAt:d MMMM}. "
             + "PDF, LaTeX, HTML and Markdown exports have no limit, and Pro has no limit on Word.",
