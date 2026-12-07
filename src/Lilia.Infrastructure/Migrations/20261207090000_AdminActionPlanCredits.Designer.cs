@@ -14,7 +14,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace Lilia.Infrastructure.Migrations
 {
     [DbContext(typeof(LiliaDbContext))]
-    [Migration("20261207062542_AdminActionPlanCredits")]
+    [Migration("20261207090000_AdminActionPlanCredits")]
     partial class AdminActionPlanCredits
     {
         /// <inheritdoc />
