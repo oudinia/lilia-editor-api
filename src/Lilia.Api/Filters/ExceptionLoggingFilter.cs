@@ -117,6 +117,9 @@ public class ExceptionLoggingFilter : IExceptionFilter
                        "maxDocs" => LiliaErrorCodes.PlanDocumentLimit,
                        "maxImportsPerMonth" => LiliaErrorCodes.PlanImportLimit,
                        "wordExportsPerMonth" => LiliaErrorCodes.PlanExportLimit,
+                       // A per-document cap (7 Dec 2026, #312): its own code, so the screens show its message, not the
+                       // "documents used" dialog.
+                       "maxBlocksPerDocument" or "maxEquationsPerDocument" or "maxFiguresTablesPerDocument" => LiliaErrorCodes.PlanDocumentCap,
                        // Not the monthly imports: the screens showed "This month's imports are used" after the PDF refusal (#65).
                        "pdfImport" or "pdfPagesPerMonth" or "pdfSitePages" or "pdfCredits" => LiliaErrorCodes.PlanPdfImport,
                        "aiCreditsPerMonth" or "aiSiteBudget" or "aiFreePool" => LiliaErrorCodes.AiQuotaExceeded,

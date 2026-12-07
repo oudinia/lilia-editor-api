@@ -161,6 +161,12 @@ public class ImportReviewController : ControllerBase
             // carry their own status/message — let the global filter map them.
             throw;
         }
+        catch (QuotaExceededException)
+        {
+            // A plan limit (the documents a plan holds, a per-document cap: 7 Dec 2026, #312) is a 402 with its code and
+            // message from the global filter, not a 500 "Failed to finalize".
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[ImportReview] Failed to finalize session {SessionId}", id);

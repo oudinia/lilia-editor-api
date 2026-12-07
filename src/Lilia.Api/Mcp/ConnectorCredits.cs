@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Lilia.Api.Services;
 using Lilia.Core.Entities;
 using Lilia.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -211,21 +212,39 @@ public static class ConnectorCredits
     /// Which per-document cap a document of these block types passes, in words, or null when it is within them all
     /// (or the plan has none).
     /// </summary>
-    public static string? CapPassed(Rules rules, IReadOnlyCollection<string> all)
+    public static string? CapPassed(Rules rules, IReadOnlyCollection<string> all) =>
+        CapExceeded(rules, all) is { } cap ? $"{cap.Cap} {cap.What} a document (this one would have {cap.Count})" : null;
+
+    /// <summary>A per-document cap passed: its key in the plan's caps, what it counts in words, the cap and the count.</summary>
+    public sealed record PassedCap(string Key, string What, int Cap, int Count);
+
+    /// <summary>
+    /// The per-document cap a document of these block types passes, or null when it is within them all (or the plan has
+    /// none). The one rule behind <see cref="CapPassed"/> (the connector) and the editor's imports (7 Dec 2026, #312).
+    /// </summary>
+    public static PassedCap? CapExceeded(Rules rules, IReadOnlyCollection<string> all)
     {
         // The title, the table of contents and page breaks aren't content (the owner, 7 Dec 2026, after R3b): an author
         // gets 30 blocks of their own.
         var types = all.Where(t => t is not (BlockTypes.Title or BlockTypes.TableOfContents or BlockTypes.PageBreak or BlockTypes.ColumnBreak)).ToList();
         if (rules.MaxBlocks >= 0 && types.Count > rules.MaxBlocks)
-            return $"{rules.MaxBlocks} blocks a document (this one would have {types.Count})";
+            return new PassedCap(MaxBlocksKey, "blocks", rules.MaxBlocks, types.Count);
         var equations = types.Count(IsEquation);
         if (rules.MaxEquations >= 0 && equations > rules.MaxEquations)
-            return $"{rules.MaxEquations} equations a document (this one would have {equations})";
+            return new PassedCap(MaxEquationsKey, "equations", rules.MaxEquations, equations);
         var figures = types.Count(IsFigureOrTable);
         if (rules.MaxFiguresTables >= 0 && figures > rules.MaxFiguresTables)
-            return $"{rules.MaxFiguresTables} figures and tables a document (this one would have {figures})";
+            return new PassedCap(MaxFiguresTablesKey, "figures and tables", rules.MaxFiguresTables, figures);
         return null;
     }
+
+    /// <summary>
+    /// What the editor's import says when the file passes a per-document cap (7 Dec 2026, #312): how many the file has,
+    /// what the plan allows, that nothing was imported, that Pro has no such limit.
+    /// </summary>
+    public static string ImportCapMessage(Rules rules, PassedCap cap) =>
+        $"This file has {cap.Count} {cap.What}; {(rules.Slug == "free" ? "the free plan" : "your plan")} allows {cap.Cap} per document. " +
+        "Nothing was imported. Lilia Pro has no per-document limits.";
 
     /// <summary>
     /// The block types a document has now, for its caps: without empty paragraphs (a new document starts with one, which
@@ -279,4 +298,15 @@ public static class ConnectorCredits
         catch (JsonException) { }
         return null;
     }
+}
+
+/// <summary>
+/// An import that would make a document past a per-document cap (7 Dec 2026, launch-bot #312): refused before the
+/// document is kept. A <see cref="QuotaExceededException"/>, so the API answers 402 <c>PLAN_DOCUMENT_CAP</c> with
+/// <see cref="Exception.Message"/>; <see cref="Passed"/> is the connector's own wording of the cap.
+/// </summary>
+public sealed class DocumentCapExceededException(ConnectorCredits.Rules rules, ConnectorCredits.PassedCap cap)
+    : QuotaExceededException(cap.Key, cap.Cap, cap.Count, null, ConnectorCredits.ImportCapMessage(rules, cap))
+{
+    public string Passed { get; } = $"{cap.Cap} {cap.What} a document (this one would have {cap.Count})";
 }
