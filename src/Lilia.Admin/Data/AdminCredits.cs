@@ -33,6 +33,7 @@ public sealed class AdminCredits(IDbContextFactory<LiliaDbContext> factory, Time
         new("mcpCreditsPerMonth", "Connector credits a month", "Plan limits", false, NoLimit),
         new("mcpActionsPerDay", "Connector actions a day (abuse guard)", "Plan limits", false, NoLimit),
         new("maxDocs", "Documents a plan can hold", "Plan limits", false, NoLimit),
+        new("freePdfExportsPerDay", "Free PDF exports a day once the credits are used", "Plan limits", false, null, Min: 0),
         new("maxBlocksPerDocument", "Blocks per document", "Plan limits", false, NoLimit),
         new("maxEquationsPerDocument", "Equations per document", "Plan limits", false, NoLimit),
         new("maxFiguresTablesPerDocument", "Figures and tables per document", "Plan limits", false, NoLimit),

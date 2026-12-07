@@ -55,11 +55,21 @@ public sealed class ConnectorAllowance(
         public string? DayKey { get; init; }
 
         /// <summary>
+        /// A PDF export run free once the month's credits are used (the owner, 7 Dec 2026, #312): the key it was counted
+        /// under, to give it back if the export fails, and how many such exports are left today.
+        /// </summary>
+        public string? FreePdfKey { get; init; }
+        public int FreePdfLeft { get; init; }
+        public int FreePdfCap { get; init; }
+
+        /// <summary>
         /// The usage line for the reply, only when it matters (30 Nov 2026, launch-bot #302): 5 or fewer of the day's
         /// actions left. Null on every other call and on a plan without a daily limit. Information, never an offer.
         /// </summary>
         public string? UsageNote => Monthly
-            ? MonthlyNote(Points, Left, Cap, Spend is not null, RenewsAt)
+            ? FreePdfKey is not null
+                ? $"This PDF export was free: the month's {Cap} connector credits are used, and the plan includes {FreePdfCap} free PDF exports a day once they are ({FreePdfLeft} left today; new ones at midnight UTC)."
+                : MonthlyNote(Points, Left, Cap, Spend is not null, RenewsAt)
             : Left is { } left && Cap is { } cap && left <= UsageNoteFrom
             ? left > 0 ? $"{left} of {cap} actions left today" : $"0 of {cap} actions left today; new ones at midnight UTC"
             : null;
@@ -139,7 +149,7 @@ public sealed class ConnectorAllowance(
     /// The plan's monthly credits and credit rules, or null when no monthly limit applies (the plan limits off, staff,
     /// a missing key or -1). The rules are the plan's caps over the defaults (<see cref="ConnectorCredits.For"/>).
     /// </summary>
-    private async Task<(string Slug, int Cap, ConnectorCredits.Rules Rules, int DailyCap)?> MonthlyPlanAsync(string userId, CancellationToken ct)
+    private async Task<(string Slug, int Cap, ConnectorCredits.Rules Rules, int DailyCap, int FreePdfPerDay)?> MonthlyPlanAsync(string userId, CancellationToken ct)
     {
         if (!options.Value.Enforce || options.Value.StaffUserIds.Contains(userId, StringComparer.Ordinal)) return null;
         var plan = await entitlements.GetActivePlanAsync(userId, ct);
@@ -147,7 +157,9 @@ public sealed class ConnectorAllowance(
             || v.ValueKind != JsonValueKind.Number || v.GetInt32() < 0)
             return null;
         var daily = plan.Caps.TryGetProperty(CapKey, out var d) && d.ValueKind == JsonValueKind.Number ? d.GetInt32() : -1;
-        return (plan.Slug, v.GetInt32(), ConnectorCredits.For(plan.Slug, plan.Caps), daily);
+        var freePdf = plan.Caps.TryGetProperty(FreePdfCapKey, out var f) && f.ValueKind == JsonValueKind.Number && f.TryGetInt32(out var fp)
+            ? fp : FreePdfDefault;
+        return (plan.Slug, v.GetInt32(), ConnectorCredits.For(plan.Slug, plan.Caps), daily, freePdf);
     }
 
     /// <summary>The plan's credit rules for this author, for the per-document caps; null when none apply.</summary>
@@ -198,6 +210,19 @@ public sealed class ConnectorAllowance(
         var spend = await packs.TrySpendAsync(userId, tool, points, ct);
         if (spend is not null)
             return new Decision(null, spend, null, left, plan.Cap, points, true, NextMonth(now), settles) { DayKey = dayKey };
+        // Credits used up: a PDF export still runs, free, a few times a day (the owner, 7 Dec 2026, #312: nobody is left
+        // without their PDF). The plan's freePdfExportsPerDay, editable in the admin; 3 by default.
+        if (action == "export.pdf" && plan.FreePdfPerDay > 0)
+        {
+            var pdfKey = FreePdfDayKey(userId, now);
+            var pdfs = int.TryParse(await cache.GetStringAsync(pdfKey, ct), out var fp) ? fp : 0;
+            if (pdfs < plan.FreePdfPerDay)
+            {
+                await CountAsync(pdfKey, pdfs, now);
+                return new Decision(null, null, null, left, plan.Cap, 0, true, NextMonth(now))
+                    { DayKey = dayKey, FreePdfKey = pdfKey, FreePdfLeft = plan.FreePdfPerDay - pdfs - 1, FreePdfCap = plan.FreePdfPerDay };
+            }
+        }
         if (dayKey is not null) await GiveBackAsync(dayKey);
         return new Decision(MonthlyMessage(plan.Slug, plan.Cap, left, points, now), null, Points: points, Monthly: true);
     }
@@ -245,6 +270,7 @@ public sealed class ConnectorAllowance(
     public async Task GiveBackMonthlyAsync(Decision decision)
     {
         if (decision.DayKey is { } day) await GiveBackAsync(day);
+        if (decision.FreePdfKey is { } pdf) await GiveBackAsync(pdf);
         if (decision.CountedKey is not { } key || decision.Points <= 0) return;
         var now = DateTime.UtcNow;
         var used = int.TryParse(await cache.GetStringAsync(key, CancellationToken.None), out var n) ? n : 0;
@@ -301,6 +327,12 @@ public sealed class ConnectorAllowance(
     internal Task<int> UsedThisMonthForNoteAsync(string userId) => UsedThisMonthAsync(userId, DateTime.UtcNow);
 
     private static string DayKey(string userId, DateTime now) => $"mcp-actions:{userId}:{now:yyyy-MM-dd}";
+    private static string FreePdfDayKey(string userId, DateTime now) => $"mcp-free-pdf:{userId}:{now:yyyy-MM-dd}";
+
+    /// <summary>The plan's PDF exports a day that stay free once the month's credits are used (#312, the owner 7 Dec 2026).</summary>
+    public const string FreePdfCapKey = "freePdfExportsPerDay";
+    /// <summary>The value when a plan doesn't set one (any plan with monthly credits: Pro is never worse off than Free).</summary>
+    public const int FreePdfDefault = 3;
 
     // ── PDF and scan import: credits per page (the owner, 20 Nov 2026) ────────────────────────────────────────────────
 
