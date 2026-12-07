@@ -37,6 +37,14 @@ public sealed class AdminCredits(IDbContextFactory<LiliaDbContext> factory, Time
         new("maxEquationsPerDocument", "Equations per document", "Plan limits", false, NoLimit),
         new("maxFiguresTablesPerDocument", "Figures and tables per document", "Plan limits", false, NoLimit),
 
+        // 7 Dec 2026 (the owner: "all should be adjustable through the admin tool"): the plan's other limits, read by the
+        // editor and Ask Lilia whatever the connector switch says.
+        new("aiCreditsPerMonth", "Ask Lilia credits a month", "Editor and Ask Lilia limits", false, NoLimit),
+        new("maxImportsPerMonth", "Imports a month", "Editor and Ask Lilia limits", false, NoLimit),
+        new("wordExportsPerMonth", "Word exports a month", "Editor and Ask Lilia limits", false, NoLimit),
+        new("pdfPagesPerMonth", "PDF and scan pages imported a month", "Editor and Ask Lilia limits", false, NoLimit),
+        new("maxTeamSeats", "Team seats", "Editor and Ask Lilia limits", false, NoLimit),
+
         new("paragraph", "Paragraph", "Points per action", true, NotOnPlan),
         new("heading", "Heading", "Points per action", true, NotOnPlan),
         new("otherBlock", "Any other block", "Points per action", true, NotOnPlan),

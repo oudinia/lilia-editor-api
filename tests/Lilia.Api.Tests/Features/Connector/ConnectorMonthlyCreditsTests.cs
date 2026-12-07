@@ -244,7 +244,7 @@ public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
         free["equation"].Should().Be(1);
         free["figureOrTable"].Should().Be(2);
         free["check"].Should().Be(2);
-        free["export.pdf"].Should().Be(2);
+        free["export.pdf"].Should().Be(1, "the owner, 7 Dec: a trial can end with a PDF");
         free["export.docx"].Should().Be(ConnectorCredits.NotOnPlan);
         free["import.ocr"].Should().Be(ConnectorCredits.NotOnPlan);
         free.MaxBlocks.Should().Be(30);
