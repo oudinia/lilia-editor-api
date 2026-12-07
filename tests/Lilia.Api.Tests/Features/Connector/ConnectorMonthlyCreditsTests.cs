@@ -326,6 +326,7 @@ public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
             }
         }
         (await allowance.DecideMonthlyAsync(id, "export_document", pdf, default)).Refusal
-            .Should().StartWith("This action costs 1 credit, and this month's 10 connector credits are used.");
+            .Should().StartWith("This action costs 1 credit, and this month's 10 connector credits are used.")
+            .And.Contain("Today's 3 free PDF exports are used too; new ones at midnight UTC.");
     }
 }

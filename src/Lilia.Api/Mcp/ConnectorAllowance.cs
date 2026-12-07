@@ -224,7 +224,12 @@ public sealed class ConnectorAllowance(
             }
         }
         if (dayKey is not null) await GiveBackAsync(dayKey);
-        return new Decision(MonthlyMessage(plan.Slug, plan.Cap, left, points, now), null, Points: points, Monthly: true);
+        var refusal = MonthlyMessage(plan.Slug, plan.Cap, left, points, now);
+        // Past the free PDFs too: say so, and when they're back (Grok's R7, 7 Dec 2026).
+        if (action == "export.pdf" && plan.FreePdfPerDay > 0)
+            refusal = refusal.Replace(" Reads stay free.",
+                $" Today's {plan.FreePdfPerDay} free PDF exports are used too; new ones at midnight UTC. Reads stay free.", StringComparison.Ordinal);
+        return new Decision(refusal, null, Points: points, Monthly: true);
     }
 
     /// <summary>What an action that is not on the author's plan says: which action, that Pro has it, the plans page.</summary>
