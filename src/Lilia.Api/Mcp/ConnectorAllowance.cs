@@ -166,9 +166,14 @@ public sealed class ConnectorAllowance(
         if (await MonthlyPlanAsync(userId, ct) is not { } plan) return Decision.Run;
         var now = DateTime.UtcNow;
 
-        // The daily guard: every action but help counts, reads too (an abuse limit, not a price).
+        var (action, points) = ConnectorCredits.Before(plan.Rules, tool, args);
+
+        // The daily guard: an abuse limit, not a price. Reads count, and anything that costs points; a write that costs
+        // nothing (text: a paragraph, a heading) doesn't (the owner, 7 Dec 2026, after R3: one block at a time met the
+        // 25 a day before the 30-block cap).
         string? dayKey = null;
-        if (plan.DailyCap >= 0)
+        var textWrite = action is not null && points == 0;
+        if (plan.DailyCap >= 0 && !textWrite)
         {
             dayKey = DayKey(userId, now);
             var today = int.TryParse(await cache.GetStringAsync(dayKey, ct), out var t) ? t : 0;
@@ -176,7 +181,6 @@ public sealed class ConnectorAllowance(
             await CountAsync(dayKey, today, now);
         }
 
-        var (action, points) = ConnectorCredits.Before(plan.Rules, tool, args);
         if (points == ConnectorCredits.NotOnPlan)
         {
             if (dayKey is not null) await GiveBackAsync(dayKey);
@@ -203,13 +207,13 @@ public sealed class ConnectorAllowance(
     {
         var what = ConnectorCredits.Actions.TryGetValue(action, out var name) ? name : "This action";
         what = char.ToUpperInvariant(what[0]) + what[1..];
-        return $"{what} is part of Lilia Pro, not the free plan. Tell the author this; reading, writing and the actions on their plan still work. {LiliaMcpAccountTools.PricingSentence}";
+        return $"{what} is part of Lilia Pro, not the free plan. Reading, writing and the actions on this plan still work. {LiliaMcpAccountTools.PricingSentence}";
     }
 
     /// <summary>What a write that would pass a per-document cap says: which cap, that Pro has none, the plans page.</summary>
     internal static string CapMessage(string capPassed) =>
         $"This would pass the free plan's limit of {capPassed}. Nothing was changed. Lilia Pro has no per-document limits. " +
-        $"Tell the author this; the document as it is still works. {LiliaMcpAccountTools.PricingSentence}";
+        $"The document as it is still works. {LiliaMcpAccountTools.PricingSentence}";
 
     /// <summary>
     /// Settles a call whose cost is known only once it ran (several blocks written, an import): the difference from what
@@ -275,8 +279,8 @@ public sealed class ConnectorAllowance(
             : $"only {left} of this month's {cap} connector credits {(left == 1 ? "is" : "are")} left";
         var what = $"This action costs {Credits(points)}, and {stand}. They renew on {renews} (UTC). Reads stay free.";
         if (planSlug != "free")
-            return $"{what} If the author needs more, they can write to Lilia's support. Tell the author this; everything in the Lilia editor itself still works.";
-        return $"{what} Tell the author this; everything in the Lilia editor itself still works. {LiliaMcpAccountTools.PricingSentence}";
+            return $"{what} For more, write to Lilia's support. Everything in the Lilia editor itself still works.";
+        return $"{what} Everything in the Lilia editor itself still works. {LiliaMcpAccountTools.PricingSentence}";
     }
 
     private Task CountAsync(string key, int used, DateTime now, int by = 1) =>

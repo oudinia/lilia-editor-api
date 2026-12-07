@@ -151,7 +151,7 @@ public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
             (await CallAsync(client, "add_block", new { documentId = docId, type = "equation", content = $"{{\"latex\":\"x_{i}\"}}" })).IsError.Should().BeFalse();
         var refused = await CallAsync(client, "add_block", new { documentId = docId, type = "equation", content = "{\"latex\":\"y\"}" });
         refused.IsError.Should().BeTrue();
-        refused.Text.Should().Contain("5 equations a document").And.Contain("Nothing was changed").And.Contain("no per-document limits");
+        refused.Text.Should().Contain("5 equations a document").And.Contain("Nothing was changed").And.Contain("no per-document limits").And.NotContain("Tell the author");
         await using var db = CreateDbContext();
         (await db.Blocks.CountAsync(b => b.DocumentId == Guid.Parse(docId) && b.Type == "equation")).Should().Be(5);
         var who = await CallAsync(client, "whoami");
@@ -187,6 +187,26 @@ public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
         refused.IsError.Should().BeTrue();
         refused.Text.Should().Contain("25 connector actions a day");
         (await CallAsync(client, "search_help", new { query = "export" })).IsError.Should().BeFalse("help stays open");
+    }
+
+    // The owner, 7 Dec 2026, after R3 and R3b: text written one block at a time skips the daily guard, and the title isn't
+    // one of the 30 blocks.
+    [Fact]
+    public async Task Thirty_paragraphs_one_at_a_time_pass_the_daily_guard_and_the_31st_meets_the_block_cap()
+    {
+        var id = NewId("thirty");
+        await SeedUserAsync(id);
+        var client = Caller(id);
+        var docId = await NewDocumentAsync(client);
+        (await CallAsync(client, "set_title", new { documentId = docId, title = "Thirty" })).IsError.Should().BeFalse();
+        for (var i = 1; i <= 30; i++)
+        {
+            var ok = await CallAsync(client, "add_block", new { documentId = docId, type = "paragraph", content = $"{{\"text\":\"P{i}.\"}}" });
+            ok.IsError.Should().BeFalse($"paragraph {i}: {ok.Text}");
+        }
+        var refused = await CallAsync(client, "add_block", new { documentId = docId, type = "paragraph", content = "{\"text\":\"P31.\"}" });
+        refused.IsError.Should().BeTrue();
+        refused.Text.Should().Contain("30 blocks a document (this one would have 31)").And.NotContain("Tell the author");
     }
 
     [Fact]

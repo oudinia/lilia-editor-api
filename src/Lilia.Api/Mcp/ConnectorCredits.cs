@@ -209,8 +209,11 @@ public static class ConnectorCredits
     /// Which per-document cap a document of these block types passes, in words, or null when it is within them all
     /// (or the plan has none).
     /// </summary>
-    public static string? CapPassed(Rules rules, IReadOnlyCollection<string> types)
+    public static string? CapPassed(Rules rules, IReadOnlyCollection<string> all)
     {
+        // The title, the table of contents and page breaks aren't content (the owner, 7 Dec 2026, after R3b): an author
+        // gets 30 blocks of their own.
+        var types = all.Where(t => t is not (BlockTypes.Title or BlockTypes.TableOfContents or BlockTypes.PageBreak or BlockTypes.ColumnBreak)).ToList();
         if (rules.MaxBlocks >= 0 && types.Count > rules.MaxBlocks)
             return $"{rules.MaxBlocks} blocks a document (this one would have {types.Count})";
         var equations = types.Count(IsEquation);
@@ -222,9 +225,19 @@ public static class ConnectorCredits
         return null;
     }
 
-    /// <summary>The block types a document has now.</summary>
-    public static Task<List<string>> TypesAsync(LiliaDbContext db, Guid documentId, CancellationToken ct = default) =>
-        db.Blocks.AsNoTracking().Where(b => b.DocumentId == documentId).Select(b => b.Type).ToListAsync(ct);
+    /// <summary>
+    /// The block types a document has now, for its caps: without empty paragraphs (a new document starts with one, which
+    /// counted as the author's 31st block, 7 Dec 2026).
+    /// </summary>
+    public static async Task<List<string>> TypesAsync(LiliaDbContext db, Guid documentId, CancellationToken ct = default)
+    {
+        var blocks = await db.Blocks.AsNoTracking().Where(b => b.DocumentId == documentId).Select(b => new { b.Type, b.Content }).ToListAsync(ct);
+        return blocks.Where(b => !(b.Type == BlockTypes.Paragraph && IsEmpty(b.Content))).Select(b => b.Type).ToList();
+    }
+
+    private static bool IsEmpty(JsonDocument content) =>
+        content.RootElement.ValueKind != JsonValueKind.Object
+        || !content.RootElement.TryGetProperty("text", out var t) || t.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(t.GetString());
 
     /// <summary>The points table, as whoami shows it: each action's points, or "not on this plan".</summary>
     public static object Table(Rules rules) => new
