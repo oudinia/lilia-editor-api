@@ -40,7 +40,7 @@ public sealed class LiliaMcpAccountTools(
         ?? throw new UnauthorizedAccessException("Not signed in.");
 
     [McpServerTool(Name = "whoami", Title = "Your account and plan", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("The signed-in author's own account, for questions like \"am I on Free?\" or \"how many actions do I have left today?\": their name, a masked email hint, the plan (name and slug), today's connector allowance (actions used and left, the daily cap, when it resets, operation packs left), the month's limits and use (documents, imports, PDF pages, Word exports, and Ask Lilia as a fraction of its allowance), which tools need a paid plan, and a link to Lilia's plans and prices. No input: it describes only the account this connection signed in with. It never returns the full email, internal ids or billing details. It doesn't use the day's allowance.")]
+    [Description("The signed-in author's own account, for questions like \"am I on Free?\" or \"how many credits do I have left?\": their name, a masked email hint, the plan (name and slug), the connector allowance (the month's connector credits used and left, when they renew, pack credits left, and what each kind of action costs in credits; reads are free), the month's limits and use (documents, imports, PDF pages, Word exports, and Ask Lilia as a fraction of its allowance), which tools need a paid plan, and a link to Lilia's plans and prices. No input: it describes only the account this connection signed in with. It never returns the full email, internal ids or billing details. It costs nothing.")]
     public async Task<object> WhoAmI()
     {
         var userId = UserId;
@@ -48,18 +48,35 @@ public sealed class LiliaMcpAccountTools(
             .Select(u => new { u.Name, u.DisplayUsername, u.Email }).FirstOrDefaultAsync();
         var plan = await entitlements.GetActivePlanAsync(userId);
         var usage = await entitlements.GetUsageAsync(userId);
-        var today = await allowance.TodayAsync(userId);
+        // Monthly credits (7 Dec 2026, launch-bot #312): the month's credits and the points table replace the day's actions.
+        var monthly = allowance.Monthly;
+        var credits = monthly ? await allowance.MonthAsync(userId) : null;
+        var today = monthly ? null : await allowance.TodayAsync(userId);
 
         return new
         {
             // The answer in one line (30 Nov 2026, launch-bot #302); the notes below say only what the numbers don't.
-            summary = plan is null ? null : today is null
+            summary = plan is null ? null : monthly
+                ? credits is null
+                    ? $"{plan.DisplayName} plan: no monthly connector limit."
+                    : $"{plan.DisplayName} plan: {credits.Left} of {credits.Cap} connector credits left this month (renews {credits.ResetsAt:d MMMM} UTC)."
+                : today is null
                 ? $"{plan.DisplayName} plan: no daily connector limit."
                 : $"{plan.DisplayName} plan: {today.Left} of {today.Cap} connector actions left today.",
+            credits = !monthly ? null : new
+            {
+                monthlyCredits = credits?.Cap,
+                usedThisMonth = credits?.Used,
+                leftThisMonth = credits?.Left,
+                resetsAt = credits?.ResetsAt,
+                packCreditsLeft = credits is { Packs: > 0 } c ? c.Packs : (int?)null,
+                unlimited = credits is null,
+                points = ConnectorCredits.Table,
+            },
             name = DisplayName(user?.Name) ?? DisplayName(user?.DisplayUsername),
             emailHint = MaskEmail(user?.Email),
             plan = plan is null ? null : new { name = plan.DisplayName, slug = plan.Slug },
-            connector = today is null
+            connector = monthly ? null : today is null
                 ? new
                 {
                     dailyCap = (int?)null,

@@ -52,9 +52,9 @@ public class BillingController : ControllerBase
     /// </summary>
     [HttpGet("plans")]
     [AllowAnonymous]
-    public async Task<IActionResult> GetPlans(CancellationToken ct)
+    public async Task<IActionResult> GetPlans([FromServices] IConfiguration config, CancellationToken ct)
     {
-        var plans = await _db.Plans
+        var rows = await _db.Plans
             .AsNoTracking()
             .Where(p => p.IsActive)
             .OrderBy(p => p.MonthlyPrice ?? 0m)
@@ -69,6 +69,16 @@ public class BillingController : ControllerBase
                 features = p.Features,
             })
             .ToListAsync(ct);
+        // Monthly connector credits (7 Dec 2026, launch-bot #312): the plans show one connector limit, the one in force,
+        // monthly credits while Connector:MonthlyCredits is on, else the daily actions.
+        var monthly = config.GetValue("Connector:MonthlyCredits", false);
+        var hidden = monthly ? Lilia.Api.Mcp.ConnectorAllowance.CapKey : Lilia.Api.Mcp.ConnectorCredits.CapKey;
+        var plans = rows.Select(p => new
+        {
+            p.id, p.slug, p.displayName, p.monthlyPrice, p.yearlyPrice,
+            caps = WithoutKey(p.caps, hidden),
+            p.features,
+        }).ToList();
 
         Response.Headers.CacheControl = "public, max-age=300";
         return Ok(new { plans });
@@ -331,5 +341,13 @@ public class BillingController : ControllerBase
             _logger.LogError(ex, "Stripe webhook handler error");
             return StatusCode(500, new { error = "handler_error" });
         }
+    }
+
+    /// <summary>The plan's caps as JSON, without one key.</summary>
+    private static System.Text.Json.Nodes.JsonNode? WithoutKey(System.Text.Json.JsonDocument caps, string key)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(caps.RootElement.GetRawText());
+        if (node is System.Text.Json.Nodes.JsonObject o) o.Remove(key);
+        return node;
     }
 }

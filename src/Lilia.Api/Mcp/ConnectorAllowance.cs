@@ -46,7 +46,8 @@ public sealed class ConnectorAllowance(
     /// counted carries the day's key, to give the action back if it fails; one counted within the plan's own allowance
     /// also says what is left of it after this call.
     /// </summary>
-    public sealed record Decision(string? Refusal, Guid? Spend, string? CountedKey = null, int? Left = null, int? Cap = null)
+    public sealed record Decision(string? Refusal, Guid? Spend, string? CountedKey = null, int? Left = null, int? Cap = null,
+        int Points = 0, bool Monthly = false, DateTime? RenewsAt = null, bool Settles = false)
     {
         public static readonly Decision Run = new(null, null);
 
@@ -54,7 +55,9 @@ public sealed class ConnectorAllowance(
         /// The usage line for the reply, only when it matters (30 Nov 2026, launch-bot #302): 5 or fewer of the day's
         /// actions left. Null on every other call and on a plan without a daily limit. Information, never an offer.
         /// </summary>
-        public string? UsageNote => Left is { } left && Cap is { } cap && left <= UsageNoteFrom
+        public string? UsageNote => Monthly
+            ? MonthlyNote(Points, Left, Cap, Spend is not null, RenewsAt)
+            : Left is { } left && Cap is { } cap && left <= UsageNoteFrom
             ? left > 0 ? $"{left} of {cap} actions left today" : $"0 of {cap} actions left today; new ones at midnight UTC"
             : null;
     }
@@ -62,6 +65,16 @@ public sealed class ConnectorAllowance(
     /// <summary>Counts one action; null when it may run, else what to tell the author.</summary>
     public async Task<string?> UseAsync(string userId, string tool, CancellationToken ct) =>
         (await DecideAsync(userId, tool, ct)).Refusal;
+
+    /// <summary>
+    /// Monthly credits (the owner, 7 Dec 2026, launch-bot #312) instead of daily actions: <c>Connector:MonthlyCredits</c>,
+    /// a setting so the switch happens at a set time without a deploy. Off: the daily actions as before.
+    /// </summary>
+    public bool Monthly => config.GetValue("Connector:MonthlyCredits", false);
+
+    /// <summary>Counts one call, by its kind and arguments: monthly credits when <see cref="Monthly"/>, else one daily action.</summary>
+    public Task<Decision> DecideAsync(string userId, string tool, IReadOnlyDictionary<string, JsonElement>? args, CancellationToken ct) =>
+        Monthly ? DecideMonthlyAsync(userId, tool, args, ct) : DecideAsync(userId, tool, ct);
 
     /// <summary>
     /// Counts one action. Within the plan's daily allowance it runs. Past Free's, operations bought in packs take over
@@ -106,6 +119,122 @@ public sealed class ConnectorAllowance(
         return new Decision(used >= PackSafetyCap ? Message("packs", PackSafetyCap, now) : Message(plan.Slug, cap, now), null);
     }
 
+    // ── Monthly credits (7 Dec 2026, launch-bot #312) ────────────────────────────────────────────────────────────────
+
+    private static DateTime MonthStart(DateTime now) => new(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static DateTime NextMonth(DateTime now) => MonthStart(now).AddMonths(1);
+    private static string MonthKey(string userId, DateTime now) => $"mcp-credits:{userId}:{now:yyyy-MM}";
+
+    private Task SetMonthAsync(string key, int used, DateTime now) =>
+        cache.SetStringAsync(key, Math.Max(0, used).ToString(CultureInfo.InvariantCulture),
+            new DistributedCacheEntryOptions { AbsoluteExpiration = NextMonth(now).AddDays(7) }, CancellationToken.None);
+
+    private async Task<int> UsedThisMonthAsync(string userId, DateTime now, CancellationToken ct = default) =>
+        int.TryParse(await cache.GetStringAsync(MonthKey(userId, now), ct), out var n) ? n : 0;
+
+    /// <summary>The plan's monthly credits, or null when it has none (a missing key or -1: no monthly limit).</summary>
+    private async Task<(string Slug, int Cap)?> MonthlyPlanAsync(string userId, CancellationToken ct)
+    {
+        if (!options.Value.Enforce || options.Value.StaffUserIds.Contains(userId, StringComparer.Ordinal)) return null;
+        var plan = await entitlements.GetActivePlanAsync(userId, ct);
+        if (plan is null || plan.Caps.ValueKind != JsonValueKind.Object || !plan.Caps.TryGetProperty(ConnectorCredits.CapKey, out var v)
+            || v.ValueKind != JsonValueKind.Number || v.GetInt32() < 0)
+            return null;
+        return (plan.Slug, v.GetInt32());
+    }
+
+    /// <summary>
+    /// Counts a call in credits: its points from the month's allowance; past it, from packs (any plan with a monthly
+    /// limit); else refused with what it costs, what is left and when the month renews. A read costs nothing.
+    /// </summary>
+    public async Task<Decision> DecideMonthlyAsync(string userId, string tool, IReadOnlyDictionary<string, JsonElement>? args, CancellationToken ct)
+    {
+        var points = ConnectorCredits.Before(tool, args);
+        if (points == 0) return Decision.Run;
+        if (await MonthlyPlanAsync(userId, ct) is not { } plan) return Decision.Run;
+        var settles = ConnectorCredits.Settles(tool, args);
+        var now = DateTime.UtcNow;
+        var key = MonthKey(userId, now);
+        var used = await UsedThisMonthAsync(userId, now, ct);
+        var left = Math.Max(0, plan.Cap - used);
+        if (points <= left)
+        {
+            await SetMonthAsync(key, used + points, now);
+            return new Decision(null, null, key, left - points, plan.Cap, points, true, NextMonth(now), settles);
+        }
+        var spend = await packs.TrySpendAsync(userId, tool, points, ct);
+        if (spend is not null)
+            return new Decision(null, spend, null, left, plan.Cap, points, true, NextMonth(now), settles);
+        return new Decision(MonthlyMessage(plan.Slug, plan.Cap, left, points, now), null, Points: points, Monthly: true);
+    }
+
+    /// <summary>
+    /// Settles a call whose cost is known only once it ran (several blocks written, an import): the difference from what
+    /// was counted before, from the month's allowance, then packs; never below zero and never a refusal (the work is done).
+    /// </summary>
+    public async Task<int> SettleAsync(string userId, Decision decision, int actual, CancellationToken ct = default)
+    {
+        var extra = actual - decision.Points;
+        if (extra == 0) return actual;
+        var now = DateTime.UtcNow;
+        var key = decision.CountedKey ?? MonthKey(userId, now);
+        var used = await UsedThisMonthAsync(userId, now, ct);
+        if (extra < 0)
+        {
+            // Counted too much before: give it back to where it came from (the month's count; packs keep a spent row).
+            if (decision.CountedKey is not null) await SetMonthAsync(key, used + extra, now);
+            return actual;
+        }
+        var cap = decision.Cap ?? 0;
+        var fromMonth = Math.Min(extra, Math.Max(0, cap - used));
+        if (fromMonth > 0) await SetMonthAsync(key, used + fromMonth, now);
+        var rest = extra - fromMonth;
+        var fromPacks = rest > 0 ? await packs.SpendAsync(userId, "settle", rest, ct) : 0;
+        // What couldn't be paid stays unpaid: the month is used up, which the next call says.
+        return decision.Points + fromMonth + fromPacks;
+    }
+
+    /// <summary>Gives back what a failed call was counted (monthly credits).</summary>
+    public async Task GiveBackMonthlyAsync(Decision decision)
+    {
+        if (decision.CountedKey is not { } key || decision.Points <= 0) return;
+        var now = DateTime.UtcNow;
+        var used = int.TryParse(await cache.GetStringAsync(key, CancellationToken.None), out var n) ? n : 0;
+        await SetMonthAsync(key, used - decision.Points, now);
+    }
+
+    /// <summary>Where the author's monthly credits stand, for whoami; null when no monthly limit applies.</summary>
+    public sealed record Month(int Cap, int Used, int Left, DateTime ResetsAt, int Packs);
+
+    public async Task<Month?> MonthAsync(string userId, CancellationToken ct = default)
+    {
+        if (await MonthlyPlanAsync(userId, ct) is not { } plan) return null;
+        var now = DateTime.UtcNow;
+        var used = await UsedThisMonthAsync(userId, now, ct);
+        return new Month(plan.Cap, used, Math.Max(0, plan.Cap - used), NextMonth(now), Math.Max(0, await packs.BalanceAsync(userId, ct)));
+    }
+
+    private static string Credits(int n) => n == 1 ? "1 credit" : $"{n} credits";
+
+    /// <summary>The usage line on every counted call in monthly mode: what it cost and what is left (#312: show the cost).</summary>
+    internal static string MonthlyNote(int points, int? left, int? cap, bool fromPacks, DateTime? renews) =>
+        fromPacks
+            ? $"This action cost {Credits(points)}, paid from the author's packs; the month's {cap} connector credits are used (they renew on {renews:d MMMM} UTC)."
+            : $"This action cost {Credits(points)}; {left} of {cap} connector credits left this month (they renew on {renews:d MMMM} UTC).";
+
+    /// <summary>What a refused call tells the author in monthly mode: the cost, what is left, when it renews. No offer (OpenAI app rules).</summary>
+    private static string MonthlyMessage(string planSlug, int cap, int left, int points, DateTime now)
+    {
+        var renews = NextMonth(now).ToString("d MMMM", CultureInfo.InvariantCulture);
+        var stand = left == 0
+            ? $"this month's {cap} connector credits are used"
+            : $"only {left} of this month's {cap} connector credits {(left == 1 ? "is" : "are")} left";
+        var what = $"This action costs {Credits(points)}, and {stand}. They renew on {renews} (UTC). Reads stay free.";
+        if (planSlug != "free")
+            return $"{what} If the author needs more, they can write to Lilia's support. Tell the author this; everything in the Lilia editor itself still works.";
+        return $"{what} Tell the author this; everything in the Lilia editor itself still works. {LiliaMcpAccountTools.PricingSentence}";
+    }
+
     private Task CountAsync(string key, int used, DateTime now, int by = 1) =>
         cache.SetStringAsync(key, (used + by).ToString(CultureInfo.InvariantCulture),
             new DistributedCacheEntryOptions { AbsoluteExpiration = now.Date.AddDays(1).AddHours(1) }, CancellationToken.None);
@@ -119,6 +248,9 @@ public sealed class ConnectorAllowance(
         var used = int.TryParse(await cache.GetStringAsync(countedKey, CancellationToken.None), out var n) ? n : 0;
         if (used > 0) await CountAsync(countedKey, used, DateTime.UtcNow, -1);
     }
+
+    /// <summary>The month's credits used so far, for the usage line after a settle.</summary>
+    internal Task<int> UsedThisMonthForNoteAsync(string userId) => UsedThisMonthAsync(userId, DateTime.UtcNow);
 
     private static string DayKey(string userId, DateTime now) => $"mcp-actions:{userId}:{now:yyyy-MM-dd}";
 
@@ -245,8 +377,9 @@ public sealed class ConnectorAllowance(
         var user = request.User;
         var userId = user?.FindFirst("sub")?.Value ?? user?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
         var allowance = request.Services?.GetService<ConnectorAllowance>();
+        var startedAt = DateTime.UtcNow;
         var decision = userId is not null && allowance is not null && request.Params is { } p
-            ? await allowance.DecideAsync(userId, p.Name, ct)
+            ? await allowance.DecideAsync(userId, p.Name, p.Arguments as IReadOnlyDictionary<string, JsonElement>, ct)
             : Decision.Run;
         if (decision.Refusal is { } refusal)
             return new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = refusal }] };
@@ -258,14 +391,37 @@ public sealed class ConnectorAllowance(
         catch
         {
             if (decision.Spend is { } thrown) await RefundAsync(request.Services, thrown);
-            if (decision.CountedKey is { } key) await allowance!.GiveBackAsync(key);
+            if (decision.Monthly) await allowance!.GiveBackMonthlyAsync(decision);
+            else if (decision.CountedKey is { } key) await allowance!.GiveBackAsync(key);
             throw;
         }
         var failed = Failed(result);
         // A call that failed doesn't use the day's allowance (30 Nov 2026), and the pack operation it spent is given back.
         if (failed && decision.Spend is { } spent) await RefundAsync(request.Services, spent);
-        if (failed && decision.CountedKey is { } counted) await allowance!.GiveBackAsync(counted);
-        // The usage line, on the day's last actions only: never on a failed call (it wasn't counted).
+        if (failed && decision.Monthly) await allowance!.GiveBackMonthlyAsync(decision);
+        else if (failed && decision.CountedKey is { } counted) await allowance!.GiveBackAsync(counted);
+        // Monthly credits: a write of several blocks, or an import, costs what it wrote (7 Dec 2026, #312).
+        if (!failed && decision.Monthly && decision.Settles && userId is not null && request.Params is { } done
+            && request.Services?.GetService<Lilia.Infrastructure.Data.LiliaDbContext>() is { } db)
+        {
+            try
+            {
+                if (await ConnectorCredits.SettleAsync(db, done.Name, done.Arguments as IReadOnlyDictionary<string, JsonElement>, result, startedAt, ct) is { } actual
+                    && actual != decision.Points)
+                {
+                    var charged = await allowance!.SettleAsync(userId, decision, actual, ct);
+                    var left = decision.Cap is { } cap ? Math.Max(0, cap - await allowance.UsedThisMonthForNoteAsync(userId)) : decision.Left;
+                    decision = decision with { Points = charged, Left = left };
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The work is done; a settling error must not fail it. The charge made before stands.
+                request.Services?.GetService<ILogger<ConnectorAllowance>>()?.LogWarning(ex, "[Credits] Settling {Tool} failed", done.Name);
+            }
+        }
+        // The usage line: in monthly mode on every counted call (its cost and what is left); daily, on the last actions only.
+        // Never on a failed call (it wasn't counted).
         if (!failed && decision.UsageNote is { } usage) AddUsage(result, usage);
         // Every connector action is an operation, weighted by its kind (11 Nov 2026); a refused or failed one isn't.
         if (userId is not null && !Failed(result) && request.Params is { } call
