@@ -399,6 +399,13 @@ public class ExportController : ControllerBase
             _logger.LogInformation("[Export] PDF of {DocId} refused: {Reason}", docId, unsafeLatex.Message);
             return UnprocessableEntity(new { message = unsafeLatex.Message, error = "unsafe_latex" });
         }
+        catch (LatexCompileException failed)
+        {
+            // LaTeX stopped on an error in the document and made no PDF: about the document, not a server failure, so 422
+            // with LaTeX's own lines, which the preview shows. It was a 500 (TeX SE 770380, 5 Dec 2026: an unclosed \textit).
+            _logger.LogInformation("[Export] PDF of {DocId} did not compile: {Reason}", docId, failed.Message);
+            return UnprocessableEntity(new { message = failed.Message, error = "latex_compile_failed" });
+        }
         catch (Lilia.Engines.CompileBusyException busy)
         {
             // Every slot stayed taken for a minute: the preview tries again by itself.

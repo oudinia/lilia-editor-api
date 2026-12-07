@@ -139,7 +139,15 @@ public static class LatexText
         return true;
     }
 
-    public static string EscapeCell(string? text)
+    public static string EscapeCell(string? text) => EscapeCell(text, null);
+
+    /// <summary>
+    /// A cell's text as LaTeX, with the document's own commands (<paramref name="ownCommands"/>, the names its custom
+    /// preamble defines: <see cref="CommandsDefinedIn"/>) kept as written, their arguments too, when each argument is
+    /// safe in a cell (<see cref="IsInlineMath"/>'s test: no &amp;, #, %, row break or definition). A paragraph keeps them;
+    /// a cell printed "\colvalue[query=qux]{two}" as text (TeX SE 770375, 5 Dec 2026).
+    /// </summary>
+    public static string EscapeCell(string? text, IReadOnlySet<string>? ownCommands)
     {
         if (string.IsNullOrEmpty(text)) return string.Empty;
 
@@ -158,7 +166,7 @@ public static class LatexText
                 if (close >= 0)
                 {
                     sb.Append(mark)
-                      .Append(EscapeCell(text[(i + mark.Length)..close]))
+                      .Append(EscapeCell(text[(i + mark.Length)..close], ownCommands))
                       .Append('}');
                     i = close + 1;
                     continue;
@@ -192,19 +200,19 @@ public static class LatexText
             // maths. They printed literally (or as \textbackslash{}) in a cell.
             if (MarkdownRun(text, i, "**") is { } bold)
             {
-                sb.Append(@"\textbf{").Append(EscapeCell(bold.Inner)).Append('}');
+                sb.Append(@"\textbf{").Append(EscapeCell(bold.Inner, ownCommands)).Append('}');
                 i = bold.End;
                 continue;
             }
             if (text[i] == '*' && MarkdownRun(text, i, "*") is { } italic)
             {
-                sb.Append(@"\textit{").Append(EscapeCell(italic.Inner)).Append('}');
+                sb.Append(@"\textit{").Append(EscapeCell(italic.Inner, ownCommands)).Append('}');
                 i = italic.End;
                 continue;
             }
             if (text[i] == '`' && MarkdownRun(text, i, "`") is { } code)
             {
-                sb.Append(@"\texttt{").Append(EscapeCell(code.Inner)).Append('}');
+                sb.Append(@"\texttt{").Append(EscapeCell(code.Inner, ownCommands)).Append('}');
                 i = code.End;
                 continue;
             }
@@ -260,6 +268,12 @@ public static class LatexText
                 i = symbolEnd;
                 continue;
             }
+            if (text[i] == '\\' && ownCommands is { Count: > 0 } && OwnCommandUse(text, i, ownCommands) is { } ownEnd)
+            {
+                sb.Append(text, i, ownEnd - i);
+                i = ownEnd;
+                continue;
+            }
 
             AppendEscaped(sb, text[i]);
             i++;
@@ -285,6 +299,57 @@ public static class LatexText
         if (end == at + 1 || !CellSymbols.Contains(text[(at + 1)..end])) return null;
         if (string.CompareOrdinal(text, end, "{}", 0, 2) == 0) end += 2;
         return end;
+    }
+
+    /// <summary>
+    /// The end of a use of one of the document's own commands opening at <paramref name="at"/> (its name, then each
+    /// <c>[…]</c> and <c>{…}</c> argument), or null when it is not one, or an argument could break the cell or the row.
+    /// </summary>
+    private static int? OwnCommandUse(string text, int at, IReadOnlySet<string> ownCommands)
+    {
+        var end = at + 1;
+        while (end < text.Length && (char.IsAsciiLetter(text[end]) || text[end] == '@')) end++;
+        var name = text[(at + 1)..end];
+        if (name.Length == 0 || !ownCommands.Contains(name) || NotInCellMaths.Contains(name)) return null;
+        while (end < text.Length && text[end] is '[' or '{')
+        {
+            var open = text[end];
+            var close = open == '{' ? ClosingBrace(text, end) : ClosingBracket(text, end);
+            if (close < 0) return null;
+            var inner = text[(end + 1)..close];
+            if (inner.Trim().Length > 0 && !IsInlineMath(inner)) return null;
+            end = close + 1;
+        }
+        return end;
+    }
+
+    /// <summary>The index of the <c>]</c> closing the <c>[</c> at <paramref name="open"/>, outside braces, or -1.</summary>
+    private static int ClosingBracket(string s, int open)
+    {
+        var depth = 0;
+        for (var i = open + 1; i < s.Length; i++)
+        {
+            if (s[i] == '\\') { i++; continue; }
+            if (s[i] == '{') depth++;
+            else if (s[i] == '}') { if (--depth < 0) return -1; }
+            else if (s[i] == ']' && depth == 0) return i;
+        }
+        return -1;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex DefinedCommand = new(
+        @"\\(?:(?:re|provide)?newcommand|DeclareRobustCommand|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand)\*?\s*\{?\s*\\([A-Za-z@]+)"
+        + @"|\\[egx]?def\s*\\([A-Za-z@]+)|\\let\s*\\([A-Za-z@]+)",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>The names of the commands a custom preamble defines (\newcommand, \NewDocumentCommand, \def, \edef, \let…).</summary>
+    public static IReadOnlySet<string> CommandsDefinedIn(string? preamble)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        if (string.IsNullOrEmpty(preamble)) return names;
+        foreach (System.Text.RegularExpressions.Match m in DefinedCommand.Matches(preamble))
+            names.Add(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value);
+        return names;
     }
 
     // Commands kept in a cell exactly as written: chemistry and units.
@@ -317,9 +382,12 @@ public static class LatexText
     /// around a cell the author already bolded, and not around maths, which <c>\textbf</c> does
     /// not reach. Shared by the preview's emitter and the export's, so the two print one header.
     /// </summary>
-    public static string HeaderCell(string? text)
+    public static string HeaderCell(string? text) => HeaderCell(text, null);
+
+    /// <summary><see cref="HeaderCell(string?)"/>, the document's own commands kept (<see cref="EscapeCell(string?, IReadOnlySet{string}?)"/>).</summary>
+    public static string HeaderCell(string? text, IReadOnlySet<string>? ownCommands)
     {
-        var escaped = EscapeCell(text);
+        var escaped = EscapeCell(text, ownCommands);
         return IsWhollyBold(escaped) || IsWhollyMaths(escaped)
             ? escaped
             : $@"\textbf{{{escaped}}}";

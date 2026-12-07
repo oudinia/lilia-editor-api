@@ -1534,7 +1534,7 @@ public partial class RenderService : IRenderService
                 "paragraph" => RenderParagraphToLatex(content),
                 "equation" => RenderEquationToLatex(content),
                 "figure" or "image" => RenderFigureToLatex(content, block.Document?.LatexDocumentClass),
-                "table" => RenderTableToLatex(content, useLongtable),
+                "table" => RenderTableToLatex(content, useLongtable, block.Document?.CustomPreamble),
                 "code" => RenderCodeToLatex(content),
                 "list" => RenderListToLatex(content),
                 "blockquote" or "quote" => RenderBlockquoteToLatex(content),
@@ -2202,9 +2202,11 @@ public partial class RenderService : IRenderService
                 ? m.Groups[1].Value.ToUpperInvariant() : null;
     }
 
-    private string RenderTableToLatex(JsonElement content, bool useLongtable = false)
+    private string RenderTableToLatex(JsonElement content, bool useLongtable = false, string? customPreamble = null)
     {
         var sb = new StringBuilder();
+        // The document's own commands stay LaTeX in a cell, as in a paragraph (TeX SE 770375, 5 Dec 2026).
+        var own = LatexText.CommandsDefinedIn(customPreamble);
 
         var caption = content.TryGetProperty("caption", out var cap) ? cap.GetString() ?? "" : "";
         var label = content.TryGetProperty("label", out var lbl) ? lbl.GetString() ?? "" : "";
@@ -2329,7 +2331,7 @@ public partial class RenderService : IRenderService
                     // Bold once, and never around maths — \textbf does not reach
                     // inside $…$, so wrapping it changes nothing and leaves a
                     // no-op in source the author reads.
-                    var rendered = layout.WithNote(-1, hi, LatexText.HeaderCell(cellText));
+                    var rendered = layout.WithNote(-1, hi, LatexText.HeaderCell(cellText, own));
 
                     // \liliaTableHead inside any \multicolumn, which must come first in its cell.
                     rendered = WrapLatexSpans(LatexText.TableHead(rendered), colspan, rowspan, colAlignments[colIdx], currentRowIndex, colIdx, colCount, coveredCells);
@@ -2345,7 +2347,7 @@ public partial class RenderService : IRenderService
                     colIdx++;
                 }
                 // A group header row above it, with a trimmed rule under each group.
-                var groupLines = layout.GroupHeaderLines(colCount, l => LatexText.TableHead(LatexText.HeaderCell(l)));
+                var groupLines = layout.GroupHeaderLines(colCount, l => LatexText.TableHead(LatexText.HeaderCell(l, own)));
                 // \liliaHeadRow lets a document theme style the header row (lilia-theme.sty).
                 // The cells keep their \textbf, so without a theme the table is as before.
                 headRows = (groupLines is null ? "" : groupLines + "\n")
@@ -2462,7 +2464,7 @@ public partial class RenderService : IRenderService
                         var number = spanned ? null : plan.DecimalNumber(colIdx, cellText);
                         var rendered = number is not null
                             ? layout.NumberWithNote(ri, ci, number)
-                            : layout.WithNote(ri, ci, plan.BoldBest(colIdx, cellText, LatexText.EscapeCell(cellText)));
+                            : layout.WithNote(ri, ci, plan.BoldBest(colIdx, cellText, LatexText.EscapeCell(cellText, own)));
 
                         rendered = WrapLatexSpans(rendered, colspan, rowspan, colAlignments[colIdx], currentRowIndex, colIdx, colCount, coveredCells);
                         if (number is null) rendered = plan.Protect(colIdx, rendered);

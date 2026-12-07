@@ -335,7 +335,8 @@ public sealed class TikzFigureService : ITikzFigureService
     /// book's exercise lists in two columns draw as they print).
     /// </summary>
     internal static bool NotForPictures(string package) =>
-        NotForStandalone.Contains(package) && !package.Equals("multicol", StringComparison.OrdinalIgnoreCase);
+        (NotForStandalone.Contains(package) || Lilia.Engines.LaTeXPreamble.IsBiblatexWrapper(package))
+        && !package.Equals("multicol", StringComparison.OrdinalIgnoreCase);
 
     internal static readonly HashSet<string> UnicodeEngineOnly = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -397,7 +398,7 @@ public sealed class TikzFigureService : ITikzFigureService
         }
         foreach (var (name, options) in declared)
         {
-            if (NotForStandalone.Contains(name)) continue;
+            if (NotForStandalone.Contains(name) || Lilia.Engines.LaTeXPreamble.IsBiblatexWrapper(name)) continue;
             if (engine == "pdflatex" && UnicodeEngineOnly.Contains(name)) continue;
             if (!Regex.IsMatch(name, @"^[A-Za-z0-9\-_.]+$")) continue;
             var load = string.IsNullOrWhiteSpace(options) ? $@"\usepackage{{{name}}}" : $@"\usepackage[{options}]{{{name}}}";

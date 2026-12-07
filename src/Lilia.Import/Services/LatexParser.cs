@@ -489,6 +489,29 @@ public class LatexParser : ILatexParser
         return Task.FromResult(document);
     }
 
+    private static readonly Regex EmbeddedBibFile = new(
+        @"(?m)^[ \t]*\\begin\{filecontents\*?\}\s*(?:\[[^\]]*\]\s*)?\{\s*(?<name>[^{}]*?\.bib)\s*\}(?<body>[\s\S]*?)\\end\{filecontents\*?\}[ \t]*\r?\n?",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// The source without its embedded .bib files (<c>\begin{filecontents}{refs.bib}…\end{filecontents}</c>, starred or
+    /// not, with or without <c>[overwrite]</c>), and their BibTeX joined, or null when it has none with an entry. Another
+    /// file written this way (a .csv for a plot) is left as it was.
+    /// </summary>
+    internal static (string Content, string? BibTeX) TakeEmbeddedBibliography(string content)
+    {
+        if (content.IndexOf("filecontents", StringComparison.Ordinal) < 0) return (content, null);
+        var bibs = new List<string>();
+        var rest = EmbeddedBibFile.Replace(content, m =>
+        {
+            var body = m.Groups["body"].Value;
+            if (!Regex.IsMatch(body, @"@[A-Za-z]+\s*[{(]")) return m.Value;
+            bibs.Add(string.Join("\n", body.Trim('\r', '\n').Split('\n').Select(l => l.TrimEnd('\r'))).Trim());
+            return "";
+        });
+        return bibs.Count == 0 ? (content, null) : (rest, string.Join("\n\n", bibs));
+    }
+
     /// <summary>
     /// The front-matter commands a publisher class writes, out of the body once read into the Title
     /// block (PublisherFrontMatterReader): they leaked as paragraph text ("acmlicensed", "Computing
@@ -535,8 +558,9 @@ public class LatexParser : ILatexParser
         "qtyproduct", "numproduct", "complexnum", "complexqty", "tablenum",
     };
 
+    // \edef, \gdef and \xdef define a macro as \def does: an \edef\tmp{…} printed "\tmp" (TeX SE 770375, 5 Dec 2026).
     private static readonly Regex MacroDefinitionStart = new(
-        @"\\(?:newcommand|renewcommand|providecommand|DeclareRobustCommand)\*?\s*\{?\s*\\([A-Za-z@]+)\s*\}?\s*(?:\[[^\]]*\]\s*){0,2}|\\def\s*\\([A-Za-z@]+)\s*(?:#\d\s*)*|\\DeclareMathOperator\*?\s*\{\s*\\([A-Za-z@]+)\s*\}\s*",
+        @"\\(?:newcommand|renewcommand|providecommand|DeclareRobustCommand)\*?\s*\{?\s*\\([A-Za-z@]+)\s*\}?\s*(?:\[[^\]]*\]\s*){0,2}|\\[egx]?def\s*\\([A-Za-z@]+)\s*(?:#\d\s*)*|\\DeclareMathOperator\*?\s*\{\s*\\([A-Za-z@]+)\s*\}\s*",
         RegexOptions.Compiled);
 
     private static readonly Regex Structural = new(
@@ -661,6 +685,10 @@ public class LatexParser : ILatexParser
         // stack is pdflatex only — picking the else (or false) branch drops
         // fontspec/unicode-math loads that would otherwise abort compilation.
         content = StripXeLuaConditionals(content);
+
+        // A .bib the source writes itself (filecontents, as TeX Stack Exchange examples do): its entries are the document's
+        // bibliography, not text. They were dropped with the preamble, so every citation printed ??? (TeX SE 770389, 5 Dec 2026).
+        (content, var embeddedBib) = TakeEmbeddedBibliography(content);
 
         // TikZ pictures are kept verbatim, comments and all: each is swapped for a
         // placeholder before anything below rewrites the source (comment stripping,
@@ -970,6 +998,19 @@ public class LatexParser : ILatexParser
         };
         foreach (var pkg in document.Metadata.Packages)
         {
+            // A package that loads biblatex itself (biblatex-chicago): the import keeps the citations (in natbib's form) and the
+            // bibliography, and the PDF prints them with natbib and BibTeX, so the package's own style is not what prints. The
+            // review said "Clean parse" (TeX SE 770389, 5 Dec 2026).
+            if (pkg.Name.StartsWith("biblatex-", StringComparison.Ordinal))
+            {
+                document.Warnings.Add(new ImportWarning
+                {
+                    Type = ImportWarningType.UnsupportedElement,
+                    Message = $"Package '{pkg.Name}' loads biblatex, which Lilia does not use: the citations and the bibliography are kept, " +
+                              $"but the PDF prints them with natbib and BibTeX in Lilia's style, not in {pkg.Name}'s style with Biber.",
+                });
+                continue;
+            }
             if (knownLimitedPackages.Contains(pkg.Name))
             {
                 document.Warnings.Add(new ImportWarning
@@ -1191,6 +1232,15 @@ public class LatexParser : ILatexParser
         if (tikz.Count > 0) RestoreTikzInElements(document, tikz);
         if (verbs.Count > 0) RestoreVerbInElements(document, verbs);
         if (documentContent.IndexOf(LangOpen) >= 0) ApplyLanguageMarks(document);
+
+        // The embedded .bib's entries, where \printbibliography (or \bibliography) printed them: at the end.
+        if (embeddedBib is not null)
+            document.Elements.Add(new ImportBibliographyEntry
+            {
+                Order = document.Elements.Count == 0 ? 0 : document.Elements.Max(e => e.Order) + 1,
+                BibTeX = embeddedBib,
+                DetectionReason = BibliographyDetectionReason.SectionContext,
+            });
 
         // Walk all text-bearing elements and harvest citation keys + reference labels.
         // The editor uses these to validate "you cited X but it's not in your bibliography"
@@ -4245,6 +4295,19 @@ public class LatexParser : ILatexParser
     private static string CleanCellText(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return raw;
+        // The paper's own macros stay as written, arguments and all, as in a paragraph (SetAsideVerbatimCommands): the
+        // cleaning below rewrote their arguments (\textbf to **…**), and the export then printed the whole use as text
+        // (TeX SE 770375, 5 Dec 2026: "\colvalue[query=qux]{two}" in a cell). The export lets them through (LatexText.EscapeCell).
+        var own = OwnMacros.Value;
+        var kept = new List<string>();
+        if (own is { Count: > 0 })
+            raw = StashCommandsWithArguments(raw, own.Contains, written => { kept.Add(written); return $"\uE0E5{kept.Count - 1}\uE0E6"; });
+        var cleaned = CleanCellTextCore(raw);
+        return kept.Count == 0 ? cleaned : Regex.Replace(cleaned, "\uE0E5(\\d+)\uE0E6", m => kept[int.Parse(m.Groups[1].Value)]);
+    }
+
+    private static string CleanCellTextCore(string raw)
+    {
         var s = CrossReference.Replace(raw, "$1");
 
         // 0. Lilia's own table markup, so a table it wrote reads back as its cells: the header
