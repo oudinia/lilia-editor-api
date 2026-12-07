@@ -7,6 +7,8 @@ using Lilia.Api.Tests.Integration.Infrastructure;
 using Lilia.Core.Entities;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Lilia.Api.Tests.Features.Connector;
@@ -285,5 +287,45 @@ public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
         ConnectorCredits.Before(free, "export_document", docx).Points.Should().Be(ConnectorCredits.NotOnPlan);
         ConnectorCredits.Before(pro, "export_document", docx).Points.Should().Be(2);
         ConnectorCredits.Before(free, "get_document", null).Action.Should().BeNull();
+        var md = new Dictionary<string, JsonElement> { ["format"] = JsonDocument.Parse("\"md\"").RootElement };
+        ConnectorCredits.Before(free, "export_document", md).Points.Should().Be(0, "the owner, 7 Dec: a Markdown export is free");
+    }
+
+    [Fact]
+    public async Task Once_the_credits_are_used_three_pdf_exports_a_day_stay_free()
+    {
+        var id = NewId("freepdf");
+        await SeedUserAsync(id);
+        var factory = Fixture.Factory.WithWebHostBuilder(b =>
+        {
+            b.UseSetting("Entitlements:Enforce", "true");
+            b.UseSetting("Connector:MonthlyCredits", "true");
+        });
+        _factories.Add(factory);
+        using var scope = factory.Services.CreateScope();
+        var cache = scope.ServiceProvider.GetRequiredService<IDistributedCache>();
+        await cache.SetStringAsync($"mcp-credits:{id}:{DateTime.UtcNow:yyyy-MM}", "10");
+        var allowance = scope.ServiceProvider.GetRequiredService<ConnectorAllowance>();
+        var pdf = new Dictionary<string, JsonElement> { ["format"] = JsonDocument.Parse("\"pdf\"").RootElement };
+
+        var eq = await allowance.DecideMonthlyAsync(id, "add_block",
+            new Dictionary<string, JsonElement> { ["type"] = JsonDocument.Parse("\"equation\"").RootElement }, default);
+        eq.Refusal.Should().NotBeNull("an equation costs 1 and the month is used");
+
+        for (var i = 0; i < 3; i++)
+        {
+            var d = await allowance.DecideMonthlyAsync(id, "export_document", pdf, default);
+            d.Refusal.Should().BeNull($"free PDF {i + 1} of 3");
+            d.Points.Should().Be(0);
+            d.UsageNote.Should().StartWith("This PDF export was free").And.Contain($"({2 - i} left today");
+            if (i == 0)
+            {
+                // A failed export gives its free PDF back.
+                await allowance.GiveBackMonthlyAsync(d);
+                (await allowance.DecideMonthlyAsync(id, "export_document", pdf, default)).Refusal.Should().BeNull();
+            }
+        }
+        (await allowance.DecideMonthlyAsync(id, "export_document", pdf, default)).Refusal
+            .Should().StartWith("This action costs 1 credit, and this month's 10 connector credits are used.");
     }
 }

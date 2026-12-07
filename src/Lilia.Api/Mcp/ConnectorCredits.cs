@@ -53,13 +53,13 @@ public static class ConnectorCredits
         ["import.ocr"] = "a PDF or image import (OCR)",
     };
 
-    // 7 Dec 2026 (the owner): a Free PDF export costs 1, so a trial can end with a PDF. Migration
+    // 7 Dec 2026 (the owner): a Free PDF export costs 1, so a trial can end with a PDF; a Markdown (plain text) export is free. Migration
     // 20261207120000_CreditPointsStored writes these tables into the free and pro plans, so the admin shows every value.
     private static readonly Dictionary<string, int> FreeDefaults = new()
     {
         ["paragraph"] = 0, ["heading"] = 0, ["otherBlock"] = 0, ["equation"] = 1, ["figureOrTable"] = 2, ["otherEdit"] = 0,
         ["check"] = 2, ["export.pdf"] = 1, ["export.docx"] = NotOnPlan, ["export.tex"] = NotOnPlan, ["export.zip"] = NotOnPlan,
-        ["export.html"] = NotOnPlan, ["export.md"] = NotOnPlan, ["import.perUnit"] = 2, ["import.unitBlocks"] = 25,
+        ["export.html"] = NotOnPlan, ["export.md"] = 0, ["import.perUnit"] = 2, ["import.unitBlocks"] = 25,
         ["import.ocr"] = NotOnPlan,
     };
 
