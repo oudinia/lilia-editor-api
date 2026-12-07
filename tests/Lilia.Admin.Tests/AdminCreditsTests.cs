@@ -56,7 +56,7 @@ public class AdminCreditsTests(AdminFixture fx)
         var original = await CapsOf("free");
         try
         {
-            await SetCaps("free", """{"maxDocs": 3, "aiCreditsPerMonth": 75, "mcpCreditsPerMonth": 10, "creditPoints": {"heading": 1}}""");
+            await SetCaps("free", """{"maxDocs": 3, "aiCreditsPerMonth": 75, "exportPageLimit": 7, "mcpCreditsPerMonth": 10, "creditPoints": {"heading": 1}}""");
             using var scope = fx.Factory.Services.CreateScope();
             var error = await Credits(scope).SaveAsync("free",
                 new Dictionary<string, int?> { ["mcpCreditsPerMonth"] = 12, ["export.docx"] = 3, ["heading"] = null }, "credits-admin@lilia.test");
@@ -65,7 +65,8 @@ public class AdminCreditsTests(AdminFixture fx)
             var caps = JsonDocument.Parse(await CapsOf("free")).RootElement;
             caps.GetProperty("mcpCreditsPerMonth").GetInt32().Should().Be(12);
             caps.GetProperty("maxDocs").GetInt32().Should().Be(3, "other plan keys stay");
-            caps.GetProperty("aiCreditsPerMonth").GetInt32().Should().Be(75, "keys the page doesn't show stay");
+            caps.GetProperty("aiCreditsPerMonth").GetInt32().Should().Be(75, "keys the save didn't name stay");
+            caps.GetProperty("exportPageLimit").GetInt32().Should().Be(7, "keys the page doesn't show stay");
             var points = caps.GetProperty("creditPoints");
             points.GetProperty("export.docx").GetInt32().Should().Be(3);
             points.TryGetProperty("heading", out _).Should().BeFalse("an emptied field goes back to the default");
@@ -92,7 +93,7 @@ public class AdminCreditsTests(AdminFixture fx)
         (await credits.SaveAsync("free", new Dictionary<string, int?> { ["mcpCreditsPerMonth"] = 5, ["import.unitBlocks"] = 0 }, "x@lilia.test"))
             .Should().NotBeNull("blocks per unit is a size, 1 or more");
         (await credits.SaveAsync("free", new Dictionary<string, int?> { ["import.unitBlocks"] = -1 }, "x@lilia.test")).Should().NotBeNull();
-        (await credits.SaveAsync("free", new Dictionary<string, int?> { ["aiCreditsPerMonth"] = 5 }, "x@lilia.test")).Should().NotBeNull("not a key of this page");
+        (await credits.SaveAsync("free", new Dictionary<string, int?> { ["maxDocsPerFolder"] = 5 }, "x@lilia.test")).Should().NotBeNull("not a key of this page");
         (await credits.SaveAsync("no-such-plan", new Dictionary<string, int?> { ["equation"] = 1 }, "x@lilia.test")).Should().NotBeNull();
 
         (await CapsOf("free")).Should().Be(before);
