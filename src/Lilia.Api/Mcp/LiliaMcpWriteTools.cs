@@ -616,6 +616,15 @@ public sealed class LiliaMcpWriteTools(
             if (result.Document is null)
                 return new { error = $"Lilia could not import this file: {result.Job?.ErrorMessage ?? "the importer produced no document"}" };
             logger.LogInformation("[Mcp] import_document {File} ({Kind}) → {DocId} by {App}", name, kind, result.Document.Id, await AppNameAsync());
+            // Free's per-document caps (7 Dec 2026, launch-bot #312): an import can't get around them. One that passes a
+            // cap is removed again (it was made by this call) and refused with which cap.
+            if (await CapRulesAsync() is { } capRules && db is not null
+                && ConnectorCredits.CapPassed(capRules, await ConnectorCredits.TypesAsync(db, result.Document.Id)) is { } passed)
+            {
+                if (await documents.DeleteDocumentAsync(result.Document.Id, UserId))
+                    await documents.PermanentDeleteDocumentAsync(result.Document.Id, UserId);
+                return new { error = ConnectorAllowance.CapMessage(passed), category = "plan-limit" };
+            }
             // MCP-123: a .tex with \write18 or \input{|…} was imported without a word (the preamble's
             // dropped, the body's kept as text), though every other write tool refuses it (MCP-45) and
             // the compile does. The file is still imported, so the author can fix it in the editor; the
@@ -1007,8 +1016,22 @@ public sealed class LiliaMcpWriteTools(
             return new { error = "A cover block is for ePub books; the PDF has no place for it. Use set_title for the title page, and a figure for an image.", category = "invalid" };
         var (doc, refusal) = await WritableAsync(documentId);
         if (doc is null) return refusal!;
+        // Free's per-document caps (7 Dec 2026, launch-bot #312): one block more is checked before it is written.
+        if (tool is "add_block" or "add_section" && await CapRulesAsync() is { } rules && db is not null)
+        {
+            var type = tool == "add_section" ? Lilia.Core.Entities.BlockTypes.Heading
+                : (args.GetValueOrDefault("type") as string)?.Trim().ToLowerInvariant() ?? Lilia.Core.Entities.BlockTypes.Paragraph;
+            var types = await ConnectorCredits.TypesAsync(db, doc.Id);
+            types.Add(type);
+            if (ConnectorCredits.CapPassed(rules, types) is { } passed)
+                return new { error = ConnectorAllowance.CapMessage(passed), category = "plan-limit" };
+        }
         return (await RunAsync(doc, tool, args)).Reply;
     }
+
+    /// <summary>The author's credit rules when their plan has per-document caps and monthly credits are on; else null.</summary>
+    private async Task<ConnectorCredits.Rules?> CapRulesAsync() =>
+        allowance is not null && await allowance.RulesAsync(UserId) is { HasCaps: true } rules ? rules : null;
 
     /// <summary>The document, when the author may change it through an app; else why not.</summary>
     private async Task<(Lilia.Core.DTOs.DocumentDto? Doc, object? Refusal)> WritableAsync(string? documentId)
@@ -1065,6 +1088,25 @@ public sealed class LiliaMcpWriteTools(
                 logger.LogWarning(ex, "[Mcp] {Tool} failed on {DocId}", tool, doc.Id);
                 return (new { error = $"Lilia could not {PublicName(tool)}: {ex.Message}" }, false);
             }
+        }
+
+        // Free's per-document caps (7 Dec 2026, launch-bot #312): a paste or a rewrite that passed one is undone, back to
+        // the undo point saved just before it, and refused with which cap.
+        if (bulk && changed.Count > 0 && undo is { } before && db is not null && await CapRulesAsync() is { } capRules
+            && ConnectorCredits.CapPassed(capRules, await ConnectorCredits.TypesAsync(db, doc.Id)) is { } passed)
+        {
+            try
+            {
+                db.ChangeTracker.Clear();
+                await versions.RestoreVersionAsync(doc.Id, before, UserId);
+                cache.Remove(UndoKey(doc.Id));
+                await hub.Clients.Group($"doc-{doc.Id}").SendAsync("DocumentChangedExternally", new { source = "mcp", app, tool = "restore_version", blockIds = Array.Empty<string>(), undoVersionId = (Guid?)null, at = DateTime.UtcNow });
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "[Mcp] Undoing {Tool} past a cap failed on {DocId}", tool, doc.Id);
+            }
+            return (new { error = ConnectorAllowance.CapMessage(passed), category = "plan-limit" }, false);
         }
 
         // After a paste or a rewrite, the next edit saves its own undo point: the document as the paste left it.

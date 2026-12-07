@@ -7,33 +7,89 @@ using ModelContextProtocol.Protocol;
 namespace Lilia.Api.Mcp;
 
 /// <summary>
-/// What a connector action costs in monthly credits (the owner, 7 Dec 2026, launch-bot #312): the same mechanism as
-/// the daily actions, counted per calendar month (UTC), with points by kind of action. Free has 10 credits a month,
-/// Pro 75 (the plan's <c>mcpCreditsPerMonth</c>). Rule from #312: when costs need tuning, change the points here,
-/// never the monthly numbers.
+/// Monthly connector credits (the owner, 7 Dec 2026, launch-bot #312, second table at 06:57): Free is a trial, not a
+/// plan to stay on. Points meter what costs Lilia something (compiles, exports, imports, OCR) and what makes a document
+/// heavy (equations, figures, tables); reading and writing text cost nothing. Every value is the plan's, in its
+/// <c>caps</c>, editable from the admin's Credits page without a deploy; the defaults below apply to a key a plan doesn't
+/// set.
 ///
-/// <list type="table">
-/// <item>Reads, help and whoami: 0 (looking costs nothing, so 10 credits aren't spent on reading a document).</item>
-/// <item>A paragraph, heading or any other block written or edited: 1. An equation: 3. A figure or table: 3.</item>
-/// <item>A tool that writes several blocks (create_document with a draft, paste_content, apply_lml, rewrite_document,
-/// add_section): the sum over the blocks it wrote, at least 1.</item>
-/// <item>An import: 1 per 50 blocks imported, at least 2.</item>
-/// <item>A Word export: 2. A check (compile), or a PDF, LaTeX or zip export: 1.</item>
-/// <item>Anything else that changes a document (a removal, a reorder, settings, a comment, a reference): 1.</item>
+/// <list type="bullet">
+/// <item><c>mcpCreditsPerMonth</c>: points a calendar month (UTC). Free 10, Pro 75, -1 no limit.</item>
+/// <item><c>maxBlocksPerDocument</c>, <c>maxEquationsPerDocument</c>, <c>maxFiguresTablesPerDocument</c>: per-document caps
+/// (Free 30, 5, 3; -1 none). An import or a write that would pass them is refused and says which.</item>
+/// <item><c>creditPoints</c>: points per action, -1 when the action is not on the plan (Pro only).</item>
 /// </list>
 /// </summary>
 public static class ConnectorCredits
 {
     /// <summary>The plan cap: credits a calendar month; -1 or missing is no monthly limit.</summary>
     public const string CapKey = "mcpCreditsPerMonth";
+    public const string PointsKey = "creditPoints";
+    public const string MaxBlocksKey = "maxBlocksPerDocument";
+    public const string MaxEquationsKey = "maxEquationsPerDocument";
+    public const string MaxFiguresTablesKey = "maxFiguresTablesPerDocument";
 
-    public const int Block = 1;
-    public const int Equation = 3;
-    public const int FigureOrTable = 3;
-    public const int ImportMinimum = 2;
-    public const int ImportBlocksPerCredit = 50;
-    public const int WordExport = 2;
-    public const int Compile = 1;
+    /// <summary>A value of -1: the action is not on this plan.</summary>
+    public const int NotOnPlan = -1;
+
+    /// <summary>Every action a plan prices, with its plain name.</summary>
+    public static readonly IReadOnlyDictionary<string, string> Actions = new Dictionary<string, string>
+    {
+        ["paragraph"] = "a paragraph",
+        ["heading"] = "a heading",
+        ["otherBlock"] = "a list, quote, code or other block",
+        ["equation"] = "an equation",
+        ["figureOrTable"] = "a figure or table",
+        ["otherEdit"] = "a removal, reorder, setting or comment",
+        ["check"] = "a compile or check",
+        ["export.pdf"] = "a PDF export",
+        ["export.docx"] = "a Word export",
+        ["export.tex"] = "a LaTeX export",
+        ["export.zip"] = "a zip export",
+        ["export.html"] = "an HTML export",
+        ["export.md"] = "a Markdown export",
+        ["import.perUnit"] = "a LaTeX or Word import",
+        ["import.unitBlocks"] = "blocks per import unit",
+        ["import.ocr"] = "a PDF or image import (OCR)",
+    };
+
+    private static readonly Dictionary<string, int> FreeDefaults = new()
+    {
+        ["paragraph"] = 0, ["heading"] = 0, ["otherBlock"] = 0, ["equation"] = 1, ["figureOrTable"] = 2, ["otherEdit"] = 0,
+        ["check"] = 2, ["export.pdf"] = 2, ["export.docx"] = NotOnPlan, ["export.tex"] = NotOnPlan, ["export.zip"] = NotOnPlan,
+        ["export.html"] = NotOnPlan, ["export.md"] = NotOnPlan, ["import.perUnit"] = 2, ["import.unitBlocks"] = 25,
+        ["import.ocr"] = NotOnPlan,
+    };
+
+    private static readonly Dictionary<string, int> PaidDefaults = new()
+    {
+        ["paragraph"] = 0, ["heading"] = 0, ["otherBlock"] = 0, ["equation"] = 1, ["figureOrTable"] = 2, ["otherEdit"] = 0,
+        ["check"] = 1, ["export.pdf"] = 1, ["export.docx"] = 2, ["export.tex"] = 1, ["export.zip"] = 1,
+        ["export.html"] = 1, ["export.md"] = 1, ["import.perUnit"] = 2, ["import.unitBlocks"] = 25, ["import.ocr"] = 5,
+    };
+
+    /// <summary>A plan's credit rules: its points per action and its per-document caps (-1: none).</summary>
+    public sealed record Rules(string Slug, IReadOnlyDictionary<string, int> Points, int MaxBlocks, int MaxEquations, int MaxFiguresTables)
+    {
+        public int this[string action] => Points.TryGetValue(action, out var p) ? p : 0;
+        public bool HasCaps => MaxBlocks >= 0 || MaxEquations >= 0 || MaxFiguresTables >= 0;
+    }
+
+    /// <summary>The rules from a plan's caps, over the defaults (Free's for the free plan, the paid ones for the others).</summary>
+    public static Rules For(string slug, JsonElement caps)
+    {
+        var free = slug == "free";
+        var points = new Dictionary<string, int>(free ? FreeDefaults : PaidDefaults);
+        if (caps.ValueKind == JsonValueKind.Object && caps.TryGetProperty(PointsKey, out var set) && set.ValueKind == JsonValueKind.Object)
+            foreach (var p in set.EnumerateObject())
+                if (p.Value.ValueKind == JsonValueKind.Number && p.Value.TryGetInt32(out var v) && v >= NotOnPlan)
+                    points[p.Name] = v;
+        if (points["import.unitBlocks"] < 1) points["import.unitBlocks"] = 25;
+        int Cap(string key, int fallback) =>
+            caps.ValueKind == JsonValueKind.Object && caps.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)
+                ? n : fallback;
+        return new Rules(slug, points, Cap(MaxBlocksKey, free ? 30 : -1), Cap(MaxEquationsKey, free ? 5 : -1), Cap(MaxFiguresTablesKey, free ? 3 : -1));
+    }
 
     /// <summary>Reads: cost nothing.</summary>
     private static readonly HashSet<string> Reads = new(StringComparer.Ordinal)
@@ -43,91 +99,146 @@ public static class ConnectorCredits
         "list_comments", "get_document",
     };
 
-    /// <summary>Tools whose cost depends on the blocks they wrote: charged first at <see cref="Before"/>, settled after.</summary>
+    /// <summary>Tools whose cost is the blocks they wrote: charged first at <see cref="Before"/>, settled after.</summary>
     private static readonly HashSet<string> ByBlocks = new(StringComparer.Ordinal)
     {
-        "add_block", "edit_block", "paste_content", "apply_lml", "rewrite_document", "add_section",
+        "edit_block", "paste_content", "apply_lml", "rewrite_document", "add_section",
     };
 
-    /// <summary>Imports: settled by the size of what was imported.</summary>
-    private static readonly HashSet<string> Imports = new(StringComparer.Ordinal) { "import_document" };
-
-    /// <summary>The points of one block of this type.</summary>
-    public static int ForBlock(string? type) => type switch
+    /// <summary>The action a block of this type is priced as.</summary>
+    public static string BlockAction(string? type) => type switch
     {
-        BlockTypes.Equation => Equation,
-        BlockTypes.Figure or BlockTypes.Table => FigureOrTable,
-        _ => Block,
+        BlockTypes.Paragraph => "paragraph",
+        BlockTypes.Heading => "heading",
+        BlockTypes.Equation => "equation",
+        BlockTypes.Figure or BlockTypes.Table => "figureOrTable",
+        _ => "otherBlock",
     };
 
-    /// <summary>The points of an import of this many blocks.</summary>
-    public static int ForImport(int blocks) => Math.Max(ImportMinimum, (blocks + ImportBlocksPerCredit - 1) / ImportBlocksPerCredit);
+    /// <summary>Whether a block of this type counts toward the equations cap, the figures-and-tables cap, or neither.</summary>
+    private static bool IsEquation(string type) => type == BlockTypes.Equation;
+    private static bool IsFigureOrTable(string type) => type is BlockTypes.Figure or BlockTypes.Table;
 
     /// <summary>
-    /// What the call costs before it runs: the exact cost when the arguments say it, else the least it can cost (a write
-    /// of several blocks is settled after it ran, by <see cref="SettleAsync"/>). 0 for a read.
+    /// The action a call is priced as before it runs, and its points (the least it can cost when it is settled after):
+    /// null action for a read (free).
     /// </summary>
-    public static int Before(string tool, IReadOnlyDictionary<string, JsonElement>? args)
+    public static (string? Action, int Points) Before(Rules rules, string tool, IReadOnlyDictionary<string, JsonElement>? args)
     {
-        if (Reads.Contains(tool)) return 0;
+        if (Reads.Contains(tool)) return (null, 0);
         switch (tool)
         {
             case "add_block":
-                return ForBlock(Text(args, "type"));
+                var action = BlockAction(Text(args, "type")?.Trim().ToLowerInvariant() switch
+                {
+                    "figure" => BlockTypes.Figure, "table" => BlockTypes.Table, "equation" => BlockTypes.Equation,
+                    "heading" => BlockTypes.Heading, "paragraph" => BlockTypes.Paragraph, var other => other,
+                });
+                return (action, rules[action]);
+            case "add_figure_image":
+                return ("figureOrTable", rules["figureOrTable"]);
+            case "add_section":
+                return ("heading", rules["heading"]);
             case "export_document":
-                return string.Equals(Text(args, "format"), "docx", StringComparison.OrdinalIgnoreCase) ? WordExport : Compile;
+                var format = (Text(args, "format") ?? "pdf").Trim().ToLowerInvariant();
+                var exportAction = format switch { "docx" or "word" => "export.docx", "tex" or "latex" => "export.tex", "zip" => "export.zip", "html" => "export.html", "md" or "markdown" => "export.md", _ => "export.pdf" };
+                return (exportAction, rules[exportAction]);
             case "check_document":
-                return Compile;
+                return ("check", rules["check"]);
             case "import_document":
+                if (IsOcrImport(args))
+                    return ("import.ocr", rules["import.ocr"]);
+                return ("import.perUnit", rules["import.perUnit"]);
             case "start_import":
             case "start_bulk_import":
-                return ImportMinimum;
+                return ("import.perUnit", rules["import.perUnit"]);
+            case "create_document":
+                return (HasText(args, "content") || HasText(args, "lml") ? "paragraph" : "otherEdit", 0);
+            case "edit_block":
+            case "paste_content":
+            case "apply_lml":
+            case "rewrite_document":
+                return ("paragraph", rules["paragraph"]);
             default:
-                return Block;
+                return ("otherEdit", rules["otherEdit"]);
         }
     }
 
     /// <summary>Whether the call's cost is known only after it ran.</summary>
     public static bool Settles(string tool, IReadOnlyDictionary<string, JsonElement>? args) =>
-        ByBlocks.Contains(tool) || Imports.Contains(tool)
+        ByBlocks.Contains(tool) || tool == "import_document" && !IsOcrImport(args)
         || tool == "create_document" && (HasText(args, "content") || HasText(args, "lml"));
+
+    /// <summary>An import of a PDF or an image: read by OCR, priced as one.</summary>
+    private static bool IsOcrImport(IReadOnlyDictionary<string, JsonElement>? args) =>
+        (Text(args, "format") ?? Path.GetExtension(Text(args, "filename") ?? "").TrimStart('.')).ToLowerInvariant()
+            is "pdf" or "image" or "jpg" or "jpeg" or "png";
+
+    /// <summary>The points of these blocks: each at its type's price.</summary>
+    public static int ForBlocks(Rules rules, IEnumerable<string> types) => types.Sum(t => Math.Max(0, rules[BlockAction(t)]));
+
+    /// <summary>The points of a LaTeX or Word import: per unit of blocks, plus each equation, figure and table at its price.</summary>
+    public static int ForImport(Rules rules, IReadOnlyCollection<string> types)
+    {
+        var unit = Math.Max(1, rules["import.unitBlocks"]);
+        var units = Math.Max(1, (types.Count + unit - 1) / unit);
+        return Math.Max(0, rules["import.perUnit"]) * units
+            + types.Where(t => IsEquation(t) || IsFigureOrTable(t)).Sum(t => Math.Max(0, rules[BlockAction(t)]));
+    }
 
     /// <summary>
     /// What the call cost, from what it wrote: the blocks of its document created or changed since it started (a write),
-    /// or every block of the imported document (an import). Null when it can't be told (no document in the reply): the
-    /// charge made before then stands.
+    /// or every block of the imported document (an import). Null when it can't be told: the charge made before stands.
     /// </summary>
-    public static async Task<int?> SettleAsync(LiliaDbContext db, string tool, IReadOnlyDictionary<string, JsonElement>? args,
+    public static async Task<int?> SettleAsync(LiliaDbContext db, Rules rules, string tool, IReadOnlyDictionary<string, JsonElement>? args,
         CallToolResult result, DateTime startedAt, CancellationToken ct)
     {
         var documentId = DocumentId(args) ?? DocumentIdOf(result);
         if (documentId is not { } doc) return null;
-        if (Imports.Contains(tool))
-        {
-            var count = await db.Blocks.AsNoTracking().CountAsync(b => b.DocumentId == doc, ct);
-            return ForImport(count);
-        }
-        // A tiny margin: the database clock and this one are the same server, but a write stamped in the same tick counts.
+        if (tool == "import_document")
+            return ForImport(rules, await db.Blocks.AsNoTracking().Where(b => b.DocumentId == doc).Select(b => b.Type).ToListAsync(ct));
         var since = startedAt.AddMilliseconds(-5);
         IQueryable<Block> written = db.Blocks.AsNoTracking().Where(b => b.DocumentId == doc && (b.CreatedAt >= since || b.UpdatedAt >= since));
         if (tool == "edit_block" && Guid.TryParse(Text(args, "blockId"), out var blockId))
             written = written.Where(b => b.Id == blockId);
         var types = await written.Select(b => b.Type).ToListAsync(ct);
-        return types.Count == 0 ? null : Math.Max(1, types.Sum(ForBlock));
+        return types.Count == 0 ? null : ForBlocks(rules, types);
     }
 
-    /// <summary>The points table, as whoami and the help show it.</summary>
-    public static object Table => new
+    /// <summary>
+    /// Which per-document cap a document of these block types passes, in words, or null when it is within them all
+    /// (or the plan has none).
+    /// </summary>
+    public static string? CapPassed(Rules rules, IReadOnlyCollection<string> types)
     {
-        reads = 0,
-        paragraphOrHeading = Block,
-        equation = Equation,
-        figureOrTable = FigureOrTable,
-        import = $"1 per {ImportBlocksPerCredit} blocks imported, at least {ImportMinimum}",
-        wordExport = WordExport,
-        compileOrPdfLatexZipExport = Compile,
-        otherChanges = Block,
-        note = "A write of several blocks costs the sum of its blocks. Reads, help and whoami are free.",
+        if (rules.MaxBlocks >= 0 && types.Count > rules.MaxBlocks)
+            return $"{rules.MaxBlocks} blocks a document (this one would have {types.Count})";
+        var equations = types.Count(IsEquation);
+        if (rules.MaxEquations >= 0 && equations > rules.MaxEquations)
+            return $"{rules.MaxEquations} equations a document (this one would have {equations})";
+        var figures = types.Count(IsFigureOrTable);
+        if (rules.MaxFiguresTables >= 0 && figures > rules.MaxFiguresTables)
+            return $"{rules.MaxFiguresTables} figures and tables a document (this one would have {figures})";
+        return null;
+    }
+
+    /// <summary>The block types a document has now.</summary>
+    public static Task<List<string>> TypesAsync(LiliaDbContext db, Guid documentId, CancellationToken ct = default) =>
+        db.Blocks.AsNoTracking().Where(b => b.DocumentId == documentId).Select(b => b.Type).ToListAsync(ct);
+
+    /// <summary>The points table, as whoami shows it: each action's points, or "not on this plan".</summary>
+    public static object Table(Rules rules) => new
+    {
+        points = Actions.Keys.Where(k => k != "import.unitBlocks")
+            .ToDictionary(k => k, k => rules[k] == NotOnPlan ? (object)"not on this plan" : rules[k]),
+        importUnitBlocks = rules["import.unitBlocks"],
+        perDocument = new
+        {
+            maxBlocks = rules.MaxBlocks < 0 ? (int?)null : rules.MaxBlocks,
+            maxEquations = rules.MaxEquations < 0 ? (int?)null : rules.MaxEquations,
+            maxFiguresAndTables = rules.MaxFiguresTables < 0 ? (int?)null : rules.MaxFiguresTables,
+        },
+        note = $"Reads are free. A LaTeX or Word import costs {rules["import.perUnit"]} per {rules["import.unitBlocks"]} blocks, plus each equation, figure and table at its price.",
     };
 
     private static string? Text(IReadOnlyDictionary<string, JsonElement>? args, string name) =>

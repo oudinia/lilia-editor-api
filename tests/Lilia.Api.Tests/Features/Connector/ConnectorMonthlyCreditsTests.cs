@@ -12,9 +12,10 @@ using Xunit;
 namespace Lilia.Api.Tests.Features.Connector;
 
 /// <summary>
-/// Monthly connector credits (the owner, 7 Dec 2026, launch-bot #312), with <c>Connector:MonthlyCredits</c> on: Free 10
-/// credits a month, Pro 75; reads are free; a paragraph costs 1, an equation 3; each counted reply says what it cost and
-/// what is left; past the month a call is refused with its cost and the renewal date, and reads still work.
+/// Monthly connector credits (the owner, 7 Dec 2026, launch-bot #312, second table), with <c>Connector:MonthlyCredits</c>
+/// on: Free 10 a month, Pro 75; reads and text cost 0, an equation 1, a figure or table 2, a compile 2 on Free; Word and
+/// other exports are Pro only on Free; Free documents hold 30 blocks, 5 equations, 3 figures and tables; the 25 actions a
+/// day stay as a guard; every counted reply says what it cost and what is left.
 /// </summary>
 public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
 {
@@ -74,55 +75,118 @@ public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
 
     private static string Usage(string text) => JsonDocument.Parse(text).RootElement.GetProperty("usage").GetString()!;
 
-    [Fact]
-    public async Task The_plans_carry_monthly_credits_free_10_pro_75_and_the_others_no_limit()
+    private async Task<string> NewDocumentAsync(HttpClient client)
     {
-        await using var db = CreateDbContext();
-        var caps = await db.Plans.AsNoTracking().ToDictionaryAsync(p => p.Slug, p => p.Caps.RootElement.GetProperty(ConnectorCredits.CapKey).GetInt32());
-        caps["free"].Should().Be(10);
-        caps["pro"].Should().Be(75);
-        caps.Where(c => c.Key is not ("free" or "pro")).Should().OnlyContain(c => c.Value == -1);
+        var created = await CallAsync(client, "create_document", new { title = "Credits" });
+        created.IsError.Should().BeFalse(created.Text);
+        return JsonDocument.Parse(created.Text).RootElement.GetProperty("id").GetString()!;
     }
 
     [Fact]
-    public async Task Free_reads_cost_nothing_a_paragraph_1_an_equation_3_and_each_reply_says_the_cost_and_what_is_left()
+    public async Task The_plans_carry_monthly_credits_and_free_per_document_caps()
+    {
+        await using var db = CreateDbContext();
+        var plans = await db.Plans.AsNoTracking().ToListAsync();
+        int Cap(string slug, string key) => plans.Single(p => p.Slug == slug).Caps.RootElement.GetProperty(key).GetInt32();
+        Cap("free", ConnectorCredits.CapKey).Should().Be(10);
+        Cap("pro", ConnectorCredits.CapKey).Should().Be(75);
+        Cap("free", ConnectorCredits.MaxBlocksKey).Should().Be(30);
+        Cap("free", ConnectorCredits.MaxEquationsKey).Should().Be(5);
+        Cap("free", ConnectorCredits.MaxFiguresTablesKey).Should().Be(3);
+        Cap("pro", ConnectorCredits.MaxBlocksKey).Should().Be(-1);
+    }
+
+    [Fact]
+    public async Task Free_reads_and_text_cost_nothing_an_equation_1_and_each_reply_says_the_cost_and_what_is_left()
     {
         var id = NewId("free");
         await SeedUserAsync(id);
         var client = Caller(id);
 
-        for (var i = 0; i < 15; i++)
-            (await CallAsync(client, "list_documents")).IsError.Should().BeFalse("reads are free, past 10 too");
+        for (var i = 0; i < 5; i++)
+            (await CallAsync(client, "list_documents")).IsError.Should().BeFalse("reads are free");
+        var docId = await NewDocumentAsync(client);
 
-        var created = await CallAsync(client, "create_document", new { title = "Credits" });
-        created.IsError.Should().BeFalse(created.Text);
-        Usage(created.Text).Should().StartWith("This action cost 1 credit; 9 of 10 connector credits left this month");
-        var docId = JsonDocument.Parse(created.Text).RootElement.GetProperty("id").GetString()!;
+        var para = await CallAsync(client, "add_block", new { documentId = docId, type = "paragraph", content = "{\"text\":\"Hello.\"}" });
+        para.IsError.Should().BeFalse(para.Text);
+        Usage(para.Text).Should().StartWith("This action cost 0 credits; 10 of 10 connector credits left this month");
 
         var eq = await CallAsync(client, "add_block", new { documentId = docId, type = "equation", content = "{\"latex\":\"E = mc^2\"}" });
         eq.IsError.Should().BeFalse(eq.Text);
-        Usage(eq.Text).Should().StartWith("This action cost 3 credits; 6 of 10");
+        Usage(eq.Text).Should().StartWith("This action cost 1 credit; 9 of 10");
 
-        var para = await CallAsync(client, "add_block", new { documentId = docId, type = "paragraph", content = "{\"text\":\"Hello.\"}" });
-        Usage(para.Text).Should().StartWith("This action cost 1 credit; 5 of 10");
-
-        // Two equations: 6 credits, but only 5 are left: refused with its cost, what is left and the renewal date.
-        for (var i = 0; i < 1; i++)
-            (await CallAsync(client, "add_block", new { documentId = docId, type = "equation", content = "{\"latex\":\"a\"}" })).IsError.Should().BeFalse();
-        // 2 left now; an equation costs 3.
-        var refused = await CallAsync(client, "add_block", new { documentId = docId, type = "equation", content = "{\"latex\":\"b\"}" });
-        refused.IsError.Should().BeTrue();
-        refused.Text.Should().Contain("This action costs 3 credits").And.Contain("only 2 of this month's 10 connector credits are left")
-            .And.Contain("They renew on 1 ").And.Contain("Reads stay free")
-            .And.NotContainEquivalentOf("upgrade").And.NotContain("/settings/billing");
-
-        (await CallAsync(client, "get_outline", new { documentId = docId })).IsError.Should().BeFalse("reads stay free at the limit");
         var who = await CallAsync(client, "whoami");
-        who.IsError.Should().BeFalse();
         var credits = JsonDocument.Parse(who.Text).RootElement.GetProperty("credits");
         credits.GetProperty("monthlyCredits").GetInt32().Should().Be(10);
-        credits.GetProperty("leftThisMonth").GetInt32().Should().Be(2);
-        credits.GetProperty("points").GetProperty("equation").GetInt32().Should().Be(3);
+        credits.GetProperty("leftThisMonth").GetInt32().Should().Be(9);
+        var points = credits.GetProperty("points");
+        points.GetProperty("points").GetProperty("equation").GetInt32().Should().Be(1);
+        points.GetProperty("points").GetProperty("export.docx").GetString().Should().Be("not on this plan");
+        points.GetProperty("perDocument").GetProperty("maxEquations").GetInt32().Should().Be(5);
+    }
+
+    [Fact]
+    public async Task On_free_a_word_export_is_pro_only_and_costs_nothing()
+    {
+        var id = NewId("docx");
+        await SeedUserAsync(id);
+        var client = Caller(id);
+        var docId = await NewDocumentAsync(client);
+        var refused = await CallAsync(client, "export_document", new { documentId = docId, format = "docx" });
+        refused.IsError.Should().BeTrue();
+        refused.Text.Should().StartWith("A Word export is part of Lilia Pro, not the free plan.")
+            .And.Contain("https://liliaeditor.com/#pricing").And.NotContain("/settings/billing").And.NotContainEquivalentOf("checkout");
+        var who = await CallAsync(client, "whoami");
+        JsonDocument.Parse(who.Text).RootElement.GetProperty("credits").GetProperty("leftThisMonth").GetInt32().Should().Be(10);
+    }
+
+    [Fact]
+    public async Task The_sixth_equation_of_a_free_document_is_refused_with_its_cap()
+    {
+        var id = NewId("cap");
+        await SeedUserAsync(id);
+        var client = Caller(id);
+        var docId = await NewDocumentAsync(client);
+        for (var i = 0; i < 5; i++)
+            (await CallAsync(client, "add_block", new { documentId = docId, type = "equation", content = $"{{\"latex\":\"x_{i}\"}}" })).IsError.Should().BeFalse();
+        var refused = await CallAsync(client, "add_block", new { documentId = docId, type = "equation", content = "{\"latex\":\"y\"}" });
+        refused.IsError.Should().BeTrue();
+        refused.Text.Should().Contain("5 equations a document").And.Contain("Nothing was changed").And.Contain("no per-document limits");
+        await using var db = CreateDbContext();
+        (await db.Blocks.CountAsync(b => b.DocumentId == Guid.Parse(docId) && b.Type == "equation")).Should().Be(5);
+        var who = await CallAsync(client, "whoami");
+        JsonDocument.Parse(who.Text).RootElement.GetProperty("credits").GetProperty("leftThisMonth").GetInt32().Should().Be(5, "the refused one cost nothing");
+    }
+
+    [Fact]
+    public async Task A_paste_past_a_cap_is_undone_and_refused()
+    {
+        var id = NewId("paste");
+        await SeedUserAsync(id);
+        var client = Caller(id);
+        var docId = await NewDocumentAsync(client);
+        (await CallAsync(client, "add_block", new { documentId = docId, type = "paragraph", content = "{\"text\":\"Kept.\"}" })).IsError.Should().BeFalse();
+        var latex = string.Join("\n\n", Enumerable.Range(1, 6).Select(i => $"\\begin{{equation}}a_{i} = b\\end{{equation}}"));
+        var refused = await CallAsync(client, "paste_content", new { documentId = docId, content = latex, format = "latex" });
+        refused.IsError.Should().BeTrue(refused.Text);
+        refused.Text.Should().Contain("5 equations a document");
+        await using var db = CreateDbContext();
+        (await db.Blocks.CountAsync(b => b.DocumentId == Guid.Parse(docId) && b.Type == "equation")).Should().Be(0, "the paste was undone");
+        (await db.Blocks.CountAsync(b => b.DocumentId == Guid.Parse(docId) && b.Type == "paragraph")).Should().BeGreaterThan(0, "what was there stays");
+    }
+
+    [Fact]
+    public async Task Free_keeps_25_actions_a_day_as_a_guard_reads_included()
+    {
+        var id = NewId("daily");
+        await SeedUserAsync(id);
+        var client = Caller(id);
+        for (var i = 0; i < 25; i++)
+            (await CallAsync(client, "list_documents")).IsError.Should().BeFalse($"action {i + 1} of 25");
+        var refused = await CallAsync(client, "list_documents");
+        refused.IsError.Should().BeTrue();
+        refused.Text.Should().Contain("25 connector actions a day");
+        (await CallAsync(client, "search_help", new { query = "export" })).IsError.Should().BeFalse("help stays open");
     }
 
     [Fact]
@@ -138,45 +202,68 @@ public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
     }
 
     [Fact]
-    public async Task Pro_has_75_credits_a_month()
+    public async Task Pro_has_75_credits_and_no_document_caps()
     {
         var id = NewId("pro");
         await SeedUserAsync(id);
         await GivePlanAsync(id, "pro");
         var client = Caller(id);
-        var created = await CallAsync(client, "create_document", new { title = "Pro credits" });
-        Usage(created.Text).Should().StartWith("This action cost 1 credit; 74 of 75");
+        var docId = await NewDocumentAsync(client);
+        for (var i = 0; i < 6; i++)
+            (await CallAsync(client, "add_block", new { documentId = docId, type = "equation", content = $"{{\"latex\":\"x_{i}\"}}" })).IsError.Should().BeFalse("Pro has no caps");
+        var who = await CallAsync(client, "whoami");
+        JsonDocument.Parse(who.Text).RootElement.GetProperty("credits").GetProperty("leftThisMonth").GetInt32().Should().Be(69);
+    }
+
+    private static JsonElement Caps(string json) => JsonDocument.Parse(json).RootElement;
+
+    [Fact]
+    public void The_rules_are_the_plans_over_the_defaults()
+    {
+        var free = ConnectorCredits.For("free", Caps("{}"));
+        free["equation"].Should().Be(1);
+        free["figureOrTable"].Should().Be(2);
+        free["check"].Should().Be(2);
+        free["export.pdf"].Should().Be(2);
+        free["export.docx"].Should().Be(ConnectorCredits.NotOnPlan);
+        free["import.ocr"].Should().Be(ConnectorCredits.NotOnPlan);
+        free.MaxBlocks.Should().Be(30);
+
+        var pro = ConnectorCredits.For("pro", Caps("{}"));
+        pro["check"].Should().Be(1);
+        pro["export.docx"].Should().Be(2);
+        pro["import.ocr"].Should().Be(5);
+        pro.HasCaps.Should().BeFalse();
+
+        var tuned = ConnectorCredits.For("free", Caps("{\"creditPoints\":{\"equation\":4,\"export.docx\":3},\"maxEquationsPerDocument\":8}"));
+        tuned["equation"].Should().Be(4);
+        tuned["export.docx"].Should().Be(3, "the admin made it a Free action");
+        tuned.MaxEquations.Should().Be(8);
     }
 
     [Fact]
-    public async Task A_draft_of_several_blocks_costs_the_sum_of_its_blocks()
+    public void An_import_costs_2_per_25_blocks_plus_each_equation_figure_and_table()
     {
-        var id = NewId("draft");
-        await SeedUserAsync(id);
-        var client = Caller(id);
-        var created = await CallAsync(client, "create_document",
-            new { title = "Draft", content = "\\section{Intro}\nSome text.\n\n\\begin{equation}a=b\\end{equation}\n\nMore text." });
-        created.IsError.Should().BeFalse(created.Text);
-        // A heading 1, two paragraphs 1 each, an equation 3, plus any title block the draft gets: at least 6.
-        var cost = int.Parse(System.Text.RegularExpressions.Regex.Match(Usage(created.Text), @"cost (\d+) credit").Groups[1].Value);
-        cost.Should().BeGreaterThanOrEqualTo(6);
+        var free = ConnectorCredits.For("free", Caps("{}"));
+        var types = Enumerable.Repeat("paragraph", 27).Concat(["equation", "equation", "table"]).ToList();
+        // 30 blocks: 2 units of 25 → 4, two equations → 2, a table → 2.
+        ConnectorCredits.ForImport(free, types).Should().Be(8);
+        ConnectorCredits.ForImport(free, ["paragraph"]).Should().Be(2);
+        ConnectorCredits.CapPassed(free, types).Should().BeNull("30 blocks is the cap, not past it");
+        ConnectorCredits.CapPassed(free, [.. types, "paragraph"]).Should().Contain("30 blocks a document");
     }
 
-    [Theory]
-    [InlineData(1, 2)]
-    [InlineData(50, 2)]
-    [InlineData(101, 3)]
-    [InlineData(684, 14)]
-    public void An_import_costs_1_per_50_blocks_at_least_2(int blocks, int points) =>
-        ConnectorCredits.ForImport(blocks).Should().Be(points);
-
     [Fact]
-    public void A_word_export_costs_2_and_a_pdf_1()
+    public void Compile_and_export_prices_by_plan()
     {
+        var free = ConnectorCredits.For("free", Caps("{}"));
+        var pro = ConnectorCredits.For("pro", Caps("{}"));
         var docx = new Dictionary<string, JsonElement> { ["format"] = JsonDocument.Parse("\"docx\"").RootElement };
-        ConnectorCredits.Before("export_document", docx).Should().Be(2);
-        ConnectorCredits.Before("export_document", null).Should().Be(1);
-        ConnectorCredits.Before("get_document", null).Should().Be(0);
-        ConnectorCredits.Before("whoami", null).Should().Be(0);
+        ConnectorCredits.Before(free, "check_document", null).Points.Should().Be(2);
+        ConnectorCredits.Before(pro, "check_document", null).Points.Should().Be(1);
+        ConnectorCredits.Before(free, "export_document", null).Points.Should().Be(2);
+        ConnectorCredits.Before(free, "export_document", docx).Points.Should().Be(ConnectorCredits.NotOnPlan);
+        ConnectorCredits.Before(pro, "export_document", docx).Points.Should().Be(2);
+        ConnectorCredits.Before(free, "get_document", null).Action.Should().BeNull();
     }
 }
