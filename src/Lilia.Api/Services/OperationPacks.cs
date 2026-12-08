@@ -1,6 +1,7 @@
 using Lilia.Core.Entities;
 using Lilia.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Lilia.Api.Services;
 
@@ -10,7 +11,7 @@ namespace Lilia.Api.Services;
 /// heavy work through the connector (a check, an export, an import) once a Free account's daily allowance is used;
 /// reads and edits stay free. The balance is the sum of <see cref="OperationCredit"/> rows.
 /// </summary>
-public sealed class OperationPacks(LiliaDbContext db, ILogger<OperationPacks> logger)
+public sealed class OperationPacks(LiliaDbContext db, ILogger<OperationPacks> logger, IMemoryCache? memory = null)
 {
     public const int PerPack = 300;
     public const int MaxPacks = 20;
@@ -26,6 +27,24 @@ public sealed class OperationPacks(LiliaDbContext db, ILogger<OperationPacks> lo
 
     public async Task<int> BalanceAsync(string userId, CancellationToken ct = default) =>
         await db.OperationCredits.AsNoTracking().Where(c => c.UserId == userId).SumAsync(c => (int?)c.Delta, ct) ?? 0;
+
+    /// <summary>
+    /// The balance for the credits counter on every connector reply (8 Dec 2026), kept in memory for a minute so a read
+    /// costs no query. Every spend, refund and purchase here forgets it; a change made elsewhere (the admin) shows within
+    /// the minute. Never used to decide a spend: those read the rows.
+    /// </summary>
+    public async Task<int> CachedBalanceAsync(string userId, CancellationToken ct = default)
+    {
+        if (memory is null) return await BalanceAsync(userId, ct);
+        if (memory.TryGetValue(BalanceKey(userId), out int cached)) return cached;
+        var balance = await BalanceAsync(userId, ct);
+        memory.Set(BalanceKey(userId), balance, TimeSpan.FromMinutes(1));
+        return balance;
+    }
+
+    private static string BalanceKey(string userId) => $"ops-balance:{userId}";
+
+    private void Forget(string userId) => memory?.Remove(BalanceKey(userId));
 
     /// <summary>Spends one operation for <paramref name="tool"/>; the spend's id, or null when the balance is empty.</summary>
     public Task<Guid?> TrySpendAsync(string userId, string tool, CancellationToken ct = default) => TrySpendAsync(userId, tool, 1, ct);
@@ -48,6 +67,7 @@ public sealed class OperationPacks(LiliaDbContext db, ILogger<OperationPacks> lo
         db.OperationCredits.Add(spend);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        Forget(userId);
         return spend.Id;
     }
 
@@ -67,6 +87,7 @@ public sealed class OperationPacks(LiliaDbContext db, ILogger<OperationPacks> lo
         db.OperationCredits.Add(new OperationCredit { Id = Guid.NewGuid(), UserId = userId, Delta = -spent, Reason = "spend", Tool = tool, CreatedAt = DateTime.UtcNow });
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        Forget(userId);
         return spent;
     }
 
@@ -83,6 +104,7 @@ public sealed class OperationPacks(LiliaDbContext db, ILogger<OperationPacks> lo
                 RefundOf = spendId, CreatedAt = DateTime.UtcNow,
             });
             await db.SaveChangesAsync(CancellationToken.None);
+            Forget(spend.UserId);
         }
         catch (DbUpdateException ex)
         {
@@ -106,6 +128,7 @@ public sealed class OperationPacks(LiliaDbContext db, ILogger<OperationPacks> lo
         try
         {
             await db.SaveChangesAsync(ct);
+            Forget(userId);
             return true;
         }
         catch (DbUpdateException)

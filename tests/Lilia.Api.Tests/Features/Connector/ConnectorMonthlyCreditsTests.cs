@@ -509,4 +509,150 @@ public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
             (rules["equation"], rules["table"], rules["figure"], rules["check"]).Should().Be((3, 2, 1, 4), slug);
         }
     }
+
+    // ── The credits counter (the owner, 8 Dec 2026: "a counter saying credits left after each response") ────────────
+
+    private HttpClient CallerWith(string userId, bool monthly)
+    {
+        var factory = Fixture.Factory.WithWebHostBuilder(b =>
+        {
+            b.UseSetting("Entitlements:Enforce", "true");
+            b.UseSetting("Connector:MonthlyCredits", monthly ? "true" : "false");
+            b.UseSetting("Mcp:CallsPerMinute", "1000");
+        });
+        _factories.Add(factory);
+        var c = factory.CreateClient();
+        c.DefaultRequestHeaders.Add("X-Test-UserId", userId);
+        c.DefaultRequestHeaders.Add("X-Test-Email", $"{userId}@lilia.test");
+        c.DefaultRequestHeaders.Add("X-Test-Name", userId);
+        return c;
+    }
+
+    /// <summary>Every text block of a reply, for the counter, which a reply that isn't JSON carries as its last block.</summary>
+    private static async Task<(bool IsError, List<string> Texts)> CallAllAsync(HttpClient client, string tool, object? args = null)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, "/api/mcp")
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name = tool, arguments = args ?? new { } } }),
+                Encoding.UTF8, "application/json"),
+        };
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+        var res = await client.SendAsync(req);
+        res.EnsureSuccessStatusCode();
+        var text = await res.Content.ReadAsStringAsync();
+        var json = text.TrimStart().StartsWith('{') ? text : text.Split('\n').Last(l => l.StartsWith("data:"))["data:".Length..];
+        var result = JsonDocument.Parse(json).RootElement.GetProperty("result");
+        var isError = result.TryGetProperty("isError", out var e) && e.GetBoolean();
+        return (isError, result.GetProperty("content").EnumerateArray().Select(b => b.GetProperty("text").GetString()!).ToList());
+    }
+
+    /// <summary>The reply's counter: the liliaCredits field of a JSON reply, else its last block; null when there is none.</summary>
+    private static string? CounterOf(List<string> texts)
+    {
+        var first = texts[0].TrimEnd();
+        if (first.StartsWith('{') && first.EndsWith('}')
+            && JsonDocument.Parse(first).RootElement.TryGetProperty(ConnectorAllowance.CounterField, out var field))
+            return field.GetString();
+        return texts.Count > 1 && texts[^1].StartsWith(ConnectorAllowance.CounterPrefix) ? texts[^1] : null;
+    }
+
+    [Fact]
+    public async Task A_read_and_a_write_each_carry_the_credits_left()
+    {
+        var id = NewId("counter");
+        await SeedUserAsync(id);
+        var client = Caller(id);
+
+        CounterOf((await CallAllAsync(client, "whoami")).Texts).Should().Be("Lilia credits: 10 of 10 left this month");
+        CounterOf((await CallAllAsync(client, "list_documents")).Texts).Should().Be("Lilia credits: 10 of 10 left this month");
+        var docId = await NewDocumentAsync(client);
+
+        var eq = await CallAllAsync(client, "add_block", new { documentId = docId, type = "equation", content = "{\"latex\":\"E = mc^2\"}" });
+        eq.IsError.Should().BeFalse(eq.Texts[0]);
+        var reply = JsonDocument.Parse(eq.Texts[0]).RootElement;
+        reply.GetProperty("usage").GetString().Should().StartWith("This action cost 0.75 credits; 9.25 of 10", "the usage note stays");
+        CounterOf(eq.Texts).Should().Be("Lilia credits: 9.25 of 10 left this month");
+        reply.EnumerateObject().Last().Name.Should().Be(ConnectorAllowance.CounterField, "the counter comes last");
+
+        CounterOf((await CallAllAsync(client, "get_outline", new { documentId = docId })).Texts).Should().Be("Lilia credits: 9.25 of 10 left this month");
+        var who = await CallAllAsync(client, "whoami");
+        CounterOf(who.Texts).Should().Be("Lilia credits: 9.25 of 10 left this month");
+        JsonDocument.Parse(who.Texts[0]).RootElement.GetProperty("credits").GetProperty("leftThisMonth").GetDecimal()
+            .Should().Be(9.25m, "whoami's own credits object is untouched");
+    }
+
+    [Fact]
+    public async Task A_refusal_carries_the_credits_left()
+    {
+        var id = NewId("cntrefuse");
+        await SeedUserAsync(id);
+        var client = Caller(id);
+        var docId = await NewDocumentAsync(client);
+
+        var docx = await CallAllAsync(client, "export_document", new { documentId = docId, format = "docx" });
+        docx.IsError.Should().BeTrue();
+        docx.Texts[0].Should().StartWith("A Word export is part of Lilia Pro", "the refusal itself is unchanged");
+        CounterOf(docx.Texts).Should().Be("Lilia credits: 10 of 10 left this month");
+
+        using (var scope = _factories[^1].Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IDistributedCache>()
+                .SetStringAsync(ConnectorAllowance.MonthKey(id, DateTime.UtcNow), "39"); // 0.25 left
+        var eq = await CallAllAsync(client, "add_block", new { documentId = docId, type = "equation", content = "{\"latex\":\"x\"}" });
+        eq.IsError.Should().BeTrue("an equation costs 0.75 and 0.25 is left");
+        CounterOf(eq.Texts).Should().Be("Lilia credits: 0.25 of 10 left this month");
+    }
+
+    [Fact]
+    public async Task The_counter_adds_pack_credits_when_there_are_some()
+    {
+        var id = NewId("cntpacks");
+        await SeedUserAsync(id);
+        await using (var db = CreateDbContext())
+        {
+            db.OperationCredits.Add(new OperationCredit { Id = Guid.NewGuid(), UserId = id, Delta = 12, Reason = "adjustment", CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+        var client = Caller(id);
+        CounterOf((await CallAllAsync(client, "list_documents")).Texts).Should().Be("Lilia credits: 10 of 10 left this month, plus 12 pack credits");
+
+        ConnectorAllowance.Counter(3, 40, 4).Should().Be("Lilia credits: 0.75 of 10 left this month, plus 1 pack credit");
+        ConnectorAllowance.Counter(0, 40, 5).Should().Be("Lilia credits: 0 of 10 left this month, plus 1.25 pack credits");
+    }
+
+    [Fact]
+    public async Task A_plan_without_a_monthly_limit_says_so()
+    {
+        var id = NewId("cntbeta");
+        await SeedUserAsync(id);
+        await GivePlanAsync(id, "beta");
+        var client = Caller(id);
+        CounterOf((await CallAllAsync(client, "list_documents")).Texts).Should().Be("Lilia credits: no monthly limit");
+        CounterOf((await CallAllAsync(client, "whoami")).Texts).Should().Be("Lilia credits: no monthly limit");
+    }
+
+    [Fact]
+    public async Task With_monthly_credits_off_there_is_no_counter()
+    {
+        var id = NewId("cntoff");
+        await SeedUserAsync(id);
+        var client = CallerWith(id, monthly: false);
+        foreach (var tool in new[] { "whoami", "list_documents" })
+        {
+            var reply = await CallAllAsync(client, tool);
+            CounterOf(reply.Texts).Should().BeNull(tool);
+            reply.Texts.Should().NotContain(t => t.Contains("Lilia credits"), tool);
+        }
+    }
+
+    [Fact]
+    public void The_server_instructions_ask_to_end_each_answer_that_used_lilia_with_the_counter()
+    {
+        var instructions = LiliaMcpTools.Instructions.ReplaceLineEndings(" ");
+        instructions.Should().Contain("When a reply used Lilia's tools, end it with the latest \"Lilia credits: ...\" line from their results")
+            .And.Contain($"(JSON: {ConnectorAllowance.CounterField}), on its own line, exactly as given.")
+            .And.Contain("Don't add it to replies that didn't use Lilia.");
+        ConnectorAllowance.CounterPrefix.Should().Be("Lilia credits: ", "the instructions name it");
+    }
 }

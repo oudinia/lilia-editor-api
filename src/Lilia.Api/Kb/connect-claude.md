@@ -10,7 +10,7 @@ keywords: claude claude-code chatgpt grok codex cursor vscode copilot gemini zed
 ---
 # Connect your AI to Lilia
 
-Lilia's connector lets the AI app you already use work in your Lilia documents: read them, write and edit them, check that they compile and export them. You keep your own AI and its subscription; Lilia counts connector credits on your plan: 10 a month on Free, 75 on Pro, renewed on the 1st of each month (UTC). Reading and writing text cost nothing.
+Lilia's connector lets the AI app you already use work in your Lilia documents: read them, write and edit them, check that they compile and export them. You keep your own AI and its subscription; Lilia counts connector credits on your plan: 10 a month on Free, 75 on Pro, renewed on the 1st of each month (UTC). Reading and writing text cost nothing. Lilia asks your AI app to end each answer that used Lilia with the credits left, in a line such as "Lilia credits: 8.75 of 10 left this month".
 
 ## Steps {#steps}
 1. In your AI app, add a **custom connector** (some apps call it an MCP server) with this address: `https://editor.liliaeditor.com/api/mcp?ref=help`. The exact steps for each app are below.
