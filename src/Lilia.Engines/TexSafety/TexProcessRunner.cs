@@ -261,7 +261,7 @@ public static class TexProcessRunner
     }
 
     // The work directory belongs to the API (root); the engine runs as someone else and has to write there.
-    private static void MakeWritable(string dir)
+    internal static void MakeWritable(string dir)
     {
         try
         {

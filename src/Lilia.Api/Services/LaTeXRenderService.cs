@@ -1459,10 +1459,22 @@ public class LaTeXRenderService : ILaTeXRenderService
             // use-case so the build-args helper just passes the command
             // through. Precompiled format is pdflatex-only, so other engines
             // skip it implicitly in BuildPdflatexArgs.
-            var args = format is null
-                ? BuildPdflatexArgs(texPath, tmpDir, tolerant: tolerant)
-                : $"-interaction=nonstopmode {(tolerant ? "" : "-halt-on-error ")}--no-shell-escape \"-fmt={format}\" -output-directory {tmpDir} {texPath}";
-            async Task<int> Pass() => (await RunProcessAsync(engine, args, tmpDir, timeout)).ExitCode;
+            // One builder for both ways a pass starts (ReadyEngines.PassArguments): on demand here, or ahead of the
+            // request, where only the folder differs.
+            var args = Lilia.Engines.TexSafety.ReadyEngines.PassArguments(format, tolerant, tmpDir, texPath);
+            // An engine started ahead (ReadyEngines, #318, LILIA_READY_ENGINES=on) when one waits for this format;
+            // otherwise, or when it can't serve, the pass starts its engine now, as before.
+            async Task<int> Pass()
+            {
+                if (Lilia.Engines.TexSafety.ReadyEngines.Shared is { } ready
+                    && await ready.TryRunPassAsync(engine, format, tolerant, tmpDir, latex, timeout,
+                        Lilia.Engines.CompileSlots.With(default)) is { } served)
+                {
+                    Lilia.Core.Diagnostics.Timing.Mark("tex.ready engine");
+                    return served.ExitCode;
+                }
+                return (await RunProcessAsync(engine, args, tmpDir, timeout)).ExitCode;
+            }
 
             // What this document's last compile left (PassState): pass one starts from it.
             var kept = stateKey is null ? null : PassState.Shared?.Get(stateKey);
