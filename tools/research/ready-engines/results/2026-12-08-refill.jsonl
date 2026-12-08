@@ -1,0 +1,6 @@
+{"case": "C-003", "engine": "pdflatex", "format": true, "n": 10, "ready": 10, "refill_median": 0.303, "refill_max": 0.437, "pss_mb": 49.8, "rss_mb": 54.8, "sandbox": true}
+{"case": "C-003", "engine": "lualatex", "format": false, "n": 10, "ready": 10, "refill_median": 0.343, "refill_max": 0.53, "pss_mb": 75.1, "rss_mb": 80.4, "sandbox": true}
+{"case": "E-033", "engine": "pdflatex", "format": true, "n": 10, "ready": 10, "refill_median": 0.306, "refill_max": 0.392, "pss_mb": 49.8, "rss_mb": 54.8, "sandbox": true}
+{"case": "E-033", "engine": "lualatex", "format": false, "n": 10, "ready": 10, "refill_median": 0.345, "refill_max": 0.4, "pss_mb": 75.1, "rss_mb": 80.4, "sandbox": true}
+{"case": "F-038", "engine": "lualatex", "format": false, "n": 10, "ready": 10, "refill_median": 0.341, "refill_max": 0.385, "pss_mb": 75.1, "rss_mb": 80.4, "sandbox": true}
+{"case": "F-040", "engine": "lualatex", "format": false, "n": 10, "ready": 10, "refill_median": 0.358, "refill_max": 0.453, "pss_mb": 75.1, "rss_mb": 80.4, "sandbox": true}
