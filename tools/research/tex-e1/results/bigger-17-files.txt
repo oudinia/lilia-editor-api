@@ -1,0 +1,17 @@
+research-corpus/exports/C-003/C-003.tex
+research-corpus/exports/E-033/E-033.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-18-open-tests/thesis/thesisd.lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-19-240-batch32-retest/a1-amsart-e21dd5c1.lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-19-triage-retests/g1/csDS-2467aefd.lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-19-triage-retests/g1/quantph-b07c3322.lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-19-triage-retests/g2/statML-41a7c92a.lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-19-triage-retests/g1/mathCO-7a732fb9.lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-18-lncs-import/after-fixes.lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-19-triage-retests/g5/paper-f17e667a.lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-18-open-tests/ieee/ieee.lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-18-overleaf-round2/a3-lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-19-176-retest/22998zip-165abc02.lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-19-triage-retests/g4/ieee-8e80ddde.lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-19-triage-retests/g4/acm-23045283.lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-18-overleaf-round2/01-ieee-lilia.tex
+research-corpus/lilia-launch-bot/outbox/2026-11-18-word-import/paper/final.lilia.tex
