@@ -47,6 +47,9 @@ public class ImportDocumentCapsTests : IntegrationTestBase, IDisposable
         {
             b.UseSetting("Entitlements:Enforce", "true");
             b.UseSetting("Connector:MonthlyCredits", "true");
+            // Documents made from 1 Nov 2026 are subject to the caps (production's default is 9 Dec 2026, so everything made
+            // before the deploy is exempt); an "old" document is dated before it.
+            b.UseSetting(DocumentCapLock.SinceKey, "2026-11-01T00:00:00Z");
             // The EPUB v2 route exists only with its switch on (off by default).
             if (epub) b.UseSetting("Features:EpubExportV2", "true");
             if (staffId is not null) b.UseSetting("Entitlements:StaffUserIds:0", staffId);
@@ -286,23 +289,119 @@ public class ImportDocumentCapsTests : IntegrationTestBase, IDisposable
         (await client.GetAsync($"/api/documents/{doc}/export/markdown")).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
-    [Fact]
-    public async Task A_save_that_passes_a_cap_says_so_in_its_answer()
+    /// <summary>The batch save of the editor: every block of the document as it is, and the extra ones.</summary>
+    private static async Task<HttpResponseMessage> SaveWithAsync(HttpClient client, Guid doc, params object[] extra)
     {
-        // The editor doesn't refuse a write past a cap; the save's answer carries the lock, so the editor turns
-        // read-only at once.
+        var blocks = (await DocumentAsync(client, doc)).GetProperty("blocks").EnumerateArray()
+            .Select(b => (object)new { id = b.GetProperty("id").GetGuid(), type = b.GetProperty("type").GetString(), content = b.GetProperty("content"), sortOrder = b.GetProperty("sortOrder").GetInt32() })
+            .Concat(extra).ToList();
+        return await client.PostAsJsonAsync($"/api/documents/{doc}/blocks/batch", new { blocks });
+    }
+
+    private async Task<int> EquationsInAsync(Guid doc)
+    {
+        await using var db = CreateDbContext();
+        return await db.Blocks.AsNoTracking().CountAsync(b => b.DocumentId == doc && b.Type == BlockTypes.Equation);
+    }
+
+    private const string SixthEquationRefused =
+        "The free plan allows 5 equations per document; this change would make 6. Lilia Pro has no per-document limits.";
+
+    [Fact]
+    public async Task A_new_documents_save_that_passes_a_cap_is_refused_and_nothing_is_written()
+    {
+        // "Only new imports" (the owner, 8 Dec 2026): editing never makes a locked document; the save past a cap is refused.
         var id = NewId("batch");
         await SeedUserAsync(id);
         var client = Caller(id);
         var doc = await ImportAsync(client, 5);
-        var blocks = (await DocumentAsync(client, doc)).GetProperty("blocks").EnumerateArray()
-            .Select(b => (object)new { id = b.GetProperty("id").GetGuid(), type = b.GetProperty("type").GetString(), content = b.GetProperty("content"), sortOrder = b.GetProperty("sortOrder").GetInt32() })
-            .Append(new { id = Guid.NewGuid(), type = "equation", content = new { latex = "y = 6" }, sortOrder = 999 }).ToList();
+        var paragraph = (await BlocksAsync(client, doc)).First(b => b.Type == BlockTypes.Paragraph).Id;
 
-        var res = await client.PostAsJsonAsync($"/api/documents/{doc}/blocks/batch", new { blocks });
+        var res = await SaveWithAsync(client, doc, new { id = Guid.NewGuid(), type = "equation", content = new { latex = "y = 6" }, sortOrder = 999 });
+
+        res.StatusCode.Should().Be(HttpStatusCode.PaymentRequired, await res.Content.ReadAsStringAsync());
+        var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("code").GetString().Should().Be("PLAN_DOCUMENT_CAP");
+        body.GetProperty("message").GetString().Should().Be(SixthEquationRefused);
+        body.GetProperty("capPassed").GetProperty("count").GetInt32().Should().Be(6, "the editor tells this refusal from the lock");
+        (await EquationsInAsync(doc)).Should().Be(5, "nothing was written");
+        (await CapLockAsync(client, doc)).Should().BeNull("an edit never makes a locked document");
+
+        // The other ways in: a new block, and a paragraph made an equation.
+        await ShouldBeCapLimit(await client.PostAsJsonAsync($"/api/documents/{doc}/blocks",
+            new { type = "equation", content = new { latex = "y = 6" }, sortOrder = 99 }), SixthEquationRefused);
+        await ShouldBeCapLimit(await client.PutAsJsonAsync($"/api/documents/{doc}/blocks/{paragraph}/convert", new { newType = "equation" }),
+            SixthEquationRefused);
+        (await EquationsInAsync(doc)).Should().Be(5);
+    }
+
+    [Fact]
+    public async Task A_new_documents_save_within_the_caps_works()
+    {
+        var id = NewId("within");
+        await SeedUserAsync(id);
+        var client = Caller(id);
+        var doc = await ImportAsync(client, 4);
+
+        var res = await SaveWithAsync(client, doc,
+            new { id = Guid.NewGuid(), type = "equation", content = new { latex = "y = 5" }, sortOrder = 999 });
 
         res.StatusCode.Should().Be(HttpStatusCode.OK, await res.Content.ReadAsStringAsync());
-        (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("capLock").GetProperty("count").GetInt32().Should().Be(6);
+        var saved = await res.Content.ReadFromJsonAsync<JsonElement>();
+        (saved.TryGetProperty("capLock", out var capLock) ? capLock.ValueKind : JsonValueKind.Null).Should().Be(JsonValueKind.Null);
+        (await EquationsInAsync(doc)).Should().Be(5);
+    }
+
+    [Fact]
+    public async Task An_old_document_over_a_cap_is_neither_locked_nor_watermarked_and_its_edits_work()
+    {
+        var id = NewId("old");
+        await SeedUserAsync(id);
+        var factory = Host();
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Test-UserId", id);
+        client.DefaultRequestHeaders.Add("X-Test-Email", $"{id}@lilia.test");
+        client.DefaultRequestHeaders.Add("X-Test-Name", id);
+        var doc = await ImportAsync(client, 6);
+        await using (var db = CreateDbContext())
+            await db.Documents.Where(d => d.Id == doc).ExecuteUpdateAsync(u => u.SetProperty(d => d.CreatedAt, new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc)));
+
+        (await CapLockAsync(client, doc)).Should().BeNull("made before the cutoff");
+        using (var scope = factory.Services.CreateScope())
+            (await scope.ServiceProvider.GetRequiredService<IRenderService>().RenderToLatexAsync(doc)).Should().NotContain(LatexWatermark.Marker);
+        var paragraph = (await BlocksAsync(client, doc)).First(b => b.Type == BlockTypes.Paragraph).Id;
+        (await EditAsync(client, doc, paragraph)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await SaveWithAsync(client, doc, new { id = Guid.NewGuid(), type = "equation", content = new { latex = "y = 7" }, sortOrder = 999 }))
+            .StatusCode.Should().Be(HttpStatusCode.OK, "an old document's saves aren't refused for the caps");
+        (await EquationsInAsync(doc)).Should().Be(7);
+        (await client.GetAsync($"/api/documents/{doc}/export/markdown")).StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task A_pro_document_takes_a_save_past_the_free_caps()
+    {
+        var id = NewId("prosave");
+        await SeedUserAsync(id);
+        await GivePlanAsync(id, "pro");
+        var client = Caller(id);
+        var doc = await ImportAsync(client, 5);
+
+        (await SaveWithAsync(client, doc, new { id = Guid.NewGuid(), type = "equation", content = new { latex = "y = 6" }, sortOrder = 999 }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await EquationsInAsync(doc)).Should().Be(6);
+    }
+
+    [Fact]
+    public async Task A_staff_document_takes_a_save_past_the_free_caps()
+    {
+        var id = NewId("staffsave");
+        await SeedUserAsync(id);
+        var client = Caller(id, staffId: id);
+        var doc = await ImportAsync(client, 5);
+
+        (await SaveWithAsync(client, doc, new { id = Guid.NewGuid(), type = "equation", content = new { latex = "y = 6" }, sortOrder = 999 }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await EquationsInAsync(doc)).Should().Be(6);
     }
 
     // ── Not locked: Pro, staff ───────────────────────────────────────────────────────────────────────────────────

@@ -14,9 +14,17 @@ public class BlockService : IBlockService
     private readonly ILogger<BlockService> _logger;
     private readonly IPreviewCacheService _previewCacheService;
     private readonly IBlockTypeService _blockTypeService;
+    /// <summary>
+    /// The per-document caps on a new document (8 Dec 2026, "only new imports"): a write that would take it from within
+    /// every cap to over one is refused before it is saved (402 PLAN_DOCUMENT_CAP). Every editor save, Ask Lilia's edits
+    /// and the connector's writes come through here. Null outside the app (tests that build the service themselves).
+    /// </summary>
+    private readonly DocumentCapLock? _capLock;
 
-    public BlockService(LiliaDbContext context, ILogger<BlockService> logger, IPreviewCacheService previewCacheService, IBlockTypeService blockTypeService)
+    public BlockService(LiliaDbContext context, ILogger<BlockService> logger, IPreviewCacheService previewCacheService, IBlockTypeService blockTypeService,
+        DocumentCapLock? capLock = null)
     {
+        _capLock = capLock;
         _context = context;
         _logger = logger;
         _previewCacheService = previewCacheService;
@@ -46,6 +54,11 @@ public class BlockService : IBlockService
             ? null
             : Lilia.Core.Capabilities.PreambleMacroCollector.Collect(preamble);
     }
+
+    /// <summary>Refuses the pending change past a cap (<see cref="DocumentCapLock.EnsureChangeWithinCapsAsync"/>).</summary>
+    private Task EnsureWithinCapsAsync(Guid documentId, IReadOnlyDictionary<Guid, string>? retype = null,
+        IEnumerable<(string Type, JsonDocument Content)>? added = null) =>
+        _capLock?.EnsureChangeWithinCapsAsync(documentId, retype, added) ?? Task.CompletedTask;
 
     private static bool IsEquationType(string? type) =>
         string.Equals(type, "equation", StringComparison.OrdinalIgnoreCase);
@@ -90,6 +103,9 @@ public class BlockService : IBlockService
         // only prevents NEW collisions — reconciling existing collisions
         // is a separate pass (not in this slice).
         var resolvedSortOrder = dto.SortOrder ?? (maxSortOrder + 1);
+        // Past a cap: refused before the room for it is made (8 Dec 2026).
+        await EnsureWithinCapsAsync(documentId, added: [(dto.Type,
+            dto.Content.HasValue ? JsonDocument.Parse(dto.Content.Value.GetRawText()) : JsonDocument.Parse("{}"))]);
         if (dto.SortOrder.HasValue)
         {
             await _context.Blocks
@@ -167,6 +183,7 @@ public class BlockService : IBlockService
                 SyncDocumentTitleFromTitleBlock(document, block);
         }
 
+        await EnsureWithinCapsAsync(documentId);
         await _context.SaveChangesAsync();
 
         // Invalidate preview cache
@@ -300,6 +317,9 @@ public class BlockService : IBlockService
         _logger.LogInformation("BatchUpdateBlocksAsync: About to SaveChanges - Created: {Created}, Updated: {Updated}, Deleted: {Deleted}",
             createdCount, updatedCount, blocksToDelete.Count);
 
+        // The editor's save past a cap of a new document: refused, nothing written (8 Dec 2026).
+        await EnsureWithinCapsAsync(documentId);
+
         await _context.SaveChangesAsync();
 
         _logger.LogInformation("BatchUpdateBlocksAsync: SaveChanges completed successfully for document {DocumentId}", documentId);
@@ -394,6 +414,7 @@ public class BlockService : IBlockService
             SyncDocumentTitleFromTitleBlock(document, resultBlocks);
         }
 
+        await EnsureWithinCapsAsync(documentId);
         await _context.SaveChangesAsync();
         await _previewCacheService.InvalidateCacheAsync(documentId);
         return new BatchUpdateResultDto(resultBlocks.Select(MapToDto).ToList(), document?.Version ?? 0);
@@ -438,6 +459,8 @@ public class BlockService : IBlockService
         // else falls through to the default-content reset (no text carry).
         var textCarrierTypes = new HashSet<string> { "paragraph", "heading", "list", "code", "blockquote", "abstract", "theorem", "equation" };
         var resetsContent = !textCarrierTypes.Contains(newType);
+        // A paragraph made an equation, figure or table counts toward that cap (8 Dec 2026).
+        await EnsureWithinCapsAsync(documentId, retype: new Dictionary<Guid, string> { [blockId] = newType });
 
         if (resetsContent)
         {

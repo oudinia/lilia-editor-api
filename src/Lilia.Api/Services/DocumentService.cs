@@ -252,7 +252,7 @@ public class DocumentService : IDocumentService
                 locked.UnionWith(await _entitlements.PlanLockedDocumentsAsync(ownerId));
         // Over a per-document cap (8 Dec 2026, #312): the card shows it, as it shows the plan lock.
         var capLocks = _capLock is null ? new Dictionary<Guid, CapLockDto>()
-            : await _capLock.OfManyAsync(documents.Select(d => (d.Id, d.OwnerId)));
+            : await _capLock.OfManyAsync(documents);
 
         var items = documents.Select(d =>
         {
@@ -341,7 +341,7 @@ public class DocumentService : IDocumentService
             PlanLocked = _entitlements is not null
                 && (await _entitlements.PlanLockedDocumentsAsync(document.OwnerId)).Contains(document.Id),
             // Over a per-document cap of the owner's plan (8 Dec 2026, #312), from the blocks just loaded.
-            CapLock = _capLock is null ? null : await _capLock.OfAsync(document.OwnerId, document.Blocks),
+            CapLock = _capLock is null ? null : await _capLock.OfAsync(document),
         };
     }
 

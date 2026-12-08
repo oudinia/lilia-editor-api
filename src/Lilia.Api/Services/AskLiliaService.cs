@@ -1016,7 +1016,7 @@ public sealed partial class AskLiliaService : IAskLiliaService
             tools.Add(AIFunctionFactory.Create(
                 ([System.ComponentModel.Description("Full LML source for the document body. May include a ```lml fenced block. Academic: @abstract, @heading[level=1], @paragraph, @equation[mode=display], @theorem[…], @bibliography. CV/résumé: @personalInfo[name=…, email=…, location=…], @cvSection[title=…], @cvEntry[period=…, role=…, org=…, location=…], @list, @paragraph. Bodies indented 2 spaces.")] string lml,
                  [System.ComponentModel.Description("Optional document title, used only when the document has no title yet (a title the author chose is kept; to rename, use set_title). If omitted, uses @title, a title: line or the first level-1 heading.")] string? title = null)
-                    => ApplyLmlAsync(live.Dto, docGuid, lml, title, changed),
+                    => ClearOnFailedSave(() => ApplyLmlAsync(live.Dto, docGuid, lml, title, changed)),
                 name: "apply_lml",
                 description: "PREFERRED for full rewrites: parse LML and replace the entire document body in ONE atomic batch (deletes old body blocks, inserts the parsed ones, keeps/updates the Title block). For CVs use @personalInfo/@cvSection/@cvEntry — not article headings. Do not rebuild a whole document with many add_block/edit_block calls."));
             tools.Add(AIFunctionFactory.Create(
@@ -1107,7 +1107,7 @@ public sealed partial class AskLiliaService : IAskLiliaService
             tools.Add(AIFunctionFactory.Create(
                 ([Description("The complete LaTeX source the author pasted, from \\documentclass to \\end{document} (or a fragment).")] string text,
                  [Description("true (default): replace the whole document body and apply the file's page setup. false: append the converted blocks after the existing ones and leave settings alone.")] bool replace = true)
-                    => ImportLatexAsync(live, docGuid, userId, text, replace, changed, markMetaChanged),
+                    => ClearOnFailedSave(() => ImportLatexAsync(live, docGuid, userId, text, replace, changed, markMetaChanged)),
                 name: "import_latex",
                 description: "Hand a pasted .tex file to Lilia's own LaTeX importer (the one behind Import LaTeX): converts the body to blocks AND applies the "
                     + "page setup it finds (font size, paper, orientation, columns and gap, geometry margins, line spacing, paragraph indent, "
@@ -1117,7 +1117,7 @@ public sealed partial class AskLiliaService : IAskLiliaService
                 ([Description("The text to paste: LaTeX (a fragment or a whole paper), Markdown or plain text, or Lilia text (LML).")] string content,
                  [Description("AUTO (default: Lilia reads the format), LATEX, MARKDOWN or LML.")] string? format = null,
                  [Description("Insert after this block id (from get_outline); omit to add at the end.")] string? afterId = null)
-                    => PasteContentAsync(live, docGuid, userId, content, format, afterId, changed),
+                    => ClearOnFailedSave(() => PasteContentAsync(live, docGuid, userId, content, format, afterId, changed)),
                 name: "paste_content",
                 description: "Paste any text into a document where asked (paste → LaTeX, phase 3): Lilia reads it as Import → Paste does (LaTeX, "
                     + "Markdown, Lilia text), adds the blocks after afterId or at the end, checks that the document still compiles, and returns the new "
@@ -1840,6 +1840,12 @@ public sealed partial class AskLiliaService : IAskLiliaService
         {
             _context.ChangeTracker.Clear();
             throw;
+        }
+        catch (DocumentCapPassedException passed)
+        {
+            // A change that would take a new document past a per-document cap (8 Dec 2026): nothing was saved. The model
+            // reads why and tells the author; the connector words it its own way (LiliaMcpWriteTools).
+            return new { error = passed.Message, category = "plan-limit", capPassed = passed.Passed };
         }
     }
 
