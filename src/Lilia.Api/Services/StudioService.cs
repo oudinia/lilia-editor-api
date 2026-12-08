@@ -13,11 +13,14 @@ public class StudioService : IStudioService
     private readonly LiliaDbContext _db;
     private readonly IRenderService _renderService;
     private readonly ILogger<StudioService> _logger;
+    /// <summary>Refuses a change past a per-document cap of a new document (8 Dec 2026); null outside the app.</summary>
+    private readonly DocumentCapLock? _capLock;
 
     private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();
 
-    public StudioService(LiliaDbContext db, IRenderService renderService, ILogger<StudioService> logger)
+    public StudioService(LiliaDbContext db, IRenderService renderService, ILogger<StudioService> logger, DocumentCapLock? capLock = null)
     {
+        _capLock = capLock;
         _db = db;
         _renderService = renderService;
         _logger = logger;
@@ -182,6 +185,7 @@ public class StudioService : IStudioService
         };
 
         _db.Blocks.Add(block);
+        if (_capLock is not null) await _capLock.EnsureChangeWithinCapsAsync(documentId);
         await ConcurrencyVersion.BumpAsync(_db, documentId);
         await _db.SaveChangesAsync();
 
@@ -201,6 +205,7 @@ public class StudioService : IStudioService
             block.Type = dto.Type;
 
         block.UpdatedAt = DateTime.UtcNow;
+        if (_capLock is not null) await _capLock.EnsureChangeWithinCapsAsync(documentId);
 
         // Timestamp and version, so an open Flow editor rebases onto this edit
         // instead of overwriting it (ConcurrencyVersion).

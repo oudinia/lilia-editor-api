@@ -15,8 +15,13 @@ public class VersionService : IVersionService
 
     private readonly IEntitlementService? _entitlements;
 
-    public VersionService(LiliaDbContext context, IDocumentService documentService, IEntitlementService? entitlements = null)
+    /// <summary>Refuses a restore that would take a new document past a per-document cap (8 Dec 2026); null outside the app.</summary>
+    private readonly DocumentCapLock? _capLock;
+
+    public VersionService(LiliaDbContext context, IDocumentService documentService, IEntitlementService? entitlements = null,
+        DocumentCapLock? capLock = null)
     {
+        _capLock = capLock;
         _entitlements = entitlements;
         _context = context;
         _documentService = documentService;
@@ -229,6 +234,7 @@ public class VersionService : IVersionService
         // restore — Ask Lilia's Undo came undone.
         document.Version += 1;
 
+        if (_capLock is not null) await _capLock.EnsureChangeWithinCapsAsync(documentId);
         await _context.SaveChangesAsync();
 
         return await _documentService.GetDocumentAsync(documentId, userId);

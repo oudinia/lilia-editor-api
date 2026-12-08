@@ -130,6 +130,19 @@ public class BlocksController : ControllerBase
         {
             result = await _blockService.BatchUpdateBlocksAsync(docId, dto.Blocks, dto.ExpectedVersion);
         }
+        catch (DocumentCapPassedException passed)
+        {
+            // A save that would take a new document past a per-document cap of its owner's plan (8 Dec 2026, "only new
+            // imports"): nothing was written. capPassed tells the editor it is this refusal, not the lock (402 from
+            // [CapLocked], which reloads read-only): it keeps the author's change on screen, unsaved, and says why.
+            return StatusCode(StatusCodes.Status402PaymentRequired, new
+            {
+                code = Lilia.Core.Exceptions.LiliaErrorCodes.PlanDocumentCap,
+                message = passed.Message,
+                statusCode = StatusCodes.Status402PaymentRequired,
+                capPassed = passed.Passed,
+            });
+        }
         catch (DbUpdateConcurrencyException)
         {
             // A concurrent sync (another device or tab) advanced the

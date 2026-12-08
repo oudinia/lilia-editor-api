@@ -1091,6 +1091,11 @@ public sealed class LiliaMcpWriteTools(
                     return (new { error = "This document is no longer available." }, false);
                 doc = now;
             }
+            catch (DocumentCapPassedException overCap)
+            {
+                // Past a per-document cap of a new document (8 Dec 2026): refused before it landed, in the connector's words.
+                return (new { error = ConnectorAllowance.CapMessage(overCap.ConnectorPassed), category = "plan-limit" }, false);
+            }
             catch (Exception ex)
             {
                 logger.LogWarning(ex, "[Mcp] {Tool} failed on {DocId}", tool, doc.Id);
