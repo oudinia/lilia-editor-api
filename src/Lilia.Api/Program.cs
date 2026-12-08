@@ -1081,6 +1081,15 @@ if (Lilia.Engines.TexSafety.TexProcessRunner.Sandboxed)
     else Console.Error.WriteLine($"[BOOT] TeX sandbox (bwrap) CANNOT START, every compile will fail: {sandboxDetail}");
 }
 
+// Engines started ahead (#318, LILIA_READY_ENGINES=on): say whether they're on, and stop them with the API.
+if (Lilia.Engines.TexSafety.ReadyEngines.Shared is { } readyEngines)
+{
+    Console.WriteLine("[BOOT] TeX ready engines on (pdflatex, lualatex; 2 per format, 4 formats, 5 min at most)");
+    app.Lifetime.ApplicationStopping.Register(readyEngines.Dispose);
+}
+else if (Lilia.Engines.TexSafety.ReadyEngines.Requested)
+    Console.Error.WriteLine("[BOOT] TeX ready engines asked for but off: they need the bwrap sandbox (LILIA_TEX_SANDBOX=bwrap) on Linux");
+
 // Typst isn't pinned (14 Nov 2026): say at start-up which version runs the previews, and warn when it isn't the
 // one Lilia's output was checked with. In the background: it never delays start-up.
 _ = Task.Run(async () =>
