@@ -4,9 +4,9 @@
 |---|---|
 | M1 passive (PDF byte-identical with and without the recorder, recorder build OK) | 17 / 17 |
 | Recorder errors caught by pcall (all runs) | 0 |
-| M2 overhead on pass 2 (median, p90, max) | +27.1%, +43.2%, +79.6% |
-| M2 pass 2 without recorder (median) | 2.51 s |
-| M2 split of pass 2 (median share) | start 22%, preamble 32%, begindocument 3%, body 37%, end 2% |
+| M2 overhead on pass 2 (median, p90, max) | +23.8%, +58.2%, +63.9% |
+| M2 pass 2 without recorder (median) | 2.59 s |
+| M2 split of pass 2 (median share) | start 23%, preamble 32%, begindocument 3%, body 35%, end 2% |
 | M3 edits run (5 per file with a body paragraph) | 80 ok, 0 edited build failed, 1 files with no candidate |
 | M3 paragraphs changed per edit | 1: 79, 8: 1 |
 | M3 share of pages unchanged (median, min) | 86%, 0% |

@@ -69,21 +69,32 @@ local function hash(head)
   return md5.sumhexa(table.concat(out, ","))
 end
 
+-- tex[name] reads integer parameters. The penalty arrays are specifications: only tex.get(name) reads them, it gives
+-- nil while an array is empty, and (careful) it hands back the name itself for a name it doesn't know.
+local SPEC = { interlinepenalties = true, clubpenalties = true, widowpenalties = true, displaywidowpenalties = true }
+local function param(k)
+  local ok, v = pcall(function() if SPEC[k] then return tex.get(k) end return tex[k] end)
+  if not ok then return nil end
+  if SPEC[k] then
+    if v == nil then return "" end            -- empty array
+    if type(v) ~= "table" then return nil end -- not a specification after all
+    return table.concat(v, ":")
+  end
+  return v
+end
+
 -- Everything TeX's line breaker reads besides the list itself.
 local glues = { "leftskip", "rightskip", "parfillskip", "baselineskip", "lineskip" }
 local ints = {
   "hsize", "hangindent", "hangafter", "tolerance", "pretolerance", "emergencystretch", "looseness", "linepenalty",
-  "hyphenpenalty", "exhyphenpenalty", "adjdemerts", "doublehyphendemerits", "finalhyphendemerits", "interlinepenalty",
+  "hyphenpenalty", "exhyphenpenalty", "adjdemerits", "doublehyphendemerits", "finalhyphendemerits", "interlinepenalty",
   "clubpenalty", "widowpenalty", "brokenpenalty", "lastlinefit", "adjustspacing", "protrudechars", "lineskiplimit",
   "pardir", "textdir", "uchyph", "lefthyphenmin", "righthyphenmin", "language",
 }
 local function settings()
   local out = {}
   for _, g in ipairs(glues) do out[#out + 1] = g .. "=" .. table.concat({ tex.getglue(g) }, "/") end
-  for _, k in ipairs(ints) do
-    local ok, v = pcall(function() return tex[k] end)
-    out[#out + 1] = k .. "=" .. (ok and num(v) or "?")
-  end
+  for _, k in ipairs(ints) do out[#out + 1] = k .. "=" .. num(param(k)) end
   local ps = tex.parshape
   if type(ps) == "table" then
     local rows = {}
@@ -145,13 +156,14 @@ local function context()
     out[#out + 1] = "prevdepth=" .. num(up and up.prevdepth)
     out[#out + 1] = "prevgraf=" .. num(here and here.prevgraf)
   end
-  for _, k in ipairs(ctxints) do
-    local ok2, v = pcall(function() return tex[k] end)
-    if type(v) == "table" then v = table.concat(v, ":") end
-    out[#out + 1] = k .. "=" .. (ok2 and num(v) or "?")
-  end
+  for _, k in ipairs(ctxints) do out[#out + 1] = k .. "=" .. num(param(k)) end
   return md5.sumhexa(table.concat(out, ","))
 end
+
+-- Every key name must read as something: a typo would otherwise hash the same constant for every paragraph.
+E.unreadable = {}
+for _, k in ipairs(ints) do if param(k) == nil then E.unreadable[#E.unreadable + 1] = k end end
+for _, k in ipairs(ctxints) do if param(k) == nil then E.unreadable[#E.unreadable + 1] = k end end
 
 luatexbase.add_to_callback("pre_linebreak_filter", safe("pre_linebreak_filter", function(head, groupcode)
   pending = {

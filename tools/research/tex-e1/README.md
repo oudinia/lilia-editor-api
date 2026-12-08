@@ -36,6 +36,7 @@ python3 reflow.py out/boot.jsonl
 | `pages` | per shipped page (LaTeX's `shipout/before` hook): md5 of the box, the line hashes found in it, `t` |
 | `marks` | wall-clock times at load, `begindocument`, end of the preamble, `enddocument`, `afterlastpage`, `stop_run` |
 | `errors` | how many callback errors `pcall` caught, and the first five (0 in every run on 8 Dec) |
+| `unreadable` | key names that read as nothing when the recorder loads. A typo there would otherwise hash the same constant for every paragraph. Must be empty |
 
 The md5 is over a plain serialisation of each node list: ids, subtypes, characters, fonts, offsets, expansion,
 dimensions, glue, kerns, penalties, discretionaries, maths, rules, inserts, dirs. Nested boxes are included.
@@ -80,16 +81,27 @@ line-count change it has to rebuild pages up to the next point where a page star
 3. **The PDF `/ID` comes from the output path.** Build both versions in the same folder path.
 4. **A callback that throws can change the PDF silently** (Zayd's trap). Every body runs under `pcall`, and the trace
    counts what was caught.
-5. `tex.jobname` is empty when the recorder loads from the command line. The trace is written at `stop_run`, when it
+5. **Check every key name.** `tex.<name>` gives nil for a misspelt parameter, and `tex.get(name)` gives back the name
+   itself, so under `pcall` a typo just hashes a constant. Zayd found `adjdemerts` (for `adjdemerits`) in review. The
+   penalty arrays (`interlinepenalties`, `clubpenalties`, `widowpenalties`, `displaywidowpenalties`) can't be read as
+   `tex.<name>` at all, only with `tex.get`. The recorder now lists unreadable names in the trace.
+6. `tex.jobname` is empty when the recorder loads from the command line. The trace is written at `stop_run`, when it
    is set.
-6. **Not everything typeset is shipped.** The 10 bootcamp edits that changed a paragraph but no page are exam solutions
+7. **Not everything typeset is shipped.** The 10 bootcamp edits that changed a paragraph but no page are exam solutions
    the class typesets and then discards.
 
 ## Limits
 
+- **Whatsit contents aren't hashed**, only their subtype (trap 1). Two paragraphs that differ only in a colour literal,
+  a link target or a `\special` get the same key and the same "after" hash, so M4's 0 doesn't cover that case. Any reuse
+  built on this key (E2b) must keep an end-to-end check on every compile: the PDF from reuse is byte-identical to the
+  cold PDF, or the compile falls back to cold.
+
 - The M2 split is measured with the recorder on, so the body share is inflated, mostly by hashing. The overhead is the
   recorder's own, and it wouldn't be in a real compile.
 - Timings are 4 builds at a time on the dev machine: good for comparing the two runs of a file, rough as absolutes.
+- e1.py skips any line with `$`, so in C-003 (whose paragraphs all have inline maths) every edit fell in its quote or
+  lemma line. E2's harness edits words outside the maths too.
 - Edits are one word swapped for another (seeded), in plain body text only. Words inside arguments, options, maths,
   verbatim or tables are skipped, so 39 bootcamp files have no candidate.
 - LuaLaTeX only. pdfLaTeX (production's engine) has no Lua callbacks, so none of this can be watched there.
