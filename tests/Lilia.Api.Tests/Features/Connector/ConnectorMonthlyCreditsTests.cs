@@ -494,6 +494,57 @@ public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
     }
 
     [Fact]
+    public async Task What_is_left_of_the_month_is_used_before_packs()
+    {
+        // 8 Dec 2026, Oussama's upgrade test: with 0.5 left, a check (1 credit) was paid wholly from the pack and the
+        // month's 0.5 was never used. Now the month's rest goes first and packs pay the difference.
+        var id = NewId("split");
+        await SeedUserAsync(id);
+        await using (var db = CreateDbContext())
+        {
+            db.OperationCredits.Add(new OperationCredit { Id = Guid.NewGuid(), UserId = id, Delta = 1, Reason = "adjustment", CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+        var (_, scope) = Monthly();
+        using var _scope = scope;
+        var cache = scope.ServiceProvider.GetRequiredService<IDistributedCache>();
+        var allowance = scope.ServiceProvider.GetRequiredService<ConnectorAllowance>();
+        var packs = scope.ServiceProvider.GetRequiredService<Lilia.Api.Services.OperationPacks>();
+        var now = DateTime.UtcNow;
+        await cache.SetStringAsync(ConnectorAllowance.MonthKey(id, now), "38"); // 0.5 of the month's 10 left
+
+        var check = await allowance.DecideMonthlyAsync(id, "check_document", Args(), default);
+        check.Refusal.Should().BeNull();
+        check.PackUnits.Should().Be(2, "the packs pay only what the month's 0.5 doesn't");
+        check.Left.Should().Be(0);
+        (await cache.GetStringAsync(ConnectorAllowance.MonthKey(id, now))).Should().Be("40", "the month's 0.5 is used");
+        (await packs.BalanceAsync(id)).Should().Be(0);
+        (await cache.GetStringAsync(ConnectorAllowance.PackChangeKey(id))).Should().Be("2");
+        check.UsageNote.Should().StartWith("This action cost 1 credit: 0.5 from this month's connector credits, which are now used, and 0.5 from the author's packs");
+
+        // A failed call gives each part back where it came from.
+        await allowance.GiveBackMonthlyAsync(check, id);
+        (await cache.GetStringAsync(ConnectorAllowance.MonthKey(id, now))).Should().Be("38");
+        (await cache.GetStringAsync(ConnectorAllowance.PackChangeKey(id))).Should().Be("4");
+    }
+
+    [Fact]
+    public async Task When_packs_cannot_pay_the_difference_the_month_is_left_as_it_was()
+    {
+        var id = NewId("short");
+        await SeedUserAsync(id);
+        var (_, scope) = Monthly();
+        using var _scope = scope;
+        var cache = scope.ServiceProvider.GetRequiredService<IDistributedCache>();
+        var allowance = scope.ServiceProvider.GetRequiredService<ConnectorAllowance>();
+        var now = DateTime.UtcNow;
+        await cache.SetStringAsync(ConnectorAllowance.MonthKey(id, now), "38");
+
+        (await allowance.DecideMonthlyAsync(id, "check_document", Args(), default)).Refusal.Should().NotBeNull();
+        (await cache.GetStringAsync(ConnectorAllowance.MonthKey(id, now))).Should().Be("38");
+    }
+
+    [Fact]
     public void Prices_in_the_caps_are_credits_in_quarters_and_the_old_figure_or_table_fills_the_one_missing()
     {
         var rules = ConnectorCredits.For("free", Caps("""
