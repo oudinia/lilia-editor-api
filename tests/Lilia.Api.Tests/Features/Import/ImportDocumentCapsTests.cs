@@ -36,8 +36,13 @@ public class ImportDocumentCapsTests : IntegrationTestBase, IDisposable
 
     private const string SixEquations = "This document has 6 equations; the free plan allows 5 per document.";
 
+    private readonly Dictionary<string, WebApplicationFactory<Program>> _hosts = [];
+
+    /// <summary>One host per setting, shared by the class's tests: each is a whole app in memory.</summary>
     private WebApplicationFactory<Program> Host(string? staffId = null, bool epub = false)
     {
+        var key = $"{staffId}|{epub}";
+        if (_hosts.TryGetValue(key, out var made)) return made;
         var factory = Fixture.Factory.WithWebHostBuilder(b =>
         {
             b.UseSetting("Entitlements:Enforce", "true");
@@ -47,6 +52,7 @@ public class ImportDocumentCapsTests : IntegrationTestBase, IDisposable
             if (staffId is not null) b.UseSetting("Entitlements:StaffUserIds:0", staffId);
         });
         _factories.Add(factory);
+        _hosts[key] = factory;
         return factory;
     }
 
