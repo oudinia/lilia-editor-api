@@ -60,17 +60,18 @@ public sealed class LiliaMcpAccountTools(
             summary = plan is null ? null : monthly
                 ? credits is null
                     ? $"{plan.DisplayName} plan: no monthly connector limit."
-                    : $"{plan.DisplayName} plan: {credits.Left} of {credits.Cap} connector credits left this month (renews {credits.ResetsAt:d MMMM} UTC)."
+                    : $"{plan.DisplayName} plan: {ConnectorCredits.Format(credits.Left)} of {ConnectorCredits.Format(credits.Cap)} connector credits left this month (renews {credits.ResetsAt:d MMMM} UTC)."
                 : today is null
                 ? $"{plan.DisplayName} plan: no daily connector limit."
                 : $"{plan.DisplayName} plan: {today.Left} of {today.Cap} connector actions left today.",
             credits = !monthly ? null : new
             {
-                monthlyCredits = credits?.Cap,
-                usedThisMonth = credits?.Used,
-                leftThisMonth = credits?.Left,
+                // Credits, with decimals where needed (quarter credits, 8 Dec 2026): the allowance counts in units inside.
+                monthlyCredits = credits is null ? (decimal?)null : ConnectorCredits.ToCredits(credits.Cap),
+                usedThisMonth = credits is null ? (decimal?)null : ConnectorCredits.ToCredits(credits.Used),
+                leftThisMonth = credits is null ? (decimal?)null : ConnectorCredits.ToCredits(credits.Left),
                 resetsAt = credits?.ResetsAt,
-                packCreditsLeft = credits is { Packs: > 0 } c ? c.Packs : (int?)null,
+                packCreditsLeft = credits is { Packs: > 0 } c ? ConnectorCredits.ToCredits(c.Packs) : (decimal?)null,
                 unlimited = credits is null,
                 points = rules is null ? null : ConnectorCredits.Table(rules),
             },

@@ -44,7 +44,8 @@ public sealed class ConnectorAllowance(
     /// <summary>
     /// Whether a call may run: a refusal to tell the author, and the pack operation it spent, if any. A call that was
     /// counted carries the day's key, to give the action back if it fails; one counted within the plan's own allowance
-    /// also says what is left of it after this call.
+    /// also says what is left of it after this call. In monthly mode <c>Left</c>, <c>Cap</c> and <c>Points</c> are units
+    /// (quarter credits, <see cref="ConnectorCredits.UnitsPerCredit"/>; 8 Dec 2026).
     /// </summary>
     public sealed record Decision(string? Refusal, Guid? Spend, string? CountedKey = null, int? Left = null, int? Cap = null,
         int Points = 0, bool Monthly = false, DateTime? RenewsAt = null, bool Settles = false)
@@ -53,6 +54,12 @@ public sealed class ConnectorAllowance(
 
         /// <summary>The daily guard's key this call was counted under (monthly mode), to give it back if the call fails.</summary>
         public string? DayKey { get; init; }
+
+        /// <summary>
+        /// Monthly mode: the units this call paid from packs (the change first, then whole pack credits; 8 Dec 2026). A
+        /// failed call puts them back into the change; packs are never refunded by fractions.
+        /// </summary>
+        public int PackUnits { get; init; }
 
         /// <summary>
         /// A PDF export run free once the month's credits are used (the owner, 7 Dec 2026, #312): the key it was counted
@@ -68,8 +75,8 @@ public sealed class ConnectorAllowance(
         /// </summary>
         public string? UsageNote => Monthly
             ? FreePdfKey is not null
-                ? $"This PDF export was free: the month's {Cap} connector credits are used, and the plan includes {FreePdfCap} free PDF exports a day once they are ({FreePdfLeft} left today; new ones at midnight UTC)."
-                : MonthlyNote(Points, Left, Cap, Spend is not null, RenewsAt)
+                ? $"This PDF export was free: the month's {ConnectorCredits.Format(Cap ?? 0)} connector credits are used, and the plan includes {FreePdfCap} free PDF exports a day once they are ({FreePdfLeft} left today; new ones at midnight UTC)."
+                : MonthlyNote(Points, Left, Cap, PackUnits > 0, RenewsAt)
             : Left is { } left && Cap is { } cap && left <= UsageNoteFrom
             ? left > 0 ? $"{left} of {cap} actions left today" : $"0 of {cap} actions left today; new ones at midnight UTC"
             : null;
@@ -136,14 +143,91 @@ public sealed class ConnectorAllowance(
 
     private static DateTime MonthStart(DateTime now) => new(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc);
     private static DateTime NextMonth(DateTime now) => MonthStart(now).AddMonths(1);
-    private static string MonthKey(string userId, DateTime now) => $"mcp-credits:{userId}:{now:yyyy-MM}";
+
+    /// <summary>The month's count in units (quarter credits), since 8 Dec 2026.</summary>
+    internal static string MonthKey(string userId, DateTime now) => $"mcp-credits-q:{userId}:{now:yyyy-MM}";
+
+    /// <summary>The month's count in whole credits, before 8 Dec 2026: read once to seed <see cref="MonthKey"/>.</summary>
+    internal static string LegacyMonthKey(string userId, DateTime now) => $"mcp-credits:{userId}:{now:yyyy-MM}";
+
+    /// <summary>The units an account has paid from packs and not used yet (packs are spent by whole credits).</summary>
+    internal static string PackChangeKey(string userId) => $"mcp-pack-change:{userId}";
 
     private Task SetMonthAsync(string key, int used, DateTime now) =>
         cache.SetStringAsync(key, Math.Max(0, used).ToString(CultureInfo.InvariantCulture),
             new DistributedCacheEntryOptions { AbsoluteExpiration = NextMonth(now).AddDays(7) }, CancellationToken.None);
 
-    private async Task<int> UsedThisMonthAsync(string userId, DateTime now, CancellationToken ct = default) =>
-        int.TryParse(await cache.GetStringAsync(MonthKey(userId, now), ct), out var n) ? n : 0;
+    /// <summary>
+    /// The month's units used. The first time in a month that only the old whole-credit key exists (December 2026, when
+    /// prices went to quarters), the new key starts at its credits ×4, so what was spent carries over.
+    /// </summary>
+    private async Task<int> UsedThisMonthAsync(string userId, DateTime now, CancellationToken ct = default)
+    {
+        if (await cache.GetStringAsync(MonthKey(userId, now), ct) is { } units)
+            return int.TryParse(units, out var n) ? n : 0;
+        if (!int.TryParse(await cache.GetStringAsync(LegacyMonthKey(userId, now), ct), out var credits) || credits <= 0) return 0;
+        var seeded = credits * ConnectorCredits.UnitsPerCredit;
+        await SetMonthAsync(MonthKey(userId, now), seeded, now);
+        return seeded;
+    }
+
+    private async Task<int> PackChangeAsync(string userId, CancellationToken ct = default) =>
+        int.TryParse(await cache.GetStringAsync(PackChangeKey(userId), ct), out var n) ? Math.Max(0, n) : 0;
+
+    // No expiry: the change was paid for, like the packs it came from (which never expire).
+    private Task SetPackChangeAsync(string userId, int units) =>
+        cache.SetStringAsync(PackChangeKey(userId), Math.Max(0, units).ToString(CultureInfo.InvariantCulture),
+            new DistributedCacheEntryOptions(), CancellationToken.None);
+
+    /// <summary>
+    /// Pays <paramref name="units"/> from packs (8 Dec 2026): the change first, then whole pack credits (ceil of the rest
+    /// / 4) as one spend, the leftover units kept as change. Nothing is spent when the two together are short. The spend's
+    /// id when a pack credit was spent.
+    /// </summary>
+    internal async Task<(bool Paid, Guid? Spend)> SpendPackUnitsAsync(string userId, string tool, int units, CancellationToken ct = default)
+    {
+        if (units <= 0) return (true, null);
+        var change = await PackChangeAsync(userId, ct);
+        if (change >= units)
+        {
+            await SetPackChangeAsync(userId, change - units);
+            return (true, null);
+        }
+        var rest = units - change;
+        var credits = (rest + ConnectorCredits.UnitsPerCredit - 1) / ConnectorCredits.UnitsPerCredit;
+        var spend = await packs.TrySpendAsync(userId, tool, credits, ct);
+        if (spend is null) return (false, null);
+        await SetPackChangeAsync(userId, credits * ConnectorCredits.UnitsPerCredit - rest);
+        return (true, spend);
+    }
+
+    /// <summary>
+    /// Pays up to <paramref name="units"/> from packs after the work is done (a settle): the change, then as many whole
+    /// pack credits as the rest needs and the balance has. The units paid.
+    /// </summary>
+    private async Task<int> SettlePackUnitsAsync(string userId, int units, CancellationToken ct)
+    {
+        if (units <= 0) return 0;
+        var change = await PackChangeAsync(userId, ct);
+        if (change >= units)
+        {
+            await SetPackChangeAsync(userId, change - units);
+            return units;
+        }
+        var rest = units - change;
+        var credits = (rest + ConnectorCredits.UnitsPerCredit - 1) / ConnectorCredits.UnitsPerCredit;
+        var spent = await packs.SpendAsync(userId, "settle", credits, ct) * ConnectorCredits.UnitsPerCredit;
+        var paid = Math.Min(rest, spent);
+        await SetPackChangeAsync(userId, spent - paid);
+        return change + paid;
+    }
+
+    /// <summary>Puts units paid from packs back into the change (a failed call, or one that cost less than counted).</summary>
+    private async Task ReturnPackUnitsAsync(string userId, int units)
+    {
+        if (units <= 0) return;
+        await SetPackChangeAsync(userId, await PackChangeAsync(userId) + units);
+    }
 
     /// <summary>
     /// The plan's monthly credits and credit rules, or null when no monthly limit applies (the plan limits off, staff,
@@ -159,7 +243,8 @@ public sealed class ConnectorAllowance(
         var daily = plan.Caps.TryGetProperty(CapKey, out var d) && d.ValueKind == JsonValueKind.Number ? d.GetInt32() : -1;
         var freePdf = plan.Caps.TryGetProperty(FreePdfCapKey, out var f) && f.ValueKind == JsonValueKind.Number && f.TryGetInt32(out var fp)
             ? fp : FreePdfDefault;
-        return (plan.Slug, v.GetInt32(), ConnectorCredits.For(plan.Slug, plan.Caps), daily, freePdf);
+        // The cap is whole credits in the caps; units inside (8 Dec 2026).
+        return (plan.Slug, v.GetInt32() * ConnectorCredits.UnitsPerCredit, ConnectorCredits.For(plan.Slug, plan.Caps), daily, freePdf);
     }
 
     /// <summary>The plan's credit rules for this author, for the per-document caps; null when none apply.</summary>
@@ -207,9 +292,9 @@ public sealed class ConnectorAllowance(
             if (points > 0) await SetMonthAsync(key, used + points, now);
             return new Decision(null, null, key, left - points, plan.Cap, points, true, NextMonth(now), settles) { DayKey = dayKey };
         }
-        var spend = await packs.TrySpendAsync(userId, tool, points, ct);
-        if (spend is not null)
-            return new Decision(null, spend, null, left, plan.Cap, points, true, NextMonth(now), settles) { DayKey = dayKey };
+        var (paid, spend) = await SpendPackUnitsAsync(userId, tool, points, ct);
+        if (paid)
+            return new Decision(null, spend, null, left, plan.Cap, points, true, NextMonth(now), settles) { DayKey = dayKey, PackUnits = points };
         // Credits used up: a PDF export still runs, free, a few times a day (the owner, 7 Dec 2026, #312: nobody is left
         // without their PDF). The plan's freePdfExportsPerDay, editable in the admin; 3 by default.
         if (action == "export.pdf" && plan.FreePdfPerDay > 0)
@@ -248,6 +333,7 @@ public sealed class ConnectorAllowance(
     /// <summary>
     /// Settles a call whose cost is known only once it ran (several blocks written, an import): the difference from what
     /// was counted before, from the month's allowance, then packs; never below zero and never a refusal (the work is done).
+    /// In units, like <paramref name="actual"/>.
     /// </summary>
     public async Task<int> SettleAsync(string userId, Decision decision, int actual, CancellationToken ct = default)
     {
@@ -258,31 +344,36 @@ public sealed class ConnectorAllowance(
         var used = await UsedThisMonthAsync(userId, now, ct);
         if (extra < 0)
         {
-            // Counted too much before: give it back to where it came from (the month's count; packs keep a spent row).
+            // Counted too much before: give it back to where it came from (the month's count, or the packs' change).
             if (decision.CountedKey is not null) await SetMonthAsync(key, used + extra, now);
+            else if (decision.PackUnits > 0) await ReturnPackUnitsAsync(userId, Math.Min(-extra, decision.PackUnits));
             return actual;
         }
         var cap = decision.Cap ?? 0;
         var fromMonth = Math.Min(extra, Math.Max(0, cap - used));
         if (fromMonth > 0) await SetMonthAsync(key, used + fromMonth, now);
         var rest = extra - fromMonth;
-        var fromPacks = rest > 0 ? await packs.SpendAsync(userId, "settle", rest, ct) : 0;
+        var fromPacks = await SettlePackUnitsAsync(userId, rest, ct);
         // What couldn't be paid stays unpaid: the month is used up, which the next call says.
         return decision.Points + fromMonth + fromPacks;
     }
 
-    /// <summary>Gives back what a failed call was counted (monthly credits).</summary>
-    public async Task GiveBackMonthlyAsync(Decision decision)
+    /// <summary>Gives back what a failed call was counted (monthly credits): what it paid from packs goes to the change.</summary>
+    public async Task GiveBackMonthlyAsync(Decision decision, string? userId = null)
     {
         if (decision.DayKey is { } day) await GiveBackAsync(day);
         if (decision.FreePdfKey is { } pdf) await GiveBackAsync(pdf);
+        if (decision.PackUnits > 0 && userId is not null) await ReturnPackUnitsAsync(userId, decision.PackUnits);
         if (decision.CountedKey is not { } key || decision.Points <= 0) return;
         var now = DateTime.UtcNow;
         var used = int.TryParse(await cache.GetStringAsync(key, CancellationToken.None), out var n) ? n : 0;
         await SetMonthAsync(key, used - decision.Points, now);
     }
 
-    /// <summary>Where the author's monthly credits stand, for whoami; null when no monthly limit applies.</summary>
+    /// <summary>
+    /// Where the author's monthly credits stand, for whoami; null when no monthly limit applies. All in units (quarter
+    /// credits); <c>Packs</c> is the packs' balance with the change.
+    /// </summary>
     public sealed record Month(int Cap, int Used, int Left, DateTime ResetsAt, int Packs);
 
     public async Task<Month?> MonthAsync(string userId, CancellationToken ct = default)
@@ -290,24 +381,28 @@ public sealed class ConnectorAllowance(
         if (await MonthlyPlanAsync(userId, ct) is not { } plan) return null;
         var now = DateTime.UtcNow;
         var used = await UsedThisMonthAsync(userId, now, ct);
-        return new Month(plan.Cap, used, Math.Max(0, plan.Cap - used), NextMonth(now), Math.Max(0, await packs.BalanceAsync(userId, ct)));
+        var packUnits = Math.Max(0, await packs.BalanceAsync(userId, ct)) * ConnectorCredits.UnitsPerCredit + await PackChangeAsync(userId, ct);
+        return new Month(plan.Cap, used, Math.Max(0, plan.Cap - used), NextMonth(now), packUnits);
     }
 
-    private static string Credits(int n) => n == 1 ? "1 credit" : $"{n} credits";
+    private static string Credits(int units) => ConnectorCredits.CreditsText(units);
 
-    /// <summary>The usage line on every counted call in monthly mode: what it cost and what is left (#312: show the cost).</summary>
+    /// <summary>
+    /// The usage line on every counted call in monthly mode: what it cost and what is left (#312: show the cost). Units in,
+    /// credits out ("8.75 of 10").
+    /// </summary>
     internal static string MonthlyNote(int points, int? left, int? cap, bool fromPacks, DateTime? renews) =>
         fromPacks
-            ? $"This action cost {Credits(points)}, paid from the author's packs; the month's {cap} connector credits are used (they renew on {renews:d MMMM} UTC)."
-            : $"This action cost {Credits(points)}; {left} of {cap} connector credits left this month (they renew on {renews:d MMMM} UTC).";
+            ? $"This action cost {Credits(points)}, paid from the author's packs; the month's {ConnectorCredits.Format(cap ?? 0)} connector credits are used (they renew on {renews:d MMMM} UTC)."
+            : $"This action cost {Credits(points)}; {ConnectorCredits.Format(left ?? 0)} of {ConnectorCredits.Format(cap ?? 0)} connector credits left this month (they renew on {renews:d MMMM} UTC).";
 
     /// <summary>What a refused call tells the author in monthly mode: the cost, what is left, when it renews. No offer (OpenAI app rules).</summary>
     private static string MonthlyMessage(string planSlug, int cap, int left, int points, DateTime now)
     {
         var renews = NextMonth(now).ToString("d MMMM", CultureInfo.InvariantCulture);
         var stand = left == 0
-            ? $"this month's {cap} connector credits are used"
-            : $"only {left} of this month's {cap} connector credits {(left == 1 ? "is" : "are")} left";
+            ? $"this month's {ConnectorCredits.Format(cap)} connector credits are used"
+            : $"only {ConnectorCredits.Format(left)} of this month's {ConnectorCredits.Format(cap)} connector credits {(left == ConnectorCredits.UnitsPerCredit ? "is" : "are")} left";
         var what = $"This action costs {Credits(points)}, and {stand}. They renew on {renews} (UTC). Reads stay free.";
         if (planSlug != "free")
             return $"{what} For more, write to Lilia's support. Everything in the Lilia editor itself still works.";
@@ -475,15 +570,16 @@ public sealed class ConnectorAllowance(
         }
         catch
         {
-            if (decision.Spend is { } thrown) await RefundAsync(request.Services, thrown);
-            if (decision.Monthly) await allowance!.GiveBackMonthlyAsync(decision);
+            // Monthly mode pays packs by units: the units go back to the change, the whole pack credit is not refunded.
+            if (decision.Spend is { } thrown && !decision.Monthly) await RefundAsync(request.Services, thrown);
+            if (decision.Monthly) await allowance!.GiveBackMonthlyAsync(decision, userId);
             else if (decision.CountedKey is { } key) await allowance!.GiveBackAsync(key);
             throw;
         }
         var failed = Failed(result);
         // A call that failed doesn't use the day's allowance (30 Nov 2026), and the pack operation it spent is given back.
-        if (failed && decision.Spend is { } spent) await RefundAsync(request.Services, spent);
-        if (failed && decision.Monthly) await allowance!.GiveBackMonthlyAsync(decision);
+        if (failed && decision.Spend is { } spent && !decision.Monthly) await RefundAsync(request.Services, spent);
+        if (failed && decision.Monthly) await allowance!.GiveBackMonthlyAsync(decision, userId);
         else if (failed && decision.CountedKey is { } counted) await allowance!.GiveBackAsync(counted);
         // Monthly credits: a write of several blocks, or an import, costs what it wrote (7 Dec 2026, #312).
         if (!failed && decision.Monthly && decision.Settles && userId is not null && request.Params is { } done

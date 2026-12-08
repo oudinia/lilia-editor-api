@@ -34,7 +34,7 @@ public class AdminCreditsTests(AdminFixture fx)
         var original = await CapsOf("pro");
         try
         {
-            await SetCaps("pro", """{"maxDocs": -1, "mcpCreditsPerMonth": 75, "creditPoints": {"equation": 4, "export.pdf": -1}}""");
+            await SetCaps("pro", """{"maxDocs": -1, "mcpCreditsPerMonth": 75, "creditPoints": {"equation": 0.75, "figure": 0.25, "export.pdf": -1}}""");
             using var scope = fx.Factory.Services.CreateScope();
             var plans = await Credits(scope).LoadAsync();
 
@@ -42,7 +42,10 @@ public class AdminCreditsTests(AdminFixture fx)
             var pro = plans.Single(p => p.Slug == "pro");
             pro.Values["maxDocs"].Should().Be(-1);
             pro.Values["mcpCreditsPerMonth"].Should().Be(75);
-            pro.Values["equation"].Should().Be(4);
+            pro.Values["equation"].Should().Be(0.75m, "prices are credits in quarters since 8 Dec 2026");
+            pro.Values["figure"].Should().Be(0.25m);
+            AdminCredits.Show(pro.Values["equation"]).Should().Be("0.75");
+            AdminCredits.Fields.Select(f => f.Key).Should().Contain(["figure", "table"]).And.NotContain("figureOrTable");
             pro.Values["export.pdf"].Should().Be(-1);
             pro.Values["paragraph"].Should().BeNull("a missing key is the API's default");
             pro.Values.Keys.Should().BeEquivalentTo(AdminCredits.Fields.Select(f => f.Key));
@@ -59,16 +62,19 @@ public class AdminCreditsTests(AdminFixture fx)
             await SetCaps("free", """{"maxDocs": 3, "aiCreditsPerMonth": 75, "exportPageLimit": 7, "mcpCreditsPerMonth": 10, "creditPoints": {"heading": 1}}""");
             using var scope = fx.Factory.Services.CreateScope();
             var error = await Credits(scope).SaveAsync("free",
-                new Dictionary<string, int?> { ["mcpCreditsPerMonth"] = 12, ["export.docx"] = 3, ["heading"] = null }, "credits-admin@lilia.test");
+                new Dictionary<string, decimal?> { ["mcpCreditsPerMonth"] = 12, ["export.docx"] = 3, ["heading"] = null, ["table"] = 0.50m, ["equation"] = 0.75m },
+                "credits-admin@lilia.test");
             error.Should().BeNull();
 
             var caps = JsonDocument.Parse(await CapsOf("free")).RootElement;
-            caps.GetProperty("mcpCreditsPerMonth").GetInt32().Should().Be(12);
+            caps.GetProperty("mcpCreditsPerMonth").GetRawText().Should().Be("12", "monthly credits stay whole numbers");
             caps.GetProperty("maxDocs").GetInt32().Should().Be(3, "other plan keys stay");
             caps.GetProperty("aiCreditsPerMonth").GetInt32().Should().Be(75, "keys the save didn't name stay");
             caps.GetProperty("exportPageLimit").GetInt32().Should().Be(7, "keys the page doesn't show stay");
             var points = caps.GetProperty("creditPoints");
-            points.GetProperty("export.docx").GetInt32().Should().Be(3);
+            points.GetProperty("export.docx").GetRawText().Should().Be("3");
+            points.GetProperty("table").GetRawText().Should().Be("0.5", "a price keeps only the decimals it needs");
+            points.GetProperty("equation").GetRawText().Should().Be("0.75");
             points.TryGetProperty("heading", out _).Should().BeFalse("an emptied field goes back to the default");
 
             await using var db = fx.CreateDbContext();
@@ -77,7 +83,7 @@ public class AdminCreditsTests(AdminFixture fx)
             var details = logged[0].Details!.RootElement;
             details.GetProperty("plan").GetString().Should().Be("free");
             details.GetProperty("changes").EnumerateArray().Select(c => c.GetProperty("key").GetString())
-                .Should().BeEquivalentTo(["mcpCreditsPerMonth", "export.docx", "heading"], "only the changed keys are recorded");
+                .Should().BeEquivalentTo(["mcpCreditsPerMonth", "export.docx", "heading", "table", "equation"], "only the changed keys are recorded");
         }
         finally { await SetCaps("free", original); }
     }
@@ -89,12 +95,20 @@ public class AdminCreditsTests(AdminFixture fx)
         using var scope = fx.Factory.Services.CreateScope();
         var credits = Credits(scope);
 
-        (await credits.SaveAsync("free", new Dictionary<string, int?> { ["equation"] = -2 }, "x@lilia.test")).Should().NotBeNull();
-        (await credits.SaveAsync("free", new Dictionary<string, int?> { ["mcpCreditsPerMonth"] = 5, ["import.unitBlocks"] = 0 }, "x@lilia.test"))
+        (await credits.SaveAsync("free", new Dictionary<string, decimal?> { ["equation"] = -2 }, "x@lilia.test")).Should().NotBeNull();
+        (await credits.SaveAsync("free", new Dictionary<string, decimal?> { ["equation"] = 0.3m }, "x@lilia.test"))
+            .Should().Contain("steps of 0.25", "a price is a multiple of 0.25");
+        (await credits.SaveAsync("free", new Dictionary<string, decimal?> { ["figure"] = -0.5m }, "x@lilia.test")).Should().NotBeNull("only -1 is below 0");
+        (await credits.SaveAsync("free", new Dictionary<string, decimal?> { ["table"] = -0.25m }, "x@lilia.test")).Should().NotBeNull();
+        (await credits.SaveAsync("free", new Dictionary<string, decimal?> { ["mcpCreditsPerMonth"] = 10.5m }, "x@lilia.test"))
+            .Should().Contain("whole number", "monthly credits stay whole");
+        (await credits.SaveAsync("free", new Dictionary<string, decimal?> { ["import.unitBlocks"] = 2.5m }, "x@lilia.test")).Should().NotBeNull();
+        (await credits.SaveAsync("free", new Dictionary<string, decimal?> { ["figureOrTable"] = 1 }, "x@lilia.test")).Should().NotBeNull("replaced by figure and table");
+        (await credits.SaveAsync("free", new Dictionary<string, decimal?> { ["mcpCreditsPerMonth"] = 5, ["import.unitBlocks"] = 0 }, "x@lilia.test"))
             .Should().NotBeNull("blocks per unit is a size, 1 or more");
-        (await credits.SaveAsync("free", new Dictionary<string, int?> { ["import.unitBlocks"] = -1 }, "x@lilia.test")).Should().NotBeNull();
-        (await credits.SaveAsync("free", new Dictionary<string, int?> { ["maxDocsPerFolder"] = 5 }, "x@lilia.test")).Should().NotBeNull("not a key of this page");
-        (await credits.SaveAsync("no-such-plan", new Dictionary<string, int?> { ["equation"] = 1 }, "x@lilia.test")).Should().NotBeNull();
+        (await credits.SaveAsync("free", new Dictionary<string, decimal?> { ["import.unitBlocks"] = -1 }, "x@lilia.test")).Should().NotBeNull();
+        (await credits.SaveAsync("free", new Dictionary<string, decimal?> { ["maxDocsPerFolder"] = 5 }, "x@lilia.test")).Should().NotBeNull("not a key of this page");
+        (await credits.SaveAsync("no-such-plan", new Dictionary<string, decimal?> { ["equation"] = 1 }, "x@lilia.test")).Should().NotBeNull();
 
         (await CapsOf("free")).Should().Be(before);
         await using var db = fx.CreateDbContext();
@@ -109,6 +123,8 @@ public class AdminCreditsTests(AdminFixture fx)
         html.Should().Contain("data-testid=\"admin-credits-note\"").And.Contain("Connector:MonthlyCredits");
         html.Should().MatchRegex("data-testid=\"admin-credits-input\"[^>]*data-plan=\"free\"[^>]*data-key=\"mcpCreditsPerMonth\"");
         html.Should().MatchRegex("data-testid=\"admin-credits-input\"[^>]*data-plan=\"pro\"[^>]*data-key=\"export.pdf\"");
+        html.Should().MatchRegex("step=\"0.25\"[^>]*data-testid=\"admin-credits-input\"[^>]*data-plan=\"free\"[^>]*data-key=\"figure\"");
+        html.Should().MatchRegex("step=\"1\"[^>]*data-testid=\"admin-credits-input\"[^>]*data-plan=\"free\"[^>]*data-key=\"mcpCreditsPerMonth\"");
         html.Should().MatchRegex("data-testid=\"admin-credits-save\"[^>]*data-plan=\"pro\"");
         html.Should().Contain("data-testid=\"admin-nav-credits\"");
     }
