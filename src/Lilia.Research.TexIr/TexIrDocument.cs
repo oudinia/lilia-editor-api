@@ -260,7 +260,7 @@ public sealed partial class TexIrDocument
 
     // Zayd's review on #781 (8 Dec 2026): an edit nothing prints would report success and change nothing on the page, and
     // adding \maketitle would change the layout (a title block in a letter or a CV). So both are refused. The title block
-    // prints at \maketitle or \titlepage, or where a class known to print it does so: elsarticle's frontmatter (title
+    // prints at \maketitle or beamer's \titlepage (the parser only reads \titlepage as structure in beamer), or where a class known to print it does so: elsarticle's frontmatter (title
     // and authors), moderncv's \makecvtitle (its \title line; people are \name there, not \author).
     private string? NotPrinted(string command)
     {
@@ -269,7 +269,7 @@ public sealed partial class TexIrDocument
         if (DocumentClass == "moderncv" && TitlePrinters.Contains("makecvtitle") && command == "title") return null;
         var where = Inputs.Count > 0 ? " in this file" : "";
         var what = command == "title" ? "a title" : "an author";
-        return $"this document doesn't print a title block (no \\maketitle or \\titlepage{where}), so {what} added here wouldn't show; adding one would change its layout";
+        return $"this document doesn't print a title block (no \\maketitle{where}), so {what} added here wouldn't show; adding one would change its layout";
     }
 
     // A new line goes before the \begin{document} line; if other TeX shares that line, inserting would change it.

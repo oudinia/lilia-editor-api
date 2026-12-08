@@ -397,6 +397,40 @@ public class Batch318TexIrTitleBlockTests
         document.AddAuthor("New Person").Refusal.Should().Contain("doesn't print a title block");
     }
 
+    // Zayd's review (8 Dec): \titlepage prints the title block in beamer only. In article it opens the titlepage
+    // environment, so a hand-made title page doesn't print \title and a new title would change nothing.
+    [Fact]
+    public void Batch318_Titlepage_PrintsTheTitleInBeamerOnly()
+    {
+        var article = TexIrDocument.FromText(
+            "\\documentclass{article}\n\\title{T}\n\\author{A}\n\\begin{document}\n\\titlepage\n\\centering My own page\n\\endtitlepage\nBody.\n\\end{document}");
+        article.Elements.Should().NotContain(e => e.Command == "titlepage");
+        article.SetTitle("New").Refusal.Should().Contain("doesn't print a title block");
+        article.AddAuthor("Ada Lovelace").Refusal.Should().Contain("doesn't print a title block");
+
+        var beamer = TexIrDocument.FromText(
+            "\\documentclass{beamer}\n\\title{T}\n\\author{A}\n\\begin{document}\n\\begin{frame}\n\\titlepage\n\\end{frame}\n\\end{document}");
+        beamer.Elements.Should().Contain(e => e.Command == "titlepage");
+        beamer.SetTitle("New").Ok.Should().BeTrue();
+    }
+
+    // \address is an affiliation in the AMS classes, REVTeX and elsarticle, and the sender's address in letter.
+    [Theory]
+    [InlineData("letter", false)]
+    [InlineData("article", false)]
+    [InlineData("amsart", true)]
+    [InlineData("revtex4-2", true)]
+    [InlineData("elsarticle", true)]
+    public void Batch318_AddressAndCurraddr_AreTitleStructure_OnlyWhereTheyMeanAnAffiliation(string cls, bool structure)
+    {
+        var document = TexIrDocument.FromText(
+            $"\\documentclass{{{cls}}}\n\\address{{1 Main Street}}\n\\curraddr{{2 Side Street}}\n\\begin{{document}}\nBody.\n\\end{{document}}");
+
+        document.Elements.Any(e => e.Command is "address" or "curraddr").Should().Be(structure);
+        document.Serialize().Should().Be(
+            $"\\documentclass{{{cls}}}\n\\address{{1 Main Street}}\n\\curraddr{{2 Side Street}}\n\\begin{{document}}\nBody.\n\\end{{document}}");
+    }
+
     [Fact]
     public void Batch318_ClassesThatPrintTheTitleThemselves_AreEditable()
     {

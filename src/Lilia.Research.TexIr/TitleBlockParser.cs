@@ -8,7 +8,7 @@ namespace Lilia.Research.TexIr;
 // and a finding says why; that finding refuses edits of the command, with a clear message, instead of guessing.
 internal sealed partial class TitleBlockParser
 {
-    // The commands read as structure. \titlepage is beamer's \maketitle.
+    // The commands read as structure. \titlepage is beamer's \maketitle (see IsTitleCommand).
     private static readonly HashSet<string> NoArgCommands = ["maketitle", "titlepage"];
     private static readonly HashSet<string> CoreCommands = ["title", "author", "date"];
 
@@ -204,7 +204,7 @@ internal sealed partial class TitleBlockParser
                 _conditionals.Push((name, LineOf(i)));
                 i = end;
             }
-            else if (NoArgCommands.Contains(name) || CoreCommands.Contains(name) || ExtraCommands.Contains(name))
+            else if (IsTitleCommand(name))
             {
                 i = OnTitleCommand(i, name, end);
             }
@@ -218,6 +218,23 @@ internal sealed partial class TitleBlockParser
     }
 
     // ---- title commands ----------------------------------------------------------------------------------------
+
+    // Some names only mean the title block in some classes (Zayd's review, 8 Dec): \titlepage prints it in beamer only
+    // (in article, report and book it opens the titlepage environment), and \address, \curraddr and \urladdr are an
+    // affiliation in the AMS classes, REVTeX and elsarticle but the sender's address in letter. Elsewhere they stay raw.
+    private static readonly HashSet<string> BeamerOnly = ["titlepage"];
+    private static readonly HashSet<string> AffiliationClassOnly = ["address", "curraddr", "urladdr"];
+
+    private bool IsTitleCommand(string name)
+    {
+        if (!NoArgCommands.Contains(name) && !CoreCommands.Contains(name) && !ExtraCommands.Contains(name)) return false;
+        var cls = _documentClass ?? "";
+        if (BeamerOnly.Contains(name)) return cls == "beamer";
+        if (AffiliationClassOnly.Contains(name))
+            return cls.StartsWith("ams", StringComparison.Ordinal) || cls.StartsWith("revtex", StringComparison.Ordinal)
+                   || cls == "elsarticle";
+        return true;
+    }
 
     private int OnTitleCommand(int start, string name, int end)
     {
