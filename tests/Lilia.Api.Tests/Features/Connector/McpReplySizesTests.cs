@@ -187,7 +187,9 @@ public class McpReplySizesTests : IntegrationTestBase, IDisposable
         // Ceilings, so the replies don't grow back (measured 30 Nov 2026; before the lean replies: get_document 20,145
         // characters, a 1,000-word LaTeX paste 7,672, an edit 495, whoami 1,005, the instructions 2,320).
         int Size(string name) => sizes.Single(x => x.Name == name).Chars;
-        Size("instructions").Should().BeLessThan(2150);
+        // 2,353 since API #783 (8 Dec 2026): the owner's credits counter, one sentence asking the assistant to end its reply
+        // with the latest counter line. Red on main since then; the ceiling follows it.
+        Size("instructions").Should().BeLessThan(2400);
         Size("get_document").Should().BeLessThan(12500);
         Size("paste_content (about 1,000 words of LaTeX)").Should().BeLessThan(2000);
         Size("edit_block").Should().BeLessThan(420);

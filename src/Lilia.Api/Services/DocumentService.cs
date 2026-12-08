@@ -16,6 +16,7 @@ public class DocumentService : IDocumentService
     private readonly ILogger<DocumentService> _logger;
     private readonly IAiService _aiService;
     private readonly IEntitlementService? _entitlements;
+    private readonly DocumentCapLock? _capLock;
     private readonly IPreviewCacheService? _previewCache;
     // Who a document is shared with is Sharing's to say (2 Nov 2026, the bounded contexts, step 3).
     private readonly Lilia.Api.Directories.ISharingDirectory _sharing;
@@ -24,8 +25,9 @@ public class DocumentService : IDocumentService
 
     public DocumentService(LiliaDbContext context, ILogger<DocumentService> logger, IAiService aiService,
         Lilia.Api.Directories.ISharingDirectory sharing, IDocumentAccess access, Lilia.Api.Directories.ITeamDirectory teams,
-        IEntitlementService? entitlements = null, IPreviewCacheService? previewCache = null)
+        IEntitlementService? entitlements = null, IPreviewCacheService? previewCache = null, DocumentCapLock? capLock = null)
     {
+        _capLock = capLock;
         _context = context;
         _sharing = sharing;
         _teams = teams;
@@ -248,6 +250,9 @@ public class DocumentService : IDocumentService
         if (_entitlements is not null)
             foreach (var ownerId in documents.Select(d => d.OwnerId).Distinct())
                 locked.UnionWith(await _entitlements.PlanLockedDocumentsAsync(ownerId));
+        // Over a per-document cap (8 Dec 2026, #312): the card shows it, as it shows the plan lock.
+        var capLocks = _capLock is null ? new Dictionary<Guid, CapLockDto>()
+            : await _capLock.OfManyAsync(documents.Select(d => (d.Id, d.OwnerId)));
 
         var items = documents.Select(d =>
         {
@@ -288,7 +293,8 @@ public class DocumentService : IDocumentService
                 d.ValidationCheckedAt,
                 d.AiSummary,
                 ReadLook(d.Look),
-                locked.Contains(d.Id)
+                locked.Contains(d.Id),
+                capLocks.GetValueOrDefault(d.Id)
             );
         }).ToList();
 
@@ -334,6 +340,8 @@ public class DocumentService : IDocumentService
             OwnerEmail = owner?.Email,
             PlanLocked = _entitlements is not null
                 && (await _entitlements.PlanLockedDocumentsAsync(document.OwnerId)).Contains(document.Id),
+            // Over a per-document cap of the owner's plan (8 Dec 2026, #312), from the blocks just loaded.
+            CapLock = _capLock is null ? null : await _capLock.OfAsync(document.OwnerId, document.Blocks),
         };
     }
 

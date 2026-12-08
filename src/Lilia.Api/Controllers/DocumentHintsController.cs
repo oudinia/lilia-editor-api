@@ -75,6 +75,7 @@ public class DocumentHintsController : ControllerBase
         return Ok(result);
     }
 
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPost("{findingId:guid}/apply")]
     public async Task<IActionResult> Apply(Guid documentId, Guid findingId)
     {

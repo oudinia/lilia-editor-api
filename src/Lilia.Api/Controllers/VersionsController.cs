@@ -60,6 +60,7 @@ public class VersionsController : ControllerBase
         return CreatedAtAction(nameof(GetVersion), new { docId, id = version.Id }, version);
     }
 
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPost("{id:guid}/restore")]
     public async Task<ActionResult<DocumentDto>> RestoreVersion(Guid docId, Guid id)
     {

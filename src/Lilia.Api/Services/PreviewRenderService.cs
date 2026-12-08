@@ -56,6 +56,7 @@ public class PreviewRenderService : IPreviewRenderService
     private readonly IImportTelemetrySink _telemetry;
     private readonly IDocumentImageStager _imageStager;
     private readonly ILogger<PreviewRenderService> _logger;
+    private readonly IDocumentWatermark? _watermark;
 
     public PreviewRenderService(
         LiliaDbContext db,
@@ -65,8 +66,10 @@ public class PreviewRenderService : IPreviewRenderService
         ILaTeXRenderService latexService,
         IImportTelemetrySink telemetry,
         IDocumentImageStager imageStager,
-        ILogger<PreviewRenderService> logger)
+        ILogger<PreviewRenderService> logger,
+        IDocumentWatermark? watermark = null)
     {
+        _watermark = watermark;
         _db = db;
         _typstExporter = typstExporter;
         _typstCompiler = typstCompiler;
@@ -121,6 +124,10 @@ public class PreviewRenderService : IPreviewRenderService
         if (whyLatex is null && typstFirst)
             whyLatex = ContentRouting.WhyLatex((await _db.Blocks.AsNoTracking().Where(b => b.DocumentId == documentId)
                 .Select(b => new { b.Type, b.Content }).ToListAsync(ct)).Select(b => (b.Type, b.Content.RootElement)));
+        // A watermark (a document over its owner's per-document caps, 8 Dec 2026, #312) is a LaTeX package: LaTeX, whose
+        // .tex RenderService gives with it.
+        if (typstFirst && _watermark is not null && await _watermark.TextForAsync(documentId, ct) is not null)
+            whyLatex = "a watermark";
         if (typstFirst && whyLatex is not null)
         {
             typstFirst = false;

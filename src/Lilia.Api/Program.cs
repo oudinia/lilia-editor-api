@@ -538,6 +538,9 @@ builder.Services.AddScoped<Lilia.Api.Directories.ITeamAccounts, Lilia.Api.Servic
 builder.Services.AddScoped<Lilia.Api.Directories.ITeamDirectory, Lilia.Api.Features.Teams.Services.TeamDirectory>();
 builder.Services.AddScoped<Lilia.Api.Directories.ISharingDirectory, SharingDirectory>();
 builder.Services.AddScoped<IDocumentAccess, DocumentAccess>();
+// A document over its owner's per-document caps: read-only but for removals, every compile watermarked (8 Dec 2026, #312).
+builder.Services.AddScoped<DocumentCapLock>();
+builder.Services.AddScoped<Lilia.Engines.IDocumentWatermark>(sp => sp.GetRequiredService<DocumentCapLock>());
 builder.Services.AddScoped<Lilia.Api.Directories.ISharingAccounts, SharingAccounts>();
 builder.Services.AddScoped<ICollaboratorService, CollaboratorService>();
 builder.Services.AddScoped<IDocumentComments, DocumentComments>();

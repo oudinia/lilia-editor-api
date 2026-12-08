@@ -334,7 +334,7 @@ public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
             var d = await allowance.DecideMonthlyAsync(id, "export_document", pdf, default);
             d.Refusal.Should().BeNull($"free PDF {i + 1} of 3");
             d.Points.Should().Be(0);
-            d.UsageNote.Should().StartWith("This PDF export was free").And.Contain($"({2 - i} left today");
+            d.UsageNote.Should().StartWith("This PDF export was free: the month's 10 connector credits are used").And.Contain($"({2 - i} left today");
             if (i == 0)
             {
                 // A failed export gives its free PDF back.
@@ -345,6 +345,35 @@ public class ConnectorMonthlyCreditsTests : IntegrationTestBase, IDisposable
         (await allowance.DecideMonthlyAsync(id, "export_document", pdf, default)).Refusal
             .Should().StartWith("This action costs 1 credit, and this month's 10 connector credits are used.")
             .And.Contain("Today's 3 free PDF exports are used too; new ones at midnight UTC.");
+    }
+
+    [Fact]
+    public async Task A_free_pdf_with_a_quarter_credit_left_says_it_is_left_not_that_the_credits_are_used()
+    {
+        // 8 Dec 2026: with 0.25 left and a PDF at 1, the note said "the month's 10 connector credits are used".
+        var id = NewId("freepdfq");
+        await SeedUserAsync(id);
+        var (_, scope) = Monthly();
+        using var _scope = scope;
+        var cache = scope.ServiceProvider.GetRequiredService<IDistributedCache>();
+        await cache.SetStringAsync(ConnectorAllowance.MonthKey(id, DateTime.UtcNow), "39");
+        var allowance = scope.ServiceProvider.GetRequiredService<ConnectorAllowance>();
+
+        var d = await allowance.DecideMonthlyAsync(id, "export_document", Args(("format", "pdf")), default);
+
+        d.Refusal.Should().BeNull();
+        d.UsageNote.Should().Be("This PDF export was free: the 0.25 connector credits left this month don't cover it, and the plan " +
+            "includes 3 free PDF exports a day once they don't (2 left today; new ones at midnight UTC).");
+    }
+
+    [Fact]
+    public void The_free_pdf_note_says_are_used_only_when_none_are_left()
+    {
+        ConnectorAllowance.FreePdfNote(left: 2, cap: 40, freePdfCap: 3, freePdfLeft: 1).Should().StartWith(
+            "This PDF export was free: the 0.5 connector credits left this month don't cover it");
+        ConnectorAllowance.FreePdfNote(left: 0, cap: 40, freePdfCap: 3, freePdfLeft: 1).Should().Be(
+            "This PDF export was free: the month's 10 connector credits are used, and the plan includes 3 free PDF exports a day " +
+            "once they are (1 left today; new ones at midnight UTC).");
     }
 
     // ── Quarter credits (the owner, 8 Dec 2026, "option B") ─────────────────────────────────────────────────────────

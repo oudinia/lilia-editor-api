@@ -357,6 +357,9 @@ public class PreviewController : ControllerBase
     /// User-facing UI never says "Typst" — this endpoint is the live-
     /// preview path, period. Engine selection happens server-side.
     /// </summary>
+    // Typst draws no watermark: a document over its owner's per-document caps (8 Dec 2026, #312) gets its PDF from the
+    // PDF export, watermarked; this preview is refused.
+    [Lilia.Api.Filters.CapLocked(Lilia.Api.Services.DocumentCapLock.Refused.Export)]
     [HttpGet("typst")]
     public async Task<IActionResult> GetTypstPreview(
         Guid docId,

@@ -630,6 +630,8 @@ public class LaTeXRenderController : ControllerBase
     /// </summary>
     private const string EmptyFractionMessage = "A fraction has an empty part (like \\frac{a}{}): it prints a blank there.";
 
+    // A document over its owner's per-document caps isn't checked (8 Dec 2026, #312): 402 PLAN_DOCUMENT_CAP.
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Check)]
     [HttpPost("{documentId:guid}/validate")]
     [Lilia.Api.Filters.RequireDocumentAccess(Lilia.Core.Entities.Permissions.Read)]
     public async Task<IActionResult> ValidateDocument(Guid documentId)

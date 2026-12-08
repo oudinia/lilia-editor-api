@@ -64,6 +64,8 @@ public sealed class EpubExportV2Controller : ControllerBase
     /// <c>EPUBEXPORT__CHECKBYDEFAULT=true</c> to its settings); the nightly tests check every fixture. The answer always
     /// says which: <c>X-Lilia-Epub-Check: passed</c> or <c>not-run</c>, never a silent pass.</para>
     /// </summary>
+    // Over a per-document cap of the owner's plan (8 Dec 2026, #312): a clean export, refused.
+    [Lilia.Api.Filters.CapLocked(Lilia.Api.Services.DocumentCapLock.Refused.Export)]
     [HttpGet("epub")]
     [RequireDocumentAccess(Permissions.Read)]
     public async Task<IActionResult> Export(Guid docId, [FromQuery] string? version, [FromQuery] bool? check, CancellationToken ct,

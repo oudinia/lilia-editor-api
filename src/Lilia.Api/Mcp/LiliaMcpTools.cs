@@ -273,7 +273,14 @@ public sealed class LiliaMcpTools(
     [McpServerTool(Name = "check_document", Title = "Check the document compiles", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Compile the document now with Lilia's LaTeX and say whether it compiles and prints correctly: the error (its category and the block it is in) if not, the LaTeX warnings, references to labels the document never writes (they print ??), citations with no bibliography entry (they print ?), printsCorrectly, problems: each error and warning with its block id and line, hint: what to change when the error has a common cause (a TikZ library to load), and pages: how many pages the PDF export_document gives has (pagesNote says when it could only be counted on one LaTeX pass, which can differ). Takes a few seconds; the PDF is then ready to export at once. It does not change the document or its saved validation.")]
     public async Task<object> CheckDocument([Description("The document id.")] string documentId) =>
-        await OpenAsync(documentId) is { } d ? (await checker.CheckWithPagesAsync(d)).Report : NoDocument(documentId);
+        await OpenAsync(documentId) is not { } d ? NoDocument(documentId)
+        // Over its owner's per-document caps (8 Dec 2026, #312): no check until blocks are removed.
+        : d.CapLock is { } capLocked ? CapLocked(capLocked, DocumentCapLock.Refused.Check)
+        : (await checker.CheckWithPagesAsync(d)).Report;
+
+    /// <summary>A cap-locked document's refusal: a plan limit, the cap named (8 Dec 2026, #312).</summary>
+    private static object CapLocked(Lilia.Core.DTOs.CapLockDto capLocked, DocumentCapLock.Refused what) =>
+        new { error = DocumentCapLock.ConnectorMessage(capLocked, what), category = "plan-limit", capLock = capLocked };
 
     internal static string EngineFor(string source, string? documentEngine)
     {
@@ -300,6 +307,8 @@ public sealed class LiliaMcpTools(
         if (f is "word") f = "docx";
         if (!ConnectorTransfers.ExportFormats.Contains(f))
             return new { error = $"Unknown format '{format}'. Choose one of: {string.Join(", ", ConnectorTransfers.ExportFormats)}." };
+        // Over its owner's per-document caps (8 Dec 2026, #312): the PDF only, watermarked.
+        if (d.CapLock is { } capLocked && f != "pdf") return CapLocked(capLocked, DocumentCapLock.Refused.Export);
         // Word exports a month (the owner, 4 Dec 2026: Free 3, Pro unlimited): said now rather than on a link that
         // would refuse. The download checks again, since a link can wait.
         if (f == "docx")
@@ -352,6 +361,9 @@ public sealed class LiliaMcpTools(
                 expiresAt = expires,
                 lastCheck,
                 note = "Give the author this link to download the file. It works for 15 minutes; ask again for a new one.",
+                watermark = d.CapLock is { } wm
+                    ? $"{DocumentCapLock.Has(wm)} Its PDF carries a watermark until blocks are removed (remove_block)."
+                    : null,
             };
         }
         catch (Exception ex)

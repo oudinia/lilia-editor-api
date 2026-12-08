@@ -16,12 +16,16 @@ public partial class RenderService : IRenderService
 {
     private readonly LiliaDbContext _context;
     private readonly ILogger<RenderService> _logger;
+    private readonly IDocumentWatermark? _watermark;
     private const int BlocksPerPage = 15;
 
-    public RenderService(LiliaDbContext context, ILogger<RenderService> logger)
+    // The watermark (8 Dec 2026, #312): a document over its owner's per-document caps compiles with one, whichever route
+    // compiles it from here (the preview's LaTeX path, the auto-fit, the page images, the source views).
+    public RenderService(LiliaDbContext context, ILogger<RenderService> logger, IDocumentWatermark? watermark = null)
     {
         _context = context;
         _logger = logger;
+        _watermark = watermark;
     }
 
     public async Task<int> GetPageCountAsync(Guid documentId)
@@ -1172,7 +1176,8 @@ public partial class RenderService : IRenderService
             throw new ArgumentException("Document not found");
         }
 
-        return RenderToLatex(doc, longtableBlocks);
+        var latex = RenderToLatex(doc, longtableBlocks);
+        return _watermark is null ? latex : LatexWatermark.Apply(latex, await _watermark.TextForAsync(documentId));
     }
 
     /// <summary>

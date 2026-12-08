@@ -72,6 +72,7 @@ public class StudioController : ControllerBase
         }
     }
 
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPost("block")]
     public async Task<IActionResult> CreateBlock(Guid docId, [FromBody] CreateBlockDto dto)
     {
@@ -79,6 +80,7 @@ public class StudioController : ControllerBase
         return Created($"api/studio/{docId}/block/{node.Id}", node);
     }
 
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPut("block/{blockId:guid}")]
     public async Task<IActionResult> UpdateBlock(Guid docId, Guid blockId, [FromBody] UpdateBlockDto dto)
     {
@@ -105,6 +107,7 @@ public class StudioController : ControllerBase
         return NoContent();
     }
 
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPut("block/{blockId:guid}/move")]
     public async Task<IActionResult> MoveBlock(Guid docId, Guid blockId, [FromBody] MoveBlockDto dto)
     {
@@ -113,6 +116,7 @@ public class StudioController : ControllerBase
         return NoContent();
     }
 
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPatch("block/{blockId:guid}/metadata")]
     public async Task<IActionResult> UpdateBlockMetadata(Guid docId, Guid blockId, [FromBody] UpdateBlockMetadataDto dto)
     {

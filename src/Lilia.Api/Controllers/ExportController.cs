@@ -82,6 +82,9 @@ public class ExportController : ControllerBase
     /// zip mode; tex/preview always emit a single-file rendering regardless of the structure
     /// option.
     /// </summary>
+    // A document over its owner's per-document caps (8 Dec 2026, #312): its clean exports and checks are refused (402
+    // PLAN_DOCUMENT_CAP); the PDF export works, watermarked. The source view (mode=preview) is a view, not an export.
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Export, ExceptQuery = "mode=preview")]
     [HttpGet("latex")]
     [Lilia.Api.Filters.RecordsExport("latex")]
     public async Task<IActionResult> ExportLatex(
@@ -168,6 +171,7 @@ public class ExportController : ControllerBase
     /// document and the LaTeX the export writes; nothing is compiled. The export page shows it before a
     /// submission ZIP and asks for confirmation when there are errors.
     /// </summary>
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Check)]
     [HttpGet("publisher-check")]
     [RequireDocumentAccess(Permissions.Read)]
     public async Task<IActionResult> PublisherCheck(Guid docId)
@@ -191,6 +195,7 @@ public class ExportController : ControllerBase
     /// fonts embedded, no security, image resolution; links and bookmarks are off for IEEE by
     /// construction). A compile, so seconds, not instant: the export page asks for it on a click.
     /// </summary>
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Check)]
     [HttpGet("pdf-check")]
     [RequireDocumentAccess(Permissions.Read)]
     public async Task<IActionResult> PdfCheck(Guid docId, CancellationToken ct)
@@ -225,6 +230,7 @@ public class ExportController : ControllerBase
     /// Export document as a DOCX file. Free has 3 Word exports a calendar month (the owner, 4 Dec 2026): past them, 402
     /// <c>PLAN_EXPORT_LIMIT</c> with the date the next one is available; Pro and above and staff have no limit.
     /// </summary>
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Export)]
     [HttpGet("docx")]
     [Lilia.Api.Filters.RecordsExport("docx")]
     public async Task<IActionResult> ExportDocx(Guid docId)
@@ -288,7 +294,12 @@ public class ExportController : ControllerBase
         if (HttpContext.RequestServices.GetService<DocumentVersions>() is { } versions
             && await versions.OfAsync(docId) is { } version)
         {
-            outputKey = DocumentVersions.OutputKey(version, "pdf", engine, look, printSafe ? "print-safe" : null);
+            // Watermarked (a document over its owner's per-document caps, 8 Dec 2026, #312) or clean: two PDFs of one
+            // version, two ETags, so a copy of one is never kept for the other.
+            var watermarked = HttpContext.RequestServices.GetService<DocumentCapLock>() is { } capLock
+                && await capLock.OfAsync(docId, HttpContext.RequestAborted) is not null;
+            outputKey = DocumentVersions.OutputKey(version, "pdf", engine, look, printSafe ? "print-safe" : null,
+                watermarked ? "watermark" : null);
             var etag = "\"" + outputKey[..32] + "\"";
             Response.Headers.ETag = etag;
             Response.Headers.CacheControl = "private, no-cache";
@@ -444,6 +455,7 @@ public class ExportController : ControllerBase
     /// <summary>
     /// Export document as Markdown.
     /// </summary>
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Export)]
     [HttpGet("markdown")]
     [Lilia.Api.Filters.RecordsExport("markdown")]
     public async Task<IActionResult> ExportMarkdown(Guid docId)
@@ -462,6 +474,7 @@ public class ExportController : ControllerBase
     /// <summary>
     /// Export document as LML (Lilia Markup Language) source.
     /// </summary>
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Export)]
     [HttpGet("lml")]
     [Lilia.Api.Filters.RecordsExport("lml")]
     public async Task<IActionResult> ExportLml(Guid docId)
@@ -480,6 +493,7 @@ public class ExportController : ControllerBase
     /// <summary>
     /// Export document as HTML — either a single .html file or a .zip bundle with images.
     /// </summary>
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Export)]
     [HttpGet("html")]
     [Lilia.Api.Filters.RecordsExport("html")]
     public async Task<IActionResult> ExportHtml(Guid docId, [FromQuery] bool bundleImages = false)
