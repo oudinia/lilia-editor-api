@@ -32,7 +32,8 @@ public sealed class OperationPacks(LiliaDbContext db, ILogger<OperationPacks> lo
 
     /// <summary>
     /// Spends exactly <paramref name="count"/> operations as one row, or nothing when the balance is short (monthly
-    /// credits, 7 Dec 2026: an equation costs 3). The row's id, for <see cref="RefundAsync"/>; null when not spent.
+    /// credits, 7 Dec 2026). Whole credits only: since 8 Dec 2026 the connector prices in quarter credits and keeps what a
+    /// whole credit leaves over as change (<c>ConnectorAllowance</c>). The row's id, for <see cref="RefundAsync"/>; null when not spent.
     /// </summary>
     public async Task<Guid?> TrySpendAsync(string userId, string tool, int count, CancellationToken ct = default)
     {

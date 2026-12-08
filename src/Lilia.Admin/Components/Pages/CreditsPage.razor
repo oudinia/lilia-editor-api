@@ -7,7 +7,7 @@
 <PageTitle>Credits · Lilia admin</PageTitle>
 <h1>Credits</h1>
 <p class="lede" data-testid="admin-credits-note">Plan limits and points per action apply to connector actions (Claude, ChatGPT) while monthly credits are switched on (Connector:MonthlyCredits); the editor and Ask Lilia limits always apply. Changes apply within a minute.</p>
-<p class="muted">Whole numbers, 0 or more. An empty field with "default" uses the API's built-in value; emptying a field puts the default back. Each save is kept in Actions.</p>
+<p class="muted">Points per action are credits in steps of 0.25 (0.25, 0.5, 0.75, 1…); every other value is a whole number, 0 or more. An empty field with "default" uses the API's built-in value; emptying a field puts the default back. Each save is kept in Actions.</p>
 
 @if (plans is null) { <p class="muted">Loading…</p> }
 else
@@ -27,7 +27,7 @@ else
                             var raw = Raw(p, f.Key);
                             var none = f.NoneLabel is not null && raw == "-1";
                             <td data-label="@p.Name">
-                                <input type="number" step="1" min="@(f.NoneLabel is null ? f.Min : 0)" value="@(none ? "" : raw)" disabled="@none"
+                                <input type="number" step="@(f.Quarters ? "0.25" : "1")" min="@(f.NoneLabel is null ? f.Min : 0)" value="@(none ? "" : raw)" disabled="@none"
                                        placeholder="default" style="width:5.5em"
                                        @onchange="e => Set(p, f.Key, e.Value?.ToString())"
                                        data-testid="admin-credits-input" data-plan="@p.Slug" data-key="@f.Key" />
@@ -68,10 +68,10 @@ else
 
     protected override async Task OnInitializedAsync() => plans = await Credits.LoadAsync();
 
-    private static int? Original(CreditPlan p, string key) => p.Values.GetValueOrDefault(key);
+    private static decimal? Original(CreditPlan p, string key) => p.Values.GetValueOrDefault(key);
 
     private string Raw(CreditPlan p, string key) =>
-        edits.GetValueOrDefault(p.Slug)?.GetValueOrDefault(key) ?? Original(p, key)?.ToString() ?? "";
+        edits.GetValueOrDefault(p.Slug)?.GetValueOrDefault(key) ?? AdminCredits.Show(Original(p, key));
 
     private void Set(CreditPlan p, string key, string? value)
     {
@@ -83,21 +83,22 @@ else
 
     // Ticked: -1. Unticked: back to the stored number, or empty (the default) when the stored value was -1 or missing.
     private void SetNone(CreditPlan p, string key, bool none) =>
-        Set(p, key, none ? "-1" : Original(p, key) is int o && o != -1 ? o.ToString() : "");
+        Set(p, key, none ? "-1" : Original(p, key) is decimal o && o != -1 ? AdminCredits.Show(o) : "");
 
     /// <summary>The keys of this plan whose typed text differs from the stored value (unparseable text counts as changed).</summary>
     private IEnumerable<string> Changed(CreditPlan p) =>
-        (edits.GetValueOrDefault(p.Slug) ?? new()).Where(kv => kv.Value != (Original(p, kv.Key)?.ToString() ?? "")).Select(kv => kv.Key);
+        (edits.GetValueOrDefault(p.Slug) ?? new()).Where(kv => kv.Value != AdminCredits.Show(Original(p, kv.Key))).Select(kv => kv.Key);
 
     private async Task Save(CreditPlan p)
     {
-        var changes = new Dictionary<string, int?>();
+        // Decimals for the points per action (steps of 0.25, 8 Dec 2026); SaveAsync says what a value may be.
+        var changes = new Dictionary<string, decimal?>();
         foreach (var key in Changed(p))
         {
             var text = edits[p.Slug][key];
             if (text == "") changes[key] = null;
-            else if (int.TryParse(text, out var n)) changes[key] = n;
-            else { errors[p.Slug] = $"{AdminCredits.Fields.First(f => f.Key == key).Label}: a whole number."; return; }
+            else if (decimal.TryParse(text, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var n)) changes[key] = n;
+            else { errors[p.Slug] = $"{AdminCredits.Fields.First(f => f.Key == key).Label}: a number."; return; }
         }
         var admin = (await Auth.GetAuthenticationStateAsync()).User.FindFirst("email")?.Value ?? "unknown";
         if (await Credits.SaveAsync(p.Slug, changes, admin) is { } error) { errors[p.Slug] = error; return; }

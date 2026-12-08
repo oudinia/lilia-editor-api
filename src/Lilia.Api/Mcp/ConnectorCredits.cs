@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Lilia.Api.Services;
 using Lilia.Core.Entities;
@@ -20,6 +21,11 @@ namespace Lilia.Api.Mcp;
 /// (Free 30, 5, 3; -1 none). An import or a write that would pass them is refused and says which.</item>
 /// <item><c>creditPoints</c>: points per action, -1 when the action is not on the plan (Pro only).</item>
 /// </list>
+///
+/// <para>Quarter credits (the owner, 8 Dec 2026, "option B"): an equation costs 0.75, a table 0.5, a figure 0.25, a compile
+/// or check 1. Inside, every price and count is in units of a quarter credit (<see cref="UnitsPerCredit"/>), so the sums
+/// stay whole numbers; <c>creditPoints</c> in the plan's caps holds credits (0.25, 0.5, 0.75, 1, 2…, or -1), and
+/// <c>mcpCreditsPerMonth</c> stays whole credits. Text shows credits (<see cref="Format"/>).</para>
 /// </summary>
 public static class ConnectorCredits
 {
@@ -30,8 +36,42 @@ public static class ConnectorCredits
     public const string MaxEquationsKey = "maxEquationsPerDocument";
     public const string MaxFiguresTablesKey = "maxFiguresTablesPerDocument";
 
-    /// <summary>A value of -1: the action is not on this plan.</summary>
+    /// <summary>A value of -1: the action is not on this plan (in the caps and, as a marker, in the units).</summary>
     public const int NotOnPlan = -1;
+
+    /// <summary>Units in one credit: prices and counts are kept in quarter credits (8 Dec 2026).</summary>
+    public const int UnitsPerCredit = 4;
+
+    /// <summary>A count of blocks, not a price: kept as it is, never in units.</summary>
+    public const string UnitBlocksKey = "import.unitBlocks";
+
+    /// <summary>The single price figures and tables had before 8 Dec 2026; a plan that still holds it prices the one it lacks.</summary>
+    public const string LegacyFigureOrTableKey = "figureOrTable";
+
+    /// <summary>Units as credits.</summary>
+    public static decimal ToCredits(int units) => units / (decimal)UnitsPerCredit;
+
+    /// <summary>Units as credits for text: "8.75", "10", "0.5" (invariant, no trailing zeros).</summary>
+    public static string Format(int units) => ToCredits(units).ToString("0.##", CultureInfo.InvariantCulture);
+
+    /// <summary>Units as credits in words: "1 credit", "0.25 credits", "2 credits".</summary>
+    public static string CreditsText(int units) => units == UnitsPerCredit ? "1 credit" : $"{Format(units)} credits";
+
+    /// <summary>
+    /// A price from the plan's caps, in units: a number of credits that is a multiple of 0.25 and 0 or more, or exactly -1
+    /// (not on this plan). Anything else is ignored (the default stands).
+    /// </summary>
+    public static bool TryUnits(JsonElement value, out int units)
+    {
+        units = 0;
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDecimal(out var credits)) return false;
+        if (credits == NotOnPlan) { units = NotOnPlan; return true; }
+        if (credits < 0 || credits > 1_000_000) return false;
+        var u = credits * UnitsPerCredit;
+        if (u != decimal.Truncate(u)) return false;
+        units = (int)u;
+        return true;
+    }
 
     /// <summary>Every action a plan prices, with its plain name.</summary>
     public static readonly IReadOnlyDictionary<string, string> Actions = new Dictionary<string, string>
@@ -40,7 +80,8 @@ public static class ConnectorCredits
         ["heading"] = "a heading",
         ["otherBlock"] = "a list, quote, code or other block",
         ["equation"] = "an equation",
-        ["figureOrTable"] = "a figure or table",
+        ["table"] = "a table",
+        ["figure"] = "a figure",
         ["otherEdit"] = "a removal, reorder, setting or comment",
         ["check"] = "a compile or check",
         ["export.pdf"] = "a PDF export",
@@ -56,38 +97,62 @@ public static class ConnectorCredits
 
     // 7 Dec 2026 (the owner): a Free PDF export costs 1, so a trial can end with a PDF; a Markdown (plain text) export is free. Migration
     // 20261207120000_CreditPointsStored writes these tables into the free and pro plans, so the admin shows every value.
+    // 8 Dec 2026 (the owner, "option B"): in quarter credits (units); an equation 0.75 (3), a table 0.5 (2), a figure 0.25 (1),
+    // a compile or check 1 (4) on both plans; everything else its old value ×4. Migration 20261208120000_QuarterCreditPrices
+    // stores the new prices. import.unitBlocks is a count of blocks, not a price.
     private static readonly Dictionary<string, int> FreeDefaults = new()
     {
-        ["paragraph"] = 0, ["heading"] = 0, ["otherBlock"] = 0, ["equation"] = 1, ["figureOrTable"] = 2, ["otherEdit"] = 0,
-        ["check"] = 2, ["export.pdf"] = 1, ["export.docx"] = NotOnPlan, ["export.tex"] = NotOnPlan, ["export.zip"] = NotOnPlan,
-        ["export.html"] = NotOnPlan, ["export.md"] = 0, ["import.perUnit"] = 2, ["import.unitBlocks"] = 25,
+        ["paragraph"] = 0, ["heading"] = 0, ["otherBlock"] = 0, ["equation"] = 3, ["table"] = 2, ["figure"] = 1, ["otherEdit"] = 0,
+        ["check"] = 4, ["export.pdf"] = 4, ["export.docx"] = NotOnPlan, ["export.tex"] = NotOnPlan, ["export.zip"] = NotOnPlan,
+        ["export.html"] = NotOnPlan, ["export.md"] = 0, ["import.perUnit"] = 8, [UnitBlocksKey] = 25,
         ["import.ocr"] = NotOnPlan,
     };
 
     private static readonly Dictionary<string, int> PaidDefaults = new()
     {
-        ["paragraph"] = 0, ["heading"] = 0, ["otherBlock"] = 0, ["equation"] = 1, ["figureOrTable"] = 2, ["otherEdit"] = 0,
-        ["check"] = 1, ["export.pdf"] = 1, ["export.docx"] = 2, ["export.tex"] = 1, ["export.zip"] = 1,
-        ["export.html"] = 1, ["export.md"] = 1, ["import.perUnit"] = 2, ["import.unitBlocks"] = 25, ["import.ocr"] = 5,
+        ["paragraph"] = 0, ["heading"] = 0, ["otherBlock"] = 0, ["equation"] = 3, ["table"] = 2, ["figure"] = 1, ["otherEdit"] = 0,
+        ["check"] = 4, ["export.pdf"] = 4, ["export.docx"] = 8, ["export.tex"] = 4, ["export.zip"] = 4,
+        ["export.html"] = 4, ["export.md"] = 4, ["import.perUnit"] = 8, [UnitBlocksKey] = 25, ["import.ocr"] = 20,
     };
 
-    /// <summary>A plan's credit rules: its points per action and its per-document caps (-1: none).</summary>
+    /// <summary>
+    /// A plan's credit rules: its price per action in units (quarter credits; <see cref="NotOnPlan"/> when not on the plan;
+    /// <see cref="UnitBlocksKey"/> a count of blocks) and its per-document caps (-1: none).
+    /// </summary>
     public sealed record Rules(string Slug, IReadOnlyDictionary<string, int> Points, int MaxBlocks, int MaxEquations, int MaxFiguresTables)
     {
+        /// <summary>The action's price in units (or the import unit's blocks for <see cref="UnitBlocksKey"/>).</summary>
         public int this[string action] => Points.TryGetValue(action, out var p) ? p : 0;
         public bool HasCaps => MaxBlocks >= 0 || MaxEquations >= 0 || MaxFiguresTables >= 0;
     }
 
-    /// <summary>The rules from a plan's caps, over the defaults (Free's for the free plan, the paid ones for the others).</summary>
+    /// <summary>
+    /// The rules from a plan's caps, over the defaults (Free's for the free plan, the paid ones for the others). Prices in
+    /// <c>creditPoints</c> are credits (decimals in steps of 0.25, or -1); a plan that still holds the old
+    /// <c>figureOrTable</c> uses it for whichever of <c>figure</c> and <c>table</c> it doesn't set.
+    /// </summary>
     public static Rules For(string slug, JsonElement caps)
     {
         var free = slug == "free";
         var points = new Dictionary<string, int>(free ? FreeDefaults : PaidDefaults);
         if (caps.ValueKind == JsonValueKind.Object && caps.TryGetProperty(PointsKey, out var set) && set.ValueKind == JsonValueKind.Object)
+        {
             foreach (var p in set.EnumerateObject())
-                if (p.Value.ValueKind == JsonValueKind.Number && p.Value.TryGetInt32(out var v) && v >= NotOnPlan)
-                    points[p.Name] = v;
-        if (points["import.unitBlocks"] < 1) points["import.unitBlocks"] = 25;
+            {
+                if (p.Name == LegacyFigureOrTableKey) continue;
+                if (p.Name == UnitBlocksKey)
+                {
+                    if (p.Value.ValueKind == JsonValueKind.Number && p.Value.TryGetInt32(out var blocks)) points[UnitBlocksKey] = blocks;
+                }
+                else if (TryUnits(p.Value, out var units))
+                    points[p.Name] = units;
+            }
+            if (set.TryGetProperty(LegacyFigureOrTableKey, out var legacy) && TryUnits(legacy, out var both))
+                foreach (var key in new[] { "figure", "table" })
+                    if (!set.TryGetProperty(key, out var own) || !TryUnits(own, out _))
+                        points[key] = both;
+        }
+        if (points[UnitBlocksKey] < 1) points[UnitBlocksKey] = 25;
         int Cap(string key, int fallback) =>
             caps.ValueKind == JsonValueKind.Object && caps.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)
                 ? n : fallback;
@@ -114,7 +179,8 @@ public static class ConnectorCredits
         BlockTypes.Paragraph => "paragraph",
         BlockTypes.Heading => "heading",
         BlockTypes.Equation => "equation",
-        BlockTypes.Figure or BlockTypes.Table => "figureOrTable",
+        BlockTypes.Figure => "figure",
+        BlockTypes.Table => "table",
         _ => "otherBlock",
     };
 
@@ -123,8 +189,8 @@ public static class ConnectorCredits
     private static bool IsFigureOrTable(string type) => type is BlockTypes.Figure or BlockTypes.Table;
 
     /// <summary>
-    /// The action a call is priced as before it runs, and its points (the least it can cost when it is settled after):
-    /// null action for a read (free).
+    /// The action a call is priced as before it runs, and its points in units (the least it can cost when it is settled
+    /// after): null action for a read (free).
     /// </summary>
     public static (string? Action, int Points) Before(Rules rules, string tool, IReadOnlyDictionary<string, JsonElement>? args)
     {
@@ -139,7 +205,7 @@ public static class ConnectorCredits
                 });
                 return (action, rules[action]);
             case "add_figure_image":
-                return ("figureOrTable", rules["figureOrTable"]);
+                return ("figure", rules["figure"]);
             case "add_section":
                 return ("heading", rules["heading"]);
             case "export_document":
@@ -177,20 +243,20 @@ public static class ConnectorCredits
         (Text(args, "format") ?? Path.GetExtension(Text(args, "filename") ?? "").TrimStart('.')).ToLowerInvariant()
             is "pdf" or "image" or "jpg" or "jpeg" or "png";
 
-    /// <summary>The points of these blocks: each at its type's price.</summary>
+    /// <summary>The points of these blocks, in units: each at its type's price.</summary>
     public static int ForBlocks(Rules rules, IEnumerable<string> types) => types.Sum(t => Math.Max(0, rules[BlockAction(t)]));
 
-    /// <summary>The points of a LaTeX or Word import: per unit of blocks, plus each equation, figure and table at its price.</summary>
+    /// <summary>The points of a LaTeX or Word import, in units: per unit of blocks, plus each equation, figure and table at its price.</summary>
     public static int ForImport(Rules rules, IReadOnlyCollection<string> types)
     {
-        var unit = Math.Max(1, rules["import.unitBlocks"]);
+        var unit = Math.Max(1, rules[UnitBlocksKey]);
         var units = Math.Max(1, (types.Count + unit - 1) / unit);
         return Math.Max(0, rules["import.perUnit"]) * units
             + types.Where(t => IsEquation(t) || IsFigureOrTable(t)).Sum(t => Math.Max(0, rules[BlockAction(t)]));
     }
 
     /// <summary>
-    /// What the call cost, from what it wrote: the blocks of its document created or changed since it started (a write),
+    /// What the call cost in units, from what it wrote: the blocks of its document created or changed since it started (a write),
     /// or every block of the imported document (an import). Null when it can't be told: the charge made before stands.
     /// </summary>
     public static async Task<int?> SettleAsync(LiliaDbContext db, Rules rules, string tool, IReadOnlyDictionary<string, JsonElement>? args,
@@ -260,19 +326,19 @@ public static class ConnectorCredits
         content.RootElement.ValueKind != JsonValueKind.Object
         || !content.RootElement.TryGetProperty("text", out var t) || t.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(t.GetString());
 
-    /// <summary>The points table, as whoami shows it: each action's points, or "not on this plan".</summary>
+    /// <summary>The points table, as whoami shows it: each action's price in credits (0.25, 1…), or "not on this plan".</summary>
     public static object Table(Rules rules) => new
     {
-        points = Actions.Keys.Where(k => k != "import.unitBlocks")
-            .ToDictionary(k => k, k => rules[k] == NotOnPlan ? (object)"not on this plan" : rules[k]),
-        importUnitBlocks = rules["import.unitBlocks"],
+        points = Actions.Keys.Where(k => k != UnitBlocksKey)
+            .ToDictionary(k => k, k => rules[k] == NotOnPlan ? (object)"not on this plan" : ToCredits(rules[k])),
+        importUnitBlocks = rules[UnitBlocksKey],
         perDocument = new
         {
             maxBlocks = rules.MaxBlocks < 0 ? (int?)null : rules.MaxBlocks,
             maxEquations = rules.MaxEquations < 0 ? (int?)null : rules.MaxEquations,
             maxFiguresAndTables = rules.MaxFiguresTables < 0 ? (int?)null : rules.MaxFiguresTables,
         },
-        note = $"Reads are free. A LaTeX or Word import costs {rules["import.perUnit"]} per {rules["import.unitBlocks"]} blocks, plus each equation, figure and table at its price.",
+        note = $"Prices are in credits. Reads are free. A LaTeX or Word import costs {Format(Math.Max(0, rules["import.perUnit"]))} per {rules[UnitBlocksKey]} blocks, plus each equation, figure and table at its price.",
     };
 
     private static string? Text(IReadOnlyDictionary<string, JsonElement>? args, string name) =>
