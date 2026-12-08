@@ -83,7 +83,7 @@ public sealed class ConnectorAllowance(
         public string? UsageNote => Monthly
             ? FreePdfKey is not null
                 ? FreePdfNote(Left ?? 0, Cap ?? 0, FreePdfCap, FreePdfLeft)
-                : MonthlyNote(Points, Left, Cap, PackUnits > 0, RenewsAt)
+                : MonthlyNote(Points, Left, Cap, PackUnits, RenewsAt)
             : Left is { } left && Cap is { } cap && left <= UsageNoteFrom
             ? left > 0 ? $"{left} of {cap} actions left today" : $"0 of {cap} actions left today; new ones at midnight UTC"
             : null;
@@ -317,9 +317,15 @@ public sealed class ConnectorAllowance(
             if (points > 0) await SetMonthAsync(key, used + points, now);
             return new Decision(null, null, key, left - points, plan.Cap, points, true, NextMonth(now), settles) { DayKey = dayKey };
         }
-        var (paid, spend) = await SpendPackUnitsAsync(userId, tool, points, ct);
+        // What is left of the month goes first, packs pay the rest (8 Dec 2026, Oussama's upgrade test: with 0.5 left a PDF
+        // at 1 was paid wholly from the pack, the 0.5 never used while the note said the month was used up).
+        var (paid, spend) = await SpendPackUnitsAsync(userId, tool, points - left, ct);
         if (paid)
-            return new Decision(null, spend, null, left, plan.Cap, points, true, NextMonth(now), settles) { DayKey = dayKey, PackUnits = points };
+        {
+            if (left > 0) await SetMonthAsync(key, used + left, now);
+            return new Decision(null, spend, left > 0 ? key : null, 0, plan.Cap, points, true, NextMonth(now), settles)
+                { DayKey = dayKey, PackUnits = points - left };
+        }
         // Credits used up: a PDF export still runs, free, a few times a day (the owner, 7 Dec 2026, #312: nobody is left
         // without their PDF). The plan's freePdfExportsPerDay, editable in the admin; 3 by default.
         if (action == "export.pdf" && plan.FreePdfPerDay > 0)
@@ -369,9 +375,15 @@ public sealed class ConnectorAllowance(
         var used = await UsedThisMonthAsync(userId, now, ct);
         if (extra < 0)
         {
-            // Counted too much before: give it back to where it came from (the month's count, or the packs' change).
-            if (decision.CountedKey is not null) await SetMonthAsync(key, used + extra, now);
-            else if (decision.PackUnits > 0) await ReturnPackUnitsAsync(userId, Math.Min(-extra, decision.PackUnits));
+            // Counted too much before: give it back to where it came from, the packs' change first, then the month's count.
+            var back = -extra;
+            if (decision.PackUnits > 0)
+            {
+                var toPacks = Math.Min(back, decision.PackUnits);
+                await ReturnPackUnitsAsync(userId, toPacks);
+                back -= toPacks;
+            }
+            if (back > 0 && decision.CountedKey is not null) await SetMonthAsync(key, used - back, now);
             return actual;
         }
         var cap = decision.Cap ?? 0;
@@ -389,10 +401,12 @@ public sealed class ConnectorAllowance(
         if (decision.DayKey is { } day) await GiveBackAsync(day);
         if (decision.FreePdfKey is { } pdf) await GiveBackAsync(pdf);
         if (decision.PackUnits > 0 && userId is not null) await ReturnPackUnitsAsync(userId, decision.PackUnits);
-        if (decision.CountedKey is not { } key || decision.Points <= 0) return;
+        // A call split between the month and packs (8 Dec 2026) gives the month only its part.
+        var monthPart = decision.Points - decision.PackUnits;
+        if (decision.CountedKey is not { } key || monthPart <= 0) return;
         var now = DateTime.UtcNow;
         var used = int.TryParse(await cache.GetStringAsync(key, CancellationToken.None), out var n) ? n : 0;
-        await SetMonthAsync(key, used - decision.Points, now);
+        await SetMonthAsync(key, used - monthPart, now);
     }
 
     /// <summary>
@@ -455,8 +469,10 @@ public sealed class ConnectorAllowance(
     /// The usage line on every counted call in monthly mode: what it cost and what is left (#312: show the cost). Units in,
     /// credits out ("8.75 of 10").
     /// </summary>
-    internal static string MonthlyNote(int points, int? left, int? cap, bool fromPacks, DateTime? renews) =>
-        fromPacks
+    internal static string MonthlyNote(int points, int? left, int? cap, int packUnits, DateTime? renews) =>
+        packUnits > 0 && packUnits < points
+            ? $"This action cost {Credits(points)}: {ConnectorCredits.Format(points - packUnits)} from this month's connector credits, which are now used, and {ConnectorCredits.Format(packUnits)} from the author's packs (the month's {ConnectorCredits.Format(cap ?? 0)} renew on {renews:d MMMM} UTC)."
+        : packUnits > 0
             ? $"This action cost {Credits(points)}, paid from the author's packs; the month's {ConnectorCredits.Format(cap ?? 0)} connector credits are used (they renew on {renews:d MMMM} UTC)."
             : $"This action cost {Credits(points)}; {ConnectorCredits.Format(left ?? 0)} of {ConnectorCredits.Format(cap ?? 0)} connector credits left this month (they renew on {renews:d MMMM} UTC).";
 
