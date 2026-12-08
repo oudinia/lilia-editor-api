@@ -10,7 +10,7 @@ keywords: claude claude-code chatgpt grok codex cursor vscode copilot gemini zed
 ---
 # Conecta tu IA a Lilia
 
-El conector de Lilia permite que la aplicación de IA que ya usas trabaje en tus documentos de Lilia: leerlos, escribirlos y editarlos, comprobar que compilan y exportarlos. Conservas tu IA y su suscripción; Lilia cuenta créditos de conector en tu plan: 10 al mes en Free, 75 en Pro, que se renuevan el día 1 de cada mes (UTC). Leer y escribir texto no cuesta nada.
+El conector de Lilia permite que la aplicación de IA que ya usas trabaje en tus documentos de Lilia: leerlos, escribirlos y editarlos, comprobar que compilan y exportarlos. Conservas tu IA y su suscripción; Lilia cuenta créditos de conector en tu plan: 10 al mes en Free, 75 en Pro, que se renuevan el día 1 de cada mes (UTC). Leer y escribir texto no cuesta nada. Lilia pide a tu aplicación de IA que termine cada respuesta que usó Lilia con los créditos que quedan, en una línea como «Lilia credits: 8.75 of 10 left this month».
 
 ## Pasos {#steps}
 1. En tu aplicación de IA, añade un **conector personalizado** (algunas lo llaman servidor MCP) con esta dirección: `https://editor.liliaeditor.com/api/mcp?ref=help`. Los pasos de cada aplicación están abajo.

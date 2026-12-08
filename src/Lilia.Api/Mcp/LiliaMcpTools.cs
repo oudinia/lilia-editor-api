@@ -71,6 +71,8 @@ public sealed class LiliaMcpTools(
         For how-to questions about the app, search_help then get_help; link the author to the article's url.
         whoami says which account and plan this connection uses and the connector credits left this month. When a reply has a usage
         line or a plan limit, tell the author what it says.
+        When a reply used Lilia's tools, end it with the latest "Lilia credits: ..." line from their results (JSON: liliaCredits),
+        on its own line, exactly as given. Don't add it to replies that didn't use Lilia.
         """;
 
     private string UserId =>

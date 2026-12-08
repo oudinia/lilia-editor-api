@@ -329,7 +329,8 @@ changes** while typing isn't saved yet); **History** keeps **Before Claude edit*
 abilities appear in Claude after disconnecting and connecting again. Ready-made prompts: in Claude, **+**
 (or **/**) lists Lilia's prompts: **Write a paper**, **Format for a venue**, **Fix what doesn't compile**,
 **Add references**, **Export**, **Import a file**; each asks two or three fields and takes few steps (Free has 10
-connector credits a month, Pro 75; reading and writing text cost nothing). Article: connect-claude.
+connector credits a month, Pro 75; reading and writing text cost nothing; the app ends each answer that used
+Lilia with the credits left, "Lilia credits: 8.75 of 10 left this month"). Article: connect-claude.
 
 ### Keyboard
 ⌘K / Ctrl+K the Lilia menu · ⌘S / Ctrl+S save a version · Ctrl+B / I / U bold, italic, underline ·

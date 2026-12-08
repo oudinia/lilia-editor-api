@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Lilia.Api.Services;
 using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -27,7 +28,8 @@ public sealed class ConnectorAllowance(
     IDistributedCache cache,
     IOptions<EntitlementOptions> options,
     IConfiguration config,
-    OperationPacks packs)
+    OperationPacks packs,
+    IMemoryCache? memory = null)
 {
     public const string CapKey = "mcpActionsPerDay";
     /// <summary>
@@ -51,6 +53,11 @@ public sealed class ConnectorAllowance(
         int Points = 0, bool Monthly = false, DateTime? RenewsAt = null, bool Settles = false)
     {
         public static readonly Decision Run = new(null, null);
+
+        /// <summary>Runs, and the author's plan has no monthly credit limit (the credits counter says so; 8 Dec 2026).</summary>
+        public static readonly Decision Unlimited = new(null, null) { NoMonthlyLimit = true };
+
+        public bool NoMonthlyLimit { get; init; }
 
         /// <summary>The daily guard's key this call was counted under (monthly mode), to give it back if the call fails.</summary>
         public string? DayKey { get; init; }
@@ -235,6 +242,16 @@ public sealed class ConnectorAllowance(
     /// </summary>
     private async Task<(string Slug, int Cap, ConnectorCredits.Rules Rules, int DailyCap, int FreePdfPerDay)?> MonthlyPlanAsync(string userId, CancellationToken ct)
     {
+        var plan = await ReadMonthlyPlanAsync(userId, ct);
+        // The month's cap for the credits counter (-1: no limit), so a reply that didn't count (help, a refusal) needs no query.
+        memory?.Set(CapMemoryKey(userId), plan?.Cap ?? -1, TimeSpan.FromMinutes(1));
+        return plan;
+    }
+
+    private static string CapMemoryKey(string userId) => $"connector-cap:{userId}";
+
+    private async Task<(string Slug, int Cap, ConnectorCredits.Rules Rules, int DailyCap, int FreePdfPerDay)?> ReadMonthlyPlanAsync(string userId, CancellationToken ct)
+    {
         if (!options.Value.Enforce || options.Value.StaffUserIds.Contains(userId, StringComparer.Ordinal)) return null;
         var plan = await entitlements.GetActivePlanAsync(userId, ct);
         if (plan is null || plan.Caps.ValueKind != JsonValueKind.Object || !plan.Caps.TryGetProperty(ConnectorCredits.CapKey, out var v)
@@ -260,7 +277,7 @@ public sealed class ConnectorAllowance(
     public async Task<Decision> DecideMonthlyAsync(string userId, string tool, IReadOnlyDictionary<string, JsonElement>? args, CancellationToken ct)
     {
         if (Free.Contains(tool)) return Decision.Run;
-        if (await MonthlyPlanAsync(userId, ct) is not { } plan) return Decision.Run;
+        if (await MonthlyPlanAsync(userId, ct) is not { } plan) return Decision.Unlimited;
         var now = DateTime.UtcNow;
 
         var (action, points) = ConnectorCredits.Before(plan.Rules, tool, args);
@@ -386,6 +403,45 @@ public sealed class ConnectorAllowance(
     }
 
     private static string Credits(int units) => ConnectorCredits.CreditsText(units);
+
+    // ── The credits counter (the owner, 8 Dec 2026: "a counter saying credits left after each response") ─────────────
+
+    /// <summary>What every counter line starts with; the server instructions name it.</summary>
+    public const string CounterPrefix = "Lilia credits: ";
+
+    /// <summary>The JSON field that carries the counter in a reply that is a JSON object.</summary>
+    public const string CounterField = "liliaCredits";
+
+    /// <summary>The counter: "Lilia credits: 8.75 of 10 left this month", with ", plus 12 pack credits" when there are some.</summary>
+    internal static string Counter(int left, int cap, int packUnits) =>
+        $"{CounterPrefix}{ConnectorCredits.Format(left)} of {ConnectorCredits.Format(cap)} left this month" +
+        (packUnits <= 0 ? "" : $", plus {ConnectorCredits.Format(packUnits)} pack credit{(packUnits == ConnectorCredits.UnitsPerCredit ? "" : "s")}");
+
+    /// <summary>
+    /// The counter for a reply, reads and refusals included (8 Dec 2026); null when <see cref="Monthly"/> is off. Cheap on
+    /// purpose, since it runs on every call: the plan comes from the call's own decision or the minute's cap in memory
+    /// (<see cref="MonthlyPlanAsync"/> keeps it), a read reuses the month's figure its decision just read, and the packs'
+    /// balance is <see cref="OperationPacks.CachedBalanceAsync"/>; what is left is one Redis read (the packs' change),
+    /// two after a call that spent credits.
+    /// </summary>
+    public async Task<string?> CounterAsync(string userId, Decision decision, CancellationToken ct = default)
+    {
+        if (!Monthly) return null;
+        int cap;
+        if (decision.NoMonthlyLimit) cap = -1;
+        else if (decision.Monthly && decision.Cap is { } c) cap = c;
+        else if (memory is not null && memory.TryGetValue(CapMemoryKey(userId), out int remembered)) cap = remembered;
+        else cap = (await MonthlyPlanAsync(userId, ct))?.Cap ?? -1;
+        if (cap < 0) return CounterPrefix + "no monthly limit";
+
+        // A call that cost nothing (a read, a text write) left the month as its decision read it.
+        var left = decision is { Monthly: true, Left: { } l, Points: 0, PackUnits: 0, FreePdfKey: null }
+            ? l
+            : Math.Max(0, cap - await UsedThisMonthAsync(userId, DateTime.UtcNow, ct));
+        var packUnits = Math.Max(0, await packs.CachedBalanceAsync(userId, ct)) * ConnectorCredits.UnitsPerCredit
+            + await PackChangeAsync(userId, ct);
+        return Counter(left, cap, packUnits);
+    }
 
     /// <summary>
     /// The usage line on every counted call in monthly mode: what it cost and what is left (#312: show the cost). Units in,
@@ -562,7 +618,11 @@ public sealed class ConnectorAllowance(
             ? await allowance.DecideAsync(userId, p.Name, p.Arguments as IReadOnlyDictionary<string, JsonElement>, ct)
             : Decision.Run;
         if (decision.Refusal is { } refusal)
-            return new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = refusal }] };
+        {
+            var refused = new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = refusal }] };
+            await AddCounterAsync(request.Services, allowance, userId, decision, refused, ct);
+            return refused;
+        }
         CallToolResult result;
         try
         {
@@ -605,6 +665,8 @@ public sealed class ConnectorAllowance(
         // The usage line: in monthly mode on every counted call (its cost and what is left); daily, on the last actions only.
         // Never on a failed call (it wasn't counted).
         if (!failed && decision.UsageNote is { } usage) AddUsage(result, usage);
+        // The credits counter, last, on every reply (8 Dec 2026): the assistant ends its answer with it.
+        await AddCounterAsync(request.Services, allowance, userId, decision, result, ct);
         // Every connector action is an operation, weighted by its kind (11 Nov 2026); a refused or failed one isn't.
         if (userId is not null && !Failed(result) && request.Params is { } call
             && OperationLog.ConnectorCode(call.Name, WithBody(call)) is { } code
@@ -620,17 +682,35 @@ public sealed class ConnectorAllowance(
     /// Adds <c>"usage": "3 of 25 actions left today"</c> to a reply: as the last field of its JSON object (spliced in, so
     /// the rest is exactly as the tool wrote it), or as a line of its own after a reply that isn't one.
     /// </summary>
-    internal static void AddUsage(CallToolResult result, string usage)
+    internal static void AddUsage(CallToolResult result, string usage) => AddLine(result, "usage", usage, $"Usage: {usage}");
+
+    /// <summary>Adds the credits counter to a reply; a counter that can't be read never fails the call.</summary>
+    private static async Task AddCounterAsync(IServiceProvider? services, ConnectorAllowance? allowance, string? userId,
+        Decision decision, CallToolResult result, CancellationToken ct)
     {
-        var quoted = JsonSerializer.Serialize(usage);
+        if (allowance is null || userId is null) return;
+        try
+        {
+            if (await allowance.CounterAsync(userId, decision, ct) is { } counter) AddLine(result, CounterField, counter, counter);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            services?.GetService<ILogger<ConnectorAllowance>>()?.LogWarning(ex, "[Credits] The counter couldn't be read");
+        }
+    }
+
+    /// <summary>A field at the end of a JSON object reply, or a line of its own after a reply that isn't one.</summary>
+    private static void AddLine(CallToolResult result, string field, string value, string line)
+    {
+        var quoted = JsonSerializer.Serialize(value);
         if (result.Content is { Count: > 0 } && result.Content[0] is TextContentBlock { Text: { } text } block
             && text.TrimEnd() is { Length: >= 2 } json && json[0] == '{' && json[^1] == '}')
         {
             var body = json[..^1].TrimEnd();
-            block.Text = $"{body}{(body.EndsWith('{') ? "" : ",")}\"usage\":{quoted}}}";
+            block.Text = $"{body}{(body.EndsWith('{') ? "" : ",")}\"{field}\":{quoted}}}";
             return;
         }
-        result.Content = [.. result.Content ?? [], new TextContentBlock { Text = $"Usage: {usage}" }];
+        result.Content = [.. result.Content ?? [], new TextContentBlock { Text = line }];
     }
 
     private static async Task RefundAsync(IServiceProvider? services, Guid spend)
