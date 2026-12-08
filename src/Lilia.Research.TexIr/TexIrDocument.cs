@@ -27,6 +27,7 @@ public sealed partial class TexIrDocument
         DocumentClass = parsed.DocumentClass;
         BeginDocument = parsed.BeginDocument;
         Inputs = parsed.Inputs;
+        TitlePrinters = parsed.TitlePrinters;
         NewLine = CountOf(source, "\r\n") * 2 > CountOf(source, "\n") ? "\r\n" : "\n";
     }
 
@@ -39,6 +40,7 @@ public sealed partial class TexIrDocument
         Elements = [];
         Findings = [new Finding("opaque", 0, $"kept whole as bytes: {reason}", new HashSet<string> { "title", "author", "date" })];
         Inputs = [];
+        TitlePrinters = new HashSet<string>();
         NewLine = "\n";
     }
 
@@ -65,6 +67,9 @@ public sealed partial class TexIrDocument
     public int? BeginDocument { get; }
 
     public IReadOnlyList<string> Inputs { get; }
+
+    /// <summary>Class-specific places that print the title block without \maketitle: frontmatter, makecvtitle.</summary>
+    public IReadOnlySet<string> TitlePrinters { get; }
 
     /// <summary>The line ending the file mostly uses, for inserted lines.</summary>
     public string NewLine { get; }
@@ -139,6 +144,7 @@ public sealed partial class TexIrDocument
     public EditResult SetTitle(string tex)
     {
         if (Refuse("title") is { } refused) return refused;
+        if (NotPrinted("title") is { } unseen) return EditResult.Refused(unseen);
         if (ValidateFragment(tex, "title") is { } invalid) return EditResult.Refused(invalid);
 
         var titles = OfCommand("title").ToList();
@@ -161,6 +167,7 @@ public sealed partial class TexIrDocument
                 return EditResult.Refused(
                     $"there's no \\title here, and the file reads other files ({string.Join(", ", Inputs)}) that may set one");
             }
+            if (BeginDocumentSharesItsLine() is { } shared) return EditResult.Refused(shared);
             if (TitleInsertionPoint() is not { } at) return EditResult.Refused("there's no \\title and no \\begin{document} to put one before");
             edited = Source[..at] + "\\title{" + tex + "}" + NewLine + Source[at..];
         }
@@ -173,6 +180,7 @@ public sealed partial class TexIrDocument
     public EditResult AddAuthor(string name, string? affiliation = null)
     {
         if (Refuse("author") is { } refused) return refused;
+        if (NotPrinted("author") is { } unseen) return EditResult.Refused(unseen);
         if (ValidateFragment(name, "name") is { } invalidName) return EditResult.Refused(invalidName);
         if (Regex.IsMatch(name, @"\\(and|And|AND)(?![A-Za-z@])|\\\\"))
         {
@@ -181,6 +189,14 @@ public sealed partial class TexIrDocument
         if (affiliation is not null && ValidateFragment(affiliation, "affiliation") is { } invalidAffiliation)
         {
             return EditResult.Refused(invalidAffiliation);
+        }
+
+        // acmart stops the compile ("No country present for an affiliation") unless \affiliation holds \institution and
+        // \country; a country isn't guessed from plain text (seen on 6 acmart repros, 8 Dec 2026).
+        if (affiliation is not null && DocumentClass == "acmart"
+            && !(affiliation.Contains("\\institution{", StringComparison.Ordinal) && affiliation.Contains("\\country{", StringComparison.Ordinal)))
+        {
+            return EditResult.Refused("acmart needs the affiliation as \\institution{…} with a \\country{…}: plain text stops the compile, and the country isn't guessed");
         }
 
         var authors = OfCommand("author").ToList();
@@ -213,10 +229,15 @@ public sealed partial class TexIrDocument
             {
                 at = EndOfLine(title.Offset + title.Cst.Source.Length);
             }
+            else if (Inputs.Count == 0 && BeginDocumentSharesItsLine() is { } shared)
+            {
+                return EditResult.Refused(shared);
+            }
             else if (TitleInsertionPoint() is { } point && Inputs.Count == 0)
             {
+                // At the very start of the file there's no line end before the point to insert after.
+                if (point == 0) return Verify(lines + NewLine + Source, "author", Added(name));
                 at = point - NewLine.Length;
-                if (at < 0) at = 0;
             }
             else
             {
@@ -227,9 +248,37 @@ public sealed partial class TexIrDocument
                 : Source[..at] + NewLine + lines + Source[at..];
         }
 
+        return Verify(edited, "author", Added(name));
+    }
+
+    private Func<TexIrDocument, bool> Added(string name)
+    {
         var before = Authors.Count;
-        return Verify(edited, "author", d => d.Authors.Count == before + 1 && d.Authors[^1].Name == name.Trim()
-            && BeforeMaketitle(d, d.OfCommand("author").Last(a => a.People.Any(p => p.Name == name.Trim()))));
+        return d => d.Authors.Count == before + 1 && d.Authors[^1].Name == name.Trim()
+            && BeforeMaketitle(d, d.OfCommand("author").Last(a => a.People.Any(p => p.Name == name.Trim())));
+    }
+
+    // Zayd's review on #781 (8 Dec 2026): an edit nothing prints would report success and change nothing on the page, and
+    // adding \maketitle would change the layout (a title block in a letter or a CV). So both are refused. The title block
+    // prints at \maketitle or \titlepage, or where a class known to print it does so: elsarticle's frontmatter (title
+    // and authors), moderncv's \makecvtitle (its \title line; people are \name there, not \author).
+    private string? NotPrinted(string command)
+    {
+        if (Elements.Any(e => e.Command is "maketitle" or "titlepage")) return null;
+        if (DocumentClass == "elsarticle" && TitlePrinters.Contains("frontmatter")) return null;
+        if (DocumentClass == "moderncv" && TitlePrinters.Contains("makecvtitle") && command == "title") return null;
+        var where = Inputs.Count > 0 ? " in this file" : "";
+        var what = command == "title" ? "a title" : "an author";
+        return $"this document doesn't print a title block (no \\maketitle or \\titlepage{where}), so {what} added here wouldn't show; adding one would change its layout";
+    }
+
+    // A new line goes before the \begin{document} line; if other TeX shares that line, inserting would change it.
+    private string? BeginDocumentSharesItsLine()
+    {
+        if (BeginDocument is not { } begin || (DocumentClass?.StartsWith("revtex", StringComparison.Ordinal) ?? false)) return null;
+        var lineStart = Source.LastIndexOf('\n', Math.Max(0, begin - 1)) + 1;
+        if (begin == 0 || string.IsNullOrWhiteSpace(Source[lineStart..begin])) return null;
+        return "\\begin{document} shares its line with other TeX, so a new line can't go before it without changing that line";
     }
 
     // LaTeX prints the title block at \maketitle: a title or person added after it would never show.
@@ -385,7 +434,7 @@ public sealed partial class TexIrDocument
         return true;
     }
 
-    [GeneratedRegex(@"^(revtex|aastex|elsarticle|ams(art|book|proc)|aps)")]
+    [GeneratedRegex(@"^(revtex|aastex|elsarticle|acmart|ams(art|book|proc)|aps)")]
     private static partial Regex OneAuthorPerCommand();
 }
 

@@ -38,6 +38,13 @@ internal sealed partial class TitleBlockParser
 
     private static readonly HashSet<string> EnvironmentCommands = ["newenvironment", "renewenvironment"];
 
+    // \providecommand defines a command only if it doesn't exist yet. The kernel defines these before \documentclass, so
+    // providing one does nothing (Lilia's own exports carry \providecommand{\thanks}[1]{\footnote{#1}}, 8 Dec 2026).
+    private static readonly HashSet<string> ProvideCommands =
+        ["providecommand", "providerobustcmd", "ProvideDocumentCommand", "ProvideExpandableDocumentCommand"];
+
+    private static readonly HashSet<string> KernelCommands = ["title", "author", "date", "thanks", "and"];
+
     private static readonly HashSet<string> XparseEnvironmentCommands =
         ["NewDocumentEnvironment", "RenewDocumentEnvironment", "ProvideDocumentEnvironment", "DeclareDocumentEnvironment"];
 
@@ -73,6 +80,7 @@ internal sealed partial class TitleBlockParser
     private readonly List<Finding> _findings = [];
     private readonly Stack<(string Name, int Line)> _conditionals = new();
     private readonly List<string> _inputs = [];
+    private readonly HashSet<string> _titlePrinters = [];
     private int _rawStart;
 
     private TitleBlockParser(string source)
@@ -92,7 +100,8 @@ internal sealed partial class TitleBlockParser
         List<Finding> Findings,
         string? DocumentClass,
         int? BeginDocument,
-        IReadOnlyList<string> Inputs);
+        IReadOnlyList<string> Inputs,
+        IReadOnlySet<string> TitlePrinters);
 
     private string? _documentClass;
     private int? _beginDocument;
@@ -102,7 +111,7 @@ internal sealed partial class TitleBlockParser
         var parser = new TitleBlockParser(source);
         parser.Run();
         return new Result(parser._body, parser._elements, parser._findings, parser._documentClass, parser._beginDocument,
-            parser._inputs);
+            parser._inputs, parser._titlePrinters);
     }
 
     private int N => _s.Length;
@@ -157,6 +166,12 @@ internal sealed partial class TitleBlockParser
             else if (InputCommands.Contains(name))
             {
                 _inputs.Add(GroupTextAt(end) ?? name);
+                i = end;
+            }
+            else if (name == "makecvtitle")
+            {
+                // moderncv prints \title (its subtitle line) here, with no \maketitle in the file.
+                _titlePrinters.Add(name);
                 i = end;
             }
             else if (name == "csname")
@@ -485,7 +500,7 @@ internal sealed partial class TitleBlockParser
             return end;
         }
 
-        CheckTarget(target, name, line, start);
+        var doesNothing = !CheckTarget(target, name, line, start);
         if (name is "let" or "futurelet") return p;
 
         int bodyStart;
@@ -509,13 +524,22 @@ internal sealed partial class TitleBlockParser
         var bodyEnd = ReadGroup(_s, bodyStart);
         if (bodyEnd < 0) return p;
         var body = _s[bodyStart..bodyEnd];
+        if (doesNothing) return bodyEnd; // its body never runs
         CheckBody(body, $"\\{target}", line);
         if (target is "maketitle" or "@maketitle") CheckMaketitle(body, name, target, line, start);
         return bodyEnd;
     }
 
-    private void CheckTarget(string target, string how, int line, int start)
+    /// <summary>Records what a definition of <paramref name="target"/> means for the title block; false if it does nothing.</summary>
+    private bool CheckTarget(string target, string how, int line, int start)
     {
+        if (ProvideCommands.Contains(how) && KernelCommands.Contains(target))
+        {
+            _findings.Add(new Finding("provide-noop", line,
+                $"line {line}: \\{how} gives \\{target} a meaning only if it has none, and LaTeX already defines it, so it changes nothing",
+                new HashSet<string>()));
+            return false;
+        }
         if (RedefinitionBlocks.TryGetValue(target, out var blocks))
         {
             var message = target.StartsWith('@')
@@ -529,6 +553,7 @@ internal sealed partial class TitleBlockParser
                 new HashSet<string>(CoreCommands)));
         }
         _ = start;
+        return true;
     }
 
     // A custom \maketitle that never prints \@title (say, a hard-coded title page) makes a \title edit invisible.
@@ -571,6 +596,7 @@ internal sealed partial class TitleBlockParser
             _beginDocument ??= start;
             return end;
         }
+        if (env == "frontmatter") _titlePrinters.Add(env); // elsarticle prints the title block at \end{frontmatter}
         if (!VerbatimEnvironments.Contains(env)) return end;
         var marker = "\\end{" + env + "}";
         var close = _s.IndexOf(marker, end, StringComparison.Ordinal);

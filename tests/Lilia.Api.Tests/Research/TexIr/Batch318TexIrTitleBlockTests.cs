@@ -194,7 +194,6 @@ public class Batch318TexIrTitleBlockTests
     [InlineData("07-utf8.tex")]
     [InlineData("08-crlf-bom.tex")]
     [InlineData("09-comments.tex")]
-    [InlineData("12-no-title.tex")]
     [InlineData("15-conditional.tex")]
     public void Batch318_SetTitle_ChangesOnlyTheTitleLine(string name)
     {
@@ -217,7 +216,6 @@ public class Batch318TexIrTitleBlockTests
     [InlineData("04-beamer.tex", false)]
     [InlineData("05-report.tex", false)]
     [InlineData("08-crlf-bom.tex", false)]
-    [InlineData("12-no-title.tex", false)]
     public void Batch318_AddAuthor_ChangesOnlyTitleLines_TheWayTheClassDoesIt(string name, bool ownCommand)
     {
         var before = Doc(name);
@@ -246,6 +244,8 @@ public class Batch318TexIrTitleBlockTests
 
     [Theory]
     [InlineData("10-title-twice.tex", "title", "set 2 times")]
+    [InlineData("12-no-title.tex", "title", "doesn't print a title block")]
+    [InlineData("12-no-title.tex", "author", "doesn't print a title block")]
     [InlineData("11-newcommand.tex", "title", @"inside the definition of \settitle")]
     [InlineData("13-internals.tex", "title", @"\def\@title")]
     [InlineData("13-internals.tex", "author", @"\def\@author")]
@@ -368,5 +368,90 @@ public class Batch318TexIrTitleBlockTests
             if (Directory.Exists(corpus)) return corpus;
         }
         throw new DirectoryNotFoundException("src/Lilia.Research.TexIr/corpus not found above the test output.");
+    }
+
+    // ---- real-file findings (8 Dec 2026: the 199 fixtures and the 462 launch-bot repros) ----------------------------
+
+    [Fact]
+    public void Batch318_ProvidecommandOfAKernelCommand_ChangesNothing_SoItDoesntBlock()
+    {
+        // Lilia's own exports carry this line; LaTeX defines \thanks before \documentclass, so it does nothing.
+        const string provided = "\\documentclass{article}\n\\providecommand{\\thanks}[1]{\\footnote{#1}}\n\\title{T}\n\\author{A}\n\\begin{document}\\maketitle\\end{document}";
+        var document = TexIrDocument.FromText(provided);
+
+        document.Findings.Should().ContainSingle(f => f.Code == "provide-noop").Which.IsBlocking.Should().BeFalse();
+        document.AddAuthor("Ada Lovelace").Ok.Should().BeTrue();
+        TexIrDocument.FromText(provided.Replace("providecommand", "renewcommand")).AddAuthor("Ada Lovelace")
+            .Refusal.Should().Contain("redefines \\thanks");
+    }
+
+    [Theory]
+    [InlineData("\\documentclass{letter}\n\\address{1 Main Street}\n\\begin{document}\n\\begin{letter}{X}\\opening{Dear X,}\\end{letter}\n\\end{document}")]
+    [InlineData("\\documentclass{article}\n\\title{A Title Nothing Prints}\n\\begin{document}\nBody.\n\\end{document}")]
+    [InlineData("\\documentclass{article}\n\\begin{document}\nBody.\n\\end{document}")]
+    public void Batch318_WhenNothingPrintsTheTitleBlock_BothEditsAreRefused_RatherThanDoneInvisibly(string source)
+    {
+        var document = TexIrDocument.FromText(source);
+
+        document.SetTitle("New").Refusal.Should().Contain("doesn't print a title block");
+        document.AddAuthor("New Person").Refusal.Should().Contain("doesn't print a title block");
+    }
+
+    [Fact]
+    public void Batch318_ClassesThatPrintTheTitleThemselves_AreEditable()
+    {
+        var elsevier = TexIrDocument.FromText(
+            "\\documentclass{elsarticle}\n\\begin{document}\n\\begin{frontmatter}\n\\title{T}\n\\author{A}\n\\affiliation{U}\n\\end{frontmatter}\nBody.\n\\end{document}");
+        var title = elsevier.SetTitle("New");
+        var author = elsevier.AddAuthor("Ada Lovelace", "Analytical Engine Society");
+        title.Ok.Should().BeTrue(title.Refusal);
+        author.Ok.Should().BeTrue(author.Refusal);
+        LineDiff.Between(elsevier, author.Document!).TitleOnly.Should().BeTrue();
+
+        // moderncv prints \title at \makecvtitle; its people are \name, so a new \author would print nowhere.
+        var cv = TexIrDocument.FromText("\\documentclass{moderncv}\n\\name{Jane}{Doe}\n\\title{Engineer}\n\\begin{document}\n\\makecvtitle\n\\end{document}");
+        cv.SetTitle("Senior Engineer").Ok.Should().BeTrue();
+        cv.AddAuthor("Ada Lovelace").Refusal.Should().Contain("doesn't print a title block");
+    }
+
+    [Fact]
+    public void Batch318_BeginDocumentOnTheFirstLine_TakesNewLinesAboveIt_WithoutTouchingIt()
+    {
+        // A body-only export: \begin{document} at offset 0 used to get the new \author glued onto its line.
+        var document = TexIrDocument.FromText("\\begin{document}\n\\maketitle\nBody.\n\\end{document}");
+
+        var title = document.SetTitle("New");
+        var author = document.AddAuthor("Ada Lovelace");
+        title.Ok.Should().BeTrue(title.Refusal);
+        author.Ok.Should().BeTrue(author.Refusal);
+        LineDiff.Between(document, title.Document!).TitleOnly.Should().BeTrue();
+        LineDiff.Between(document, author.Document!).TitleOnly.Should().BeTrue();
+        author.Document!.Serialize().Should().StartWith("\\author{Ada Lovelace}\n\\begin{document}\n");
+    }
+
+    [Fact]
+    public void Batch318_BeginDocumentSharingItsLine_IsRefused_RatherThanSplit()
+    {
+        // Seen in an Overleaf repro: \documentclass and the whole document on one line.
+        var document = TexIrDocument.FromText("\\documentclass{article}\\begin{document}\\maketitle Body.\\end{document}");
+
+        document.SetTitle("New").Refusal.Should().Contain("shares its line");
+        document.AddAuthor("New Person").Refusal.Should().Contain("shares its line");
+    }
+
+    [Fact]
+    public void Batch318_Acmart_TakesOneAuthorPerCommand_AndOnlyAnAffiliationItCanCompile()
+    {
+        var acm = TexIrDocument.FromText(
+            "\\documentclass[sigconf]{acmart}\n\\title{T}\n\\author{Jane Doe}\n\\affiliation{\\institution{U}\\country{USA}}\n\\begin{document}\n\\maketitle\n\\end{document}");
+
+        acm.AddAuthor("Ada Lovelace", "Analytical Engine Society").Refusal.Should().Contain("\\country");
+        var structured = acm.AddAuthor("Ada Lovelace", "\\institution{Analytical Engine Society}\\country{UK}");
+        structured.Ok.Should().BeTrue(structured.Refusal);
+        structured.Document!.OfCommand("author").Should().HaveCount(2);
+        structured.Document.Serialize().Should().Contain("\\author{Ada Lovelace}\n\\affiliation{\\institution{Analytical Engine Society}\\country{UK}}");
+        var bare = acm.AddAuthor("Ada Lovelace");
+        bare.Ok.Should().BeTrue(bare.Refusal);
+        bare.Document!.OfCommand("author").Should().HaveCount(2);
     }
 }
