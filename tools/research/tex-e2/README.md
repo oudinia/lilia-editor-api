@@ -29,6 +29,7 @@ edit still has to be typeset again. Details below.
 | `ckmap.py` | Resume time from each checkpoint of an unchanged document. It found the font-map trap (trap 2). |
 | `ckdiff.py` | Is each checkpoint's resume byte-identical to a plain compile? It found the working-folder trap (trap 3). |
 | `samepdf.sh` | The installed engine against the side build on the same file: same PDF bytes? |
+| `readtest.py` | A document that keeps a file open with `\openin` and `\read`s one line per paragraph across the checkpoints (the read stream's buffer half used at the cut). Every resume byte-identical on both engines. |
 | `e2prof.py` | Where a warm compile's time goes: the real body against an empty one (the fixed end cost). |
 | `results/` | `checkpoint-table.md` and the raw JSON lines (`raw/`), including the 11:41 warm runs (`quiet-*`). |
 
@@ -145,6 +146,36 @@ python3 tools/research/tex-e2/e2c.py <case.tex> 15 pdflatex
   the fonts, writing the PDF, exiting. That's the floor for this document.
 - **The rest is the body after the edit,** at about 1 ms a line.
 
+### Fewer checkpoints (Zayd, 13:05)
+
+The same 15 edits with 8 and 16 checkpoints spread over the body instead of ~32 (`run-spread.sh`). All PDFs and re-lays
+are identical in every row. The re-lay column is the untimed run after each answer that lays the fresh checkpoints, so
+answer + re-lay is how often an author can edit before edits queue.
+
+| Case | Engine | Checkpoints | Answer | vs cold | Re-lay after it | PSS |
+|---|---|---|---|---|---|---|
+| C-003 | pdfLaTeX | 8 (10 live) | 0.102 s | −82% | 0.118 s | 87 MB |
+| C-003 | pdfLaTeX | 16 (20) | 0.104 s | −80% | 0.135 s | 101 MB |
+| C-003 | pdfLaTeX | 32 (38) | 0.119 s | −79% | 0.210 s | 115 MB |
+| C-003 | LuaLaTeX | 8 (10) | 0.236 s | −84% | 0.276 s | 204 MB |
+| C-003 | LuaLaTeX | 16 (20) | 0.229 s | −85% | 0.290 s | 209 MB |
+| C-003 | LuaLaTeX | 32 (38) | 0.254 s | −84% | 0.353 s | 214 MB |
+| thesisd | pdfLaTeX | 8 (10) | 1.901 s | −30% | 2.014 s | 108 MB |
+| thesisd | pdfLaTeX | 16 (18) | 1.713 s | −32% | 1.864 s | 145 MB |
+| thesisd | pdfLaTeX | 32 (34) | 1.830 s | −36% | 2.210 s | 219 MB |
+| thesisd | LuaLaTeX | 8 (10) | 2.398 s | −43% | 2.514 s | 278 MB |
+| thesisd | LuaLaTeX | 16 (18) | 2.187 s | −44% | 2.405 s | 303 MB |
+| thesisd | LuaLaTeX | 32 (34) | 2.530 s | −43% | 2.838 s | 414 MB |
+
+- **Speed hardly depends on the count.** The redo from the checkpoint to the edit is short next to the rest of the
+  document. On C-003 the answer is even slightly faster with fewer checkpoints: fewer pages are shared copy-on-write.
+- **The re-lay gets cheaper** (C-003 pdfLaTeX: 0.210 s → 0.118 s), and memory drops by up to half (thesisd pdfLaTeX:
+  219 → 108 MB).
+- **8–16 checkpoints is the better default.** Oussama's framing (13:13): #318 is for one to three open documents on an
+  author's machine or in an editor working on the open file, not for serving many documents from one server. At 8
+  checkpoints that's 87–278 MB per document.
+- Cold medians differ by a few % between runs (machine noise); each row's percentage compares runs made back to back.
+
 ### Cost
 
 - **Laying a checkpoint costs ~5–18 ms,** more on bigger documents (main line against one cold pass: C-003 pdfLaTeX
@@ -174,7 +205,11 @@ python3 tools/research/tex-e2/e2c.py <case.tex> 15 pdflatex
    directory is a deleted folder, and LuaTeX's PDF backend calls `getcwd()` at the end: "Fatal error, no output PDF".
    pdfTeX happened not to mind. The resumer now enters the folder again by its path. The first full run had 0/15
    identical on E-033 LuaLaTeX before this fix.
-4. **Output files are open write-only.** Copying a checkpoint's file needs a new read-only open of
+4. **Open streams at the fork.** `fflush(NULL)` runs before every fork, so no write stream holds unwritten bytes at the
+   cut. A read stream's descriptor is ahead of its stdio buffer; the resumer keeps the buffer copy and reopens at the
+   descriptor's offset, so the two still agree (`readtest.py`). The main file is the exception: its position is
+   `ftell()`, and its buffer is dropped, because the rest comes from the edited file.
+   **Output files are open write-only.** Copying a checkpoint's file needs a new read-only open of
    `/proc/self/fd/<n>`; `pread` on the descriptor itself fails with EBADF.
 5. **Forks aren't free** (Cost, above). Keep laying fresh checkpoints out of the timed path.
 6. **Files the main line rewrote after a checkpoint.** `.toc`, for one, is opened for writing in the body. A resume must

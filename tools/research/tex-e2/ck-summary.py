@@ -41,11 +41,13 @@ for p in sys.argv[1:]:
     if summ and rows:
         runs.append((p, head, rows, summ))
 
-print("| Case | Engine | Edits | Cold (median) | Checkpoint (median) | vs cold | Identical PDFs (timed / re-lay) | "
-      "2nd pass | Edit position (median) | Checkpoints | PSS (max) |")
-print("|---|---|---|---|---|---|---|---|---|---|---|")
+print("| Case | Engine | Edits | Cold (median) | Checkpoint (median) | vs cold | Re-lay after it (median) | "
+      "Identical PDFs (timed / re-lay) | 2nd pass | Edit position (median) | Checkpoints | PSS (max) |")
+print("|---|---|---|---|---|---|---|---|---|---|---|---|")
 for p, head, rows, summ in runs:
     lay = "" if summ.get("lay") in (None, "background") else f" ({summ['lay']} laying)"
+    if summ.get("spread", 32) != 32:
+        lay += f", {summ['spread']} checkpoints"
     for label, sub in (("", [r for r in rows if not r.get("reflow")]), ("reflow", [r for r in rows if r.get("reflow")])):
         if not sub:
             continue
@@ -54,6 +56,7 @@ for p, head, rows, summ in runs:
         bg = sum(bool(r.get("bg_identical")) for r in sub) if summ.get("lay") != "inline" else None
         name = summ["case"] + (" (edits that reflow)" if label else "")
         print(f"| {name} | {summ['engine']}{lay} | {len(sub)} | {s(c)} | {s(k)} | **{pct(k, c)}** | "
+              f"{s(med(r.get('bg') for r in sub))} | "
               f"{ident}/{len(sub)}" + (f" / {bg}/{len(sub)}" if bg is not None else "") + " | "
               f"{sum(r['ck_passes'] > 1 for r in sub)} | {med(r['pos'] for r in sub) * 100:.0f}% | "
               f"{max(r['checkpoints'] for r in sub)} | {max(r['pss_mb'] for r in sub):.0f} MB |")
