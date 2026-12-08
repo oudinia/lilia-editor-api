@@ -27,6 +27,8 @@ public class OverleafController(ILaTeXExportService latex, LiliaDbContext db, IC
     private static readonly ConcurrentDictionary<string, (byte[] Zip, string Name, DateTime Expires)> Links = new(StringComparer.Ordinal);
 
     /// <summary>Builds the project and returns the Overleaf address that opens it.</summary>
+    // Over a per-document cap of the owner's plan (8 Dec 2026, #312): a clean export, refused.
+    [Lilia.Api.Filters.CapLocked(Lilia.Api.Services.DocumentCapLock.Refused.Export)]
     [HttpPost("api/documents/{docId:guid}/overleaf")]
     [RequireDocumentAccess(Permissions.Read)]
     public async Task<IActionResult> Create(Guid docId)

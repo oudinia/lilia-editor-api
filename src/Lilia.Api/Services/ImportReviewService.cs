@@ -32,7 +32,6 @@ public class ImportReviewService : IImportReviewService
     private readonly IMemoryCache? _cache;
 
     private readonly ImportedLabelNumbers? _labelNumbers;
-    private readonly Lilia.Api.Mcp.ConnectorAllowance? _allowance;
 
     public ImportReviewService(
         LiliaDbContext context,
@@ -45,10 +44,8 @@ public class ImportReviewService : IImportReviewService
         Lilia.Import.Interfaces.ILatexParser? latexParser = null,
         IDocumentService? documents = null,
         IMemoryCache? cache = null,
-        IServiceScopeFactory? scopes = null,
-        Lilia.Api.Mcp.ConnectorAllowance? allowance = null)
+        IServiceScopeFactory? scopes = null)
     {
-        _allowance = allowance;
         _labelNumbers = scopes is null ? null : new ImportedLabelNumbers(scopes, logger);
         _cache = cache;
         _latexParser = latexParser;
@@ -488,10 +485,6 @@ public class ImportReviewService : IImportReviewService
     {
         // Finalizing makes the document, so nothing is created until the plan has room.
         if (_entitlements is not null) await _entitlements.EnsureCanCreateDocumentAsync(ownerId, ct);
-        // The plan's per-document caps (Free: 30 blocks, 5 equations, 3 figures and tables; 7 Dec 2026, launch-bot #312),
-        // the connector's rules and switch (Connector:MonthlyCredits with Entitlements:Enforce, staff exempt). Before, only
-        // the connector checked them: the editor's import of a .tex with 6 equations made a Free document of 6.
-        var capRules = _allowance is not null && await _allowance.RulesAsync(ownerId, ct) is { HasCaps: true } rules ? rules : null;
 
         await using var tx = await _context.Database.BeginTransactionAsync(ct);
         try
@@ -572,13 +565,9 @@ public class ImportReviewService : IImportReviewService
                   AND status IN ('approved','edited')
                 ORDER BY sort_order", ct);
 
-            // Past a per-document cap: refused before anything else is done, and the transaction rolled back, so no
-            // document is kept and the review stays as it was (the author can remove blocks there and import again).
-            // The blocks counted are the document's, as the connector counts them (no title, contents, breaks or empty
-            // paragraphs).
-            if (capRules is not null
-                && Lilia.Api.Mcp.ConnectorCredits.CapExceeded(capRules, await Lilia.Api.Mcp.ConnectorCredits.TypesAsync(_context, documentId, ct)) is { } passed)
-                throw new Lilia.Api.Mcp.DocumentCapExceededException(capRules, passed);
+            // Past a per-document cap of the plan, the document is kept whole (the owner, 8 Dec 2026, #312: "watermark and
+            // lock, not refusal"): it opens cap-locked, read-only with a watermark until blocks are removed
+            // (DocumentCapLock, computed from the blocks, so nothing is written here). It refused before (API #780).
 
             // Transfer review comments onto the finalized document's blocks.
             // Mapping: ImportBlockComment.BlockId (string) joins to
@@ -685,12 +674,6 @@ public class ImportReviewService : IImportReviewService
                 new FinalizedDocumentDto(documentId, documentTitle),
                 new FinalizeStatisticsDto(importedCount, rejectedCount)
             );
-        }
-        catch (Lilia.Api.Mcp.DocumentCapExceededException cap)
-        {
-            await tx.RollbackAsync(ct);
-            _logger.LogInformation("[ImportReview] Session {SessionId} refused: {Cap} {Count}/{Max}", sessionId, cap.Resource, cap.Used, cap.Cap);
-            throw;
         }
         catch (Exception ex)
         {

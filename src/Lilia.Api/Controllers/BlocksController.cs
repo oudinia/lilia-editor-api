@@ -66,6 +66,9 @@ public class BlocksController : ControllerBase
         return Ok(block);
     }
 
+    // A document over its owner's per-document caps (8 Dec 2026, #312) refuses every block write but DeleteBlock, the
+    // way back under them: [CapLocked] answers 402 PLAN_DOCUMENT_CAP before the action runs.
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPost]
     public async Task<ActionResult<BlockDto>> CreateBlock(Guid docId, [FromBody] CreateBlockDto dto)
     {
@@ -78,6 +81,7 @@ public class BlocksController : ControllerBase
         return CreatedAtAction(nameof(GetBlock), new { docId, id = block.Id }, block);
     }
 
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPut("{id:guid}")]
     public async Task<ActionResult<BlockDto>> UpdateBlock(Guid docId, Guid id, [FromBody] UpdateBlockDto dto)
     {
@@ -112,6 +116,7 @@ public class BlocksController : ControllerBase
     /// pull the latest and resolve. See
     /// architecture/2026-05-21-flow-editor-save-model.md.
     /// </summary>
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPost("batch")]
     public async Task<ActionResult<BatchUpdateResultDto>> BatchUpdateBlocks(Guid docId, [FromBody] BatchUpdateBlocksDto dto)
     {
@@ -157,9 +162,16 @@ public class BlocksController : ControllerBase
         // document per five minutes, checked rather than assumed.
         await _bus.PublishAsync(new DocumentEditedEvent(docId, userId));
 
+        // A save that took the document past a per-document cap (the editor doesn't refuse one: 8 Dec 2026, #312) says
+        // so, and the editor turns read-only at once rather than at the next open.
+        if (HttpContext?.RequestServices.GetService<DocumentCapLock>() is { } capLock
+            && await capLock.OfAsync(docId, HttpContext.RequestAborted) is { } locked)
+            result = result with { CapLock = locked };
+
         return Ok(result);
     }
 
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPut("reorder")]
     public async Task<ActionResult<List<BlockDto>>> ReorderBlocks(Guid docId, [FromBody] ReorderBlocksDto dto)
     {
@@ -172,6 +184,7 @@ public class BlocksController : ControllerBase
         return Ok(blocks);
     }
 
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPut("{id:guid}/convert")]
     public async Task<ActionResult<BlockDto>> ConvertBlock(Guid docId, Guid id, [FromBody] ConvertBlockDto dto)
     {
@@ -219,6 +232,7 @@ public class BlocksController : ControllerBase
     /// current block type, and updates the block content. Gated on
     /// <see cref="Document.ExperimentalLatexEdit"/> — 403 when the flag is off.
     /// </summary>
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPost("{id:guid}/from-latex")]
     public async Task<ActionResult<BlockDto>> UpdateBlockFromLatex(Guid docId, Guid id, [FromBody] FromLatexRequest request, CancellationToken ct)
     {
@@ -289,6 +303,7 @@ public class BlocksController : ControllerBase
     /// Returns 400 when the action is unknown, 404 if any blockId doesn't
     /// belong to the document.
     /// </summary>
+    [Lilia.Api.Filters.CapLocked(DocumentCapLock.Refused.Edit)]
     [HttpPost("batch-convert")]
     public async Task<ActionResult<BatchConvertResultDto>> BatchConvert(Guid docId, [FromBody] BatchConvertBlocksDto dto)
     {

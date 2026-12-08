@@ -54,7 +54,10 @@ public record BatchUpdateBlocksDto(
 /// </summary>
 public record BatchUpdateResultDto(
     List<BlockDto> Blocks,
-    int Version
+    int Version,
+    // The document over a per-document cap after this save (8 Dec 2026, #312): the editor turns read-only at once,
+    // instead of at the next open. Null when within them.
+    CapLockDto? CapLock = null
 );
 
 public record ReorderBlocksDto(

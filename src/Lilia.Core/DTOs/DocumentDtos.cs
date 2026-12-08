@@ -37,8 +37,19 @@ public record DocumentListDto(
     // null when unset (Classic). The card thumbnail is drawn from it (design 2c). Always written.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] JsonElement? Look = null,
     // Read-only over the owner's plan limit after a downgrade (launch redesign 4d): the documents rail shows a lock.
-    bool PlanLocked = false
+    bool PlanLocked = false,
+    // Over one of its owner's per-document caps (8 Dec 2026, #312): read-only but for removing blocks, its PDF
+    // watermarked. Null when within them. Always written, null included.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] CapLockDto? CapLock = null
 );
+
+/// <summary>
+/// A document over one of its owner's per-document caps (the owner, 8 Dec 2026, launch-bot #312: "watermark and lock,
+/// not refusal"): which cap (<c>Key</c>, the plan's caps key; <c>What</c>, in words: "blocks", "equations", "figures and
+/// tables"), the plan's number and the document's. Read-only with a watermark until blocks are removed; computed from
+/// the blocks, never stored.
+/// </summary>
+public record CapLockDto(string Key, string What, int Cap, int Count);
 
 public record OutlineItemDto(
     string Title,
@@ -134,7 +145,10 @@ public record DocumentDto(
     string? PublisherProfile = null,
     // Read-only for everyone because the owner's plan holds fewer documents than they own after a downgrade
     // (launch redesign 4d, decided 14 Oct 2026): nothing is written to it until the owner makes room or chooses it.
-    bool PlanLocked = false
+    bool PlanLocked = false,
+    // Over one of its owner's per-document caps (8 Dec 2026, #312): read-only but for removing blocks, every compile
+    // watermarked, clean exports and the check refused, until it is within them again. Always written, null included.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] CapLockDto? CapLock = null
 );
 
 // CreateDocumentDto moved to Lilia.Api.Models.Documents.CreateDocumentDto as

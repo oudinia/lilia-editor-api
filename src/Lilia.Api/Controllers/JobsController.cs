@@ -105,6 +105,11 @@ public class JobsController : ControllerBase
             "[Export] User {UserId} exporting document {DocumentId} to {Format}",
             userId, dto.DocumentId, dto.Format);
 
+        // Every format here is a clean one (LaTeX, HTML, Markdown, LML): refused on a document over its owner's
+        // per-document caps (8 Dec 2026, #312), 402 PLAN_DOCUMENT_CAP from the global filter.
+        if (HttpContext?.RequestServices.GetService<DocumentCapLock>() is { } capLock)
+            await capLock.EnsureNotLockedAsync(dto.DocumentId, DocumentCapLock.Refused.Export, HttpContext.RequestAborted);
+
         try
         {
             var job = await _jobService.CreateExportJobAsync(userId, dto);

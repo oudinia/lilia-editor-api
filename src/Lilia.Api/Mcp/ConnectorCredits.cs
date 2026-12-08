@@ -18,7 +18,8 @@ namespace Lilia.Api.Mcp;
 /// <list type="bullet">
 /// <item><c>mcpCreditsPerMonth</c>: points a calendar month (UTC). Free 10, Pro 75, -1 no limit.</item>
 /// <item><c>maxBlocksPerDocument</c>, <c>maxEquationsPerDocument</c>, <c>maxFiguresTablesPerDocument</c>: per-document caps
-/// (Free 30, 5, 3; -1 none). An import or a write that would pass them is refused and says which.</item>
+/// (Free 30, 5, 3; -1 none). A connector write that would pass them is refused and says which; an import over them is
+/// kept whole and cap-locked (read-only with a watermark until blocks are removed: DocumentCapLock, 8 Dec 2026).</item>
 /// <item><c>creditPoints</c>: points per action, -1 when the action is not on the plan (Pro only).</item>
 /// </list>
 ///
@@ -286,7 +287,7 @@ public static class ConnectorCredits
 
     /// <summary>
     /// The per-document cap a document of these block types passes, or null when it is within them all (or the plan has
-    /// none). The one rule behind <see cref="CapPassed"/> (the connector) and the editor's imports (7 Dec 2026, #312).
+    /// none). The one rule behind <see cref="CapPassed"/> (the connector's writes) and the cap lock (DocumentCapLock, 8 Dec 2026, #312).
     /// </summary>
     public static PassedCap? CapExceeded(Rules rules, IReadOnlyCollection<string> all)
     {
@@ -305,22 +306,18 @@ public static class ConnectorCredits
     }
 
     /// <summary>
-    /// What the editor's import says when the file passes a per-document cap (7 Dec 2026, #312): how many the file has,
-    /// what the plan allows, that nothing was imported, that Pro has no such limit.
-    /// </summary>
-    public static string ImportCapMessage(Rules rules, PassedCap cap) =>
-        $"This file has {cap.Count} {cap.What}; {(rules.Slug == "free" ? "the free plan" : "your plan")} allows {cap.Cap} per document. " +
-        "Nothing was imported. Lilia Pro has no per-document limits.";
-
-    /// <summary>
     /// The block types a document has now, for its caps: without empty paragraphs (a new document starts with one, which
     /// counted as the author's 31st block, 7 Dec 2026).
     /// </summary>
     public static async Task<List<string>> TypesAsync(LiliaDbContext db, Guid documentId, CancellationToken ct = default)
     {
         var blocks = await db.Blocks.AsNoTracking().Where(b => b.DocumentId == documentId).Select(b => new { b.Type, b.Content }).ToListAsync(ct);
-        return blocks.Where(b => !(b.Type == BlockTypes.Paragraph && IsEmpty(b.Content))).Select(b => b.Type).ToList();
+        return TypesOf(blocks.Select(b => (b.Type, b.Content)));
     }
+
+    /// <summary>The block types that count for the caps, from blocks already loaded: <see cref="TypesAsync"/>'s rule.</summary>
+    public static List<string> TypesOf(IEnumerable<(string Type, JsonDocument Content)> blocks) =>
+        blocks.Where(b => !(b.Type == BlockTypes.Paragraph && IsEmpty(b.Content))).Select(b => b.Type).ToList();
 
     private static bool IsEmpty(JsonDocument content) =>
         content.RootElement.ValueKind != JsonValueKind.Object
@@ -364,15 +361,4 @@ public static class ConnectorCredits
         catch (JsonException) { }
         return null;
     }
-}
-
-/// <summary>
-/// An import that would make a document past a per-document cap (7 Dec 2026, launch-bot #312): refused before the
-/// document is kept. A <see cref="QuotaExceededException"/>, so the API answers 402 <c>PLAN_DOCUMENT_CAP</c> with
-/// <see cref="Exception.Message"/>; <see cref="Passed"/> is the connector's own wording of the cap.
-/// </summary>
-public sealed class DocumentCapExceededException(ConnectorCredits.Rules rules, ConnectorCredits.PassedCap cap)
-    : QuotaExceededException(cap.Key, cap.Cap, cap.Count, null, ConnectorCredits.ImportCapMessage(rules, cap))
-{
-    public string Passed { get; } = $"{cap.Cap} {cap.What} a document (this one would have {cap.Count})";
 }

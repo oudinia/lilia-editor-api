@@ -218,6 +218,16 @@ public class JobService : IJobService
 
         var document = await _documentService.GetDocumentAsync(documentId, job.UserId)
             ?? throw new InvalidOperationException($"Document {documentId} not found for export job {jobId}");
+        // Locked since the job was queued (8 Dec 2026, #312): a clean export, refused. A refusal, final: not retried.
+        if (document.CapLock is { } capLocked)
+        {
+            job.Status = JobStatus.Failed;
+            job.ErrorMessage = DocumentCapLock.Message(capLocked, DocumentCapLock.Refused.Export);
+            job.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync(ct);
+            _logger.LogInformation("[Export] Job {JobId} refused: document {DocumentId} is over a per-document cap", jobId, documentId);
+            return;
+        }
 
         job.Status = JobStatus.Processing;
         job.StartedAt ??= DateTime.UtcNow;

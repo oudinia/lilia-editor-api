@@ -46,7 +46,8 @@ public sealed class LiliaMcpWriteTools(
     Lilia.Infrastructure.Data.LiliaDbContext? db = null,
     IEntitlementService? entitlements = null,
     ConnectorScanImports? scanImports = null,
-    ConnectorAllowance? allowance = null)
+    ConnectorAllowance? allowance = null,
+    DocumentCapLock? capLock = null)
 {
     public const string WriteScope = "documents:write";
     public static readonly TimeSpan UndoWindow = TimeSpan.FromMinutes(10);
@@ -616,15 +617,9 @@ public sealed class LiliaMcpWriteTools(
             if (result.Document is null)
                 return new { error = $"Lilia could not import this file: {result.Job?.ErrorMessage ?? "the importer produced no document"}" };
             logger.LogInformation("[Mcp] import_document {File} ({Kind}) → {DocId} by {App}", name, kind, result.Document.Id, await AppNameAsync());
-            // Free's per-document caps (7 Dec 2026, launch-bot #312): an import can't get around them. One that passes a
-            // cap is removed again (it was made by this call) and refused with which cap.
-            if (await CapRulesAsync() is { } capRules && db is not null
-                && ConnectorCredits.CapPassed(capRules, await ConnectorCredits.TypesAsync(db, result.Document.Id)) is { } passed)
-            {
-                if (await documents.DeleteDocumentAsync(result.Document.Id, UserId))
-                    await documents.PermanentDeleteDocumentAsync(result.Document.Id, UserId);
-                return new { error = ConnectorAllowance.CapMessage(passed), category = "plan-limit" };
-            }
+            // Free's per-document caps (the owner, 8 Dec 2026, launch-bot #312: "watermark and lock, not refusal"): an
+            // import over one is kept whole and cap-locked (DocumentCapLock), and the reply says so and names the cap.
+            var capLocked = capLock is null ? null : await capLock.OfAsync(result.Document.Id);
             // MCP-123: a .tex with \write18 or \input{|…} was imported without a word (the preamble's
             // dropped, the body's kept as text), though every other write tool refuses it (MCP-45) and
             // the compile does. The file is still imported, so the author can fix it in the editor; the
@@ -636,20 +631,19 @@ public sealed class LiliaMcpWriteTools(
                 documentId = result.Document.Id,
                 title = result.Document.Title,
                 url = $"{McpOAuth.PublicOrigin(config)}/d/{result.Document.Id}",
+                capLock = capLocked,
+                overCap = capLocked is null ? null : DocumentCapLock.ImportNote(capLocked),
                 // A project zip: which .tex was the main one, the others that could have been, and the files the PDF won't
                 // use (a project's own .cls/.sty/.bst, EPS images). Both were silent (launch-bot #241, #242, 18 Nov 2026).
                 project,
                 warning = unsafeSource is null ? null
                     : $"{unsafeSource} The document was imported, but it will not compile until that is removed; anything the importer dropped is gone.",
-                next = unsafeSource is null
+                next = capLocked is not null
+                    ? "Read it with get_outline; remove blocks with remove_block until it is within the free plan's limits, then edit and check it as usual."
+                    : unsafeSource is null
                     ? "Read it with get_outline, or check it compiles with check_document."
                     : "Find and remove it (get_outline, then edit the block), then check_document.",
             };
-        }
-        catch (DocumentCapExceededException cap)
-        {
-            // Refused at finalize now (the editor's imports share it, 7 Dec 2026, #312): the connector's own words.
-            return new { error = ConnectorAllowance.CapMessage(cap.Passed), category = "plan-limit" };
         }
         catch (QuotaExceededException limit)
         {
@@ -1019,7 +1013,8 @@ public sealed class LiliaMcpWriteTools(
         // A type Lilia has but the PDF can't print was accepted and printed nothing (MCP-42: cover).
         if (args.TryGetValue("type", out var t2) && t2 is string printed && string.Equals(printed.Trim(), "cover", StringComparison.OrdinalIgnoreCase))
             return new { error = "A cover block is for ePub books; the PDF has no place for it. Use set_title for the title page, and a figure for an image.", category = "invalid" };
-        var (doc, refusal) = await WritableAsync(documentId);
+        // A document over its owner's per-document caps (8 Dec 2026, #312) takes one write: removing a block.
+        var (doc, refusal) = await WritableAsync(documentId, allowCapLocked: tool == "remove_block");
         if (doc is null) return refusal!;
         // Free's per-document caps (7 Dec 2026, launch-bot #312): one block more is checked before it is written.
         if (tool is "add_block" or "add_section" && await CapRulesAsync() is { } rules && db is not null)
@@ -1039,12 +1034,20 @@ public sealed class LiliaMcpWriteTools(
         allowance is not null && await allowance.RulesAsync(UserId) is { HasCaps: true } rules ? rules : null;
 
     /// <summary>The document, when the author may change it through an app; else why not.</summary>
-    private async Task<(Lilia.Core.DTOs.DocumentDto? Doc, object? Refusal)> WritableAsync(string? documentId)
+    /// <remarks>Over its owner's per-document caps (8 Dec 2026, #312) a document is read-only but for removing blocks:
+    /// <paramref name="allowCapLocked"/> (remove_block) lets that through; every other write is a plan limit naming the cap.</remarks>
+    private async Task<(Lilia.Core.DTOs.DocumentDto? Doc, object? Refusal)> WritableAsync(string? documentId, bool allowCapLocked = false)
     {
         var doc = Guid.TryParse(documentId?.Trim(), out var id) ? await documents.GetDocumentAsync(id, UserId) : null;
         if (doc is null) return (null, new { error = $"No document '{documentId}' that you can open. Call list_documents for ids." });
         if (doc.PlanLocked)
             return (null, new { error = "This document is read-only on its owner's plan: the plan holds fewer documents than they own. The owner can choose it as one to keep editing, move another to the Trash, or upgrade.", category = "refused" });
+        if (doc.CapLock is { } capLocked)
+        {
+            if (!allowCapLocked)
+                return (null, new { error = DocumentCapLock.ConnectorMessage(capLocked, DocumentCapLock.Refused.Edit), category = "plan-limit", capLock = capLocked });
+            doc = doc with { CapLock = null };
+        }
         if (!AskLiliaService.MayEditWithAi(true, doc))
             return (null, new { error = "You can only read this document (view-only access). Its owner can give you edit access." });
         return (doc, null);

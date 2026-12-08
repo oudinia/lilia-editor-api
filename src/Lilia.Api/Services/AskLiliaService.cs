@@ -942,8 +942,9 @@ public sealed partial class AskLiliaService : IAskLiliaService
     internal static bool IsReadOnlySkill(string skillId) =>
         skillId == ChallengeSkill.SkillId || skillId == ReviewSkill.SkillId;
 
+    // Not on a document over its owner's per-document caps either (8 Dec 2026, #312): it is read-only but for removals.
     internal static bool MayEditWithAi(bool requested, Lilia.Core.DTOs.DocumentDto? document) =>
-        requested && document?.Role is "owner" or "editor" && document.PlanLocked != true;
+        requested && document?.Role is "owner" or "editor" && document.PlanLocked != true && document.CapLock is null;
 
     internal IList<AITool> BuildDocumentTools(
         LiveDocument live,

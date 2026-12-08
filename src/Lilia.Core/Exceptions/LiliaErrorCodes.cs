@@ -70,8 +70,9 @@ public static class LiliaErrorCodes
     public const string PlanPdfImport          = "PLAN_PDF_IMPORT";
     /// <summary>A Word (.docx) export refused: this month's Word exports on the plan are used (the owner, 4 Dec 2026: Free 3 a month).</summary>
     public const string PlanExportLimit        = "PLAN_EXPORT_LIMIT";
-    /// <summary>An import refused: the file passes a per-document cap of the plan (Free: 30 blocks, 5 equations, 3 figures
-    /// and tables), 7 Dec 2026, launch-bot #312. Its message says which; nothing was imported.</summary>
+    /// <summary>A per-document cap of the plan (Free: 30 blocks, 5 equations, 3 figures and tables; launch-bot #312): since
+    /// 8 Dec 2026, an edit, the check or a clean export of a document over one (imported whole, then read-only with a
+    /// watermark until blocks are removed). Its message names the cap and the document's count.</summary>
     public const string PlanDocumentCap        = "PLAN_DOCUMENT_CAP";
 
     // ── AI ────────────────────────────────────────────────────────────────────

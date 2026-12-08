@@ -45,6 +45,9 @@ public class ConnectorFilesController(
         var doc = await documents.GetDocumentAsync(t.DocumentId, t.UserId);
         if (doc is null) return Explain(404, "This document is no longer available.");
         var name = FileName(doc.Title);
+        // Over a per-document cap (8 Dec 2026, #312): only the PDF, watermarked; a link made before the lock is refused too.
+        if (doc.CapLock is { } capLocked && t.Format != "pdf")
+            return Explain(402, DocumentCapLock.ConnectorMessage(capLocked, DocumentCapLock.Refused.Export));
         // Word exports a month (the owner, 4 Dec 2026): counted when the file is taken, so a link made while some were
         // left is refused once they are used, the same rule as the export screens.
         if (t.Format == "docx")

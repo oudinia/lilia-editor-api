@@ -60,9 +60,11 @@ public class DocumentExportService : IDocumentExportService
         IPreviewRenderService previewRender,
         IStorageService storageService,
         ILogger<DocumentExportService> logger,
-        DocumentVersions? versions = null)
+        DocumentVersions? versions = null,
+        IDocumentWatermark? watermark = null)
     {
         _versions = versions;
+        _watermark = watermark;
         _context = context;
         _docxExportService = docxExportService;
         _renderService = renderService;
@@ -72,6 +74,9 @@ public class DocumentExportService : IDocumentExportService
         _storageService = storageService;
         _logger = logger;
     }
+
+    /// <summary>A document over its owner's per-document caps compiles with a watermark (8 Dec 2026, #312).</summary>
+    private readonly IDocumentWatermark? _watermark;
 
     private Func<string, string?>? _labelNumber;
     private Dictionary<Guid, string> _blockNumbers = [];
@@ -446,22 +451,26 @@ public class DocumentExportService : IDocumentExportService
         // By document version first (DocumentVersions, 18 Oct): an unchanged document's PDF is
         // answered before anything is rendered or routed, and two requests at once share one export.
         // The entry keeps the engine in Log and the problems, one a line, in Aux.
+        // A watermarked PDF (a document over its owner's per-document caps, 8 Dec 2026, #312) has a key of its own: the
+        // same version, clean once the plan changes, mustn't be answered with it (nor the other way round).
+        var watermark = _watermark is null ? null : await _watermark.TextForAsync(documentId);
         if (_versions is not null && await _versions.OfAsync(documentId) is { } version)
         {
-            var key = DocumentVersions.OutputKey(version, "pdf", engineHint ?? "auto", lookTheme, printSafe ? "print-safe" : null);
+            var key = DocumentVersions.OutputKey(version, "pdf", engineHint ?? "auto", lookTheme, printSafe ? "print-safe" : null,
+                watermark is null ? null : "watermark");
             var (entry, hit) = await CompileCache.Versions.GetOrCompileAsync(key, async () =>
             {
-                var (pdf, engine, problems) = await ExportToPdfUncachedAsync(documentId, engineHint, lookTheme, printSafe);
+                var (pdf, engine, problems) = await ExportToPdfUncachedAsync(documentId, engineHint, lookTheme, printSafe, watermark);
                 return new CompileCache.Entry(pdf, engine, string.Join("\n", problems));
             });
             if (hit) Lilia.Core.Diagnostics.Timing.Mark("pdf.version hit");
             return (entry.Pdf, entry.Log, entry.Aux.Length == 0 ? [] : entry.Aux.Split('\n'));
         }
-        return await ExportToPdfUncachedAsync(documentId, engineHint, lookTheme, printSafe);
+        return await ExportToPdfUncachedAsync(documentId, engineHint, lookTheme, printSafe, watermark);
     }
 
     private async Task<(byte[] Pdf, string Engine, IReadOnlyList<string> Problems)> ExportToPdfUncachedAsync(
-        Guid documentId, string? engineHint, string? lookTheme, bool printSafe)
+        Guid documentId, string? engineHint, string? lookTheme, bool printSafe, string? watermark = null)
     {
         // engineHint = "typst"     → Typst only, throw if it fails
         // engineHint = "pdflatex"  → skip Typst, go straight to pdflatex
@@ -499,8 +508,10 @@ public class DocumentExportService : IDocumentExportService
         // chose it), where "pdflatex" names that engine.
         // The accessible PDF no longer goes to LaTeX by itself (launch-bot #259, 19 Nov 2026): a document Typst
         // compiles gets Typst's PDF/UA-1 below, by the same routing as its normal PDF.
+        // A watermark is a LaTeX package (draftwatermark): a watermarked PDF is always LaTeX's (8 Dec 2026, #312), even when
+        // Typst was named.
         var wantsLatex = hint is "pdflatex" or "xelatex" or "lualatex" or "latex" || documentWantsLatex
-                         || documentEngine is "xelatex" or "lualatex";
+                         || documentEngine is "xelatex" or "lualatex" || watermark is not null;
 
         // This export's look (Export PDF: Look ▾ / Print-safe). Null: the document's own.
         DocumentLook? lookOverride = null;
@@ -619,6 +630,9 @@ public class DocumentExportService : IDocumentExportService
             _logger.LogInformation("[Export] Accessible PDF of {DocumentId}: left out {Dropped}; used but not yet tagged by LaTeX: {Untaggable}",
                 documentId, string.Join(", ", made.Dropped), made.Untaggable.Count == 0 ? "none" : string.Join(", ", made.Untaggable));
         }
+
+        // Last, after the accessible PDF's changes: on every page, under the text (LatexWatermark).
+        latex = LatexWatermark.Apply(latex, watermark);
 
         byte[] pdflatexPdf;
         string? aux;

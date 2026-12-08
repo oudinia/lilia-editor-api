@@ -82,12 +82,20 @@ public sealed class ConnectorAllowance(
         /// </summary>
         public string? UsageNote => Monthly
             ? FreePdfKey is not null
-                ? $"This PDF export was free: the month's {ConnectorCredits.Format(Cap ?? 0)} connector credits are used, and the plan includes {FreePdfCap} free PDF exports a day once they are ({FreePdfLeft} left today; new ones at midnight UTC)."
+                ? FreePdfNote(Left ?? 0, Cap ?? 0, FreePdfCap, FreePdfLeft)
                 : MonthlyNote(Points, Left, Cap, PackUnits > 0, RenewsAt)
             : Left is { } left && Cap is { } cap && left <= UsageNoteFrom
             ? left > 0 ? $"{left} of {cap} actions left today" : $"0 of {cap} actions left today; new ones at midnight UTC"
             : null;
     }
+
+    /// <summary>
+    /// The note of a PDF export run free (in units: <paramref name="left"/> of <paramref name="cap"/>). "Are used" only when
+    /// none are left: with 0.25 left and a PDF at 1 it said they were used (8 Dec 2026), so then it says what is left.
+    /// </summary>
+    internal static string FreePdfNote(int left, int cap, int freePdfCap, int freePdfLeft) => left > 0
+        ? $"This PDF export was free: the {ConnectorCredits.Format(left)} connector credits left this month don't cover it, and the plan includes {freePdfCap} free PDF exports a day once they don't ({freePdfLeft} left today; new ones at midnight UTC)."
+        : $"This PDF export was free: the month's {ConnectorCredits.Format(cap)} connector credits are used, and the plan includes {freePdfCap} free PDF exports a day once they are ({freePdfLeft} left today; new ones at midnight UTC).";
 
     /// <summary>Counts one action; null when it may run, else what to tell the author.</summary>
     public async Task<string?> UseAsync(string userId, string tool, CancellationToken ct) =>
