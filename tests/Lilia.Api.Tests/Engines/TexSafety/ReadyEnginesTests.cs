@@ -262,4 +262,73 @@ public class ReadyEnginesTests
             try { Directory.Delete(root, true); } catch { }
         }
     }
+
+    // The restore after a killed pass (review of #790, 9 Dec 2026): it runs in TryRunPassAsync's finally, so it must
+    // never throw, and a file it can't put back must not stay half-written.
+    [Fact]
+    public void A_killed_pass_s_files_go_back_even_over_a_read_only_file()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"ready-restore-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var aux = Path.Combine(dir, "document.aux");
+            File.WriteAllText(aux, "half written");
+            File.SetUnixFileMode(aux, UnixFileMode.UserRead);   // writing over it throws UnauthorizedAccessException
+            File.WriteAllText(Path.Combine(dir, "document.log"), "the killed pass's log");
+            File.WriteAllText(Path.Combine(dir, "document.tex"), "the document");
+            File.WriteAllText(Path.Combine(dir, "extra.txt"), "a file the compile brought");
+
+            ReadyEngines.RestorePassFiles(dir, new() { ["document.aux"] = "\\relax\n"u8.ToArray() });
+
+            File.ReadAllText(aux).Should().Be("\\relax\n");
+            File.Exists(Path.Combine(dir, "document.log")).Should().BeFalse("the killed pass wrote it");
+            File.ReadAllText(Path.Combine(dir, "document.tex")).Should().Be("the document");
+            File.Exists(Path.Combine(dir, "extra.txt")).Should().BeTrue();
+            Directory.EnumerateFiles(dir, "*.restore").Should().BeEmpty();
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void A_file_that_cannot_be_put_back_neither_throws_nor_stops_the_others()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"ready-restore-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // A folder where document.out should go: no file can be renamed over it, nor deleted as a file.
+            Directory.CreateDirectory(Path.Combine(dir, "document.out", "inside"));
+            File.WriteAllText(Path.Combine(dir, "document.aux"), "half written");
+            var snapshot = new Dictionary<string, byte[]>
+            {
+                ["document.out"] = "\\BOOKMARK\n"u8.ToArray(),
+                ["document.aux"] = "\\relax\n"u8.ToArray(),
+                ["document.toc"] = "\\contentsline\n"u8.ToArray(),
+            };
+
+            var restore = () => ReadyEngines.RestorePassFiles(dir, snapshot);
+
+            restore.Should().NotThrow();
+            File.ReadAllText(Path.Combine(dir, "document.aux")).Should().Be("\\relax\n");
+            File.ReadAllText(Path.Combine(dir, "document.toc")).Should().Be("\\contentsline\n");
+            Directory.Exists(Path.Combine(dir, "document.out")).Should().BeTrue("left as it was");
+            Directory.EnumerateFiles(dir, "*.restore").Should().BeEmpty();
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void A_restore_into_a_folder_that_is_gone_does_not_throw()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"ready-restore-{Guid.NewGuid():N}", "gone");
+        var restore = () => ReadyEngines.RestorePassFiles(dir, new() { ["document.aux"] = "\\relax\n"u8.ToArray() });
+        restore.Should().NotThrow();
+    }
 }
