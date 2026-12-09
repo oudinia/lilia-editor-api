@@ -16,8 +16,14 @@ namespace Lilia.Api.Tests.Features.Connector;
 
 /// <summary>
 /// Operations bought in packs (the owner, 14 Nov 2026): $5 for 300, 375 each from 4 packs, 450 each from 10, never
-/// expiring. Past Free's 25 connector actions a day, a check, an export or an import spends one (given back if the
-/// call fails); reads and edits run free while there is a balance.
+/// expiring; ×10 since 9 Dec 2026 (the connector's credits counted ten to one: 3000, 3750, 4500). Past Free's 25
+/// connector actions a day, a check, an export or an import spends one action, ten pack credits since 9 Dec 2026
+/// (<see cref="OperationPacks.PerDailyAction"/>), given back if the call fails; reads and edits run free while there is
+/// a balance.
+///
+/// <para>One pack for both (9 Dec 2026): the balance also counts what is left of the unexpired Ask Lilia credit packs,
+/// and a spend takes the operation credits first, then the Ask pack that expires first (<c>ask-packs:N</c> on the spend
+/// row, given back by its refund).</para>
 /// </summary>
 public class OperationPacksTests : IntegrationTestBase, IDisposable
 {
@@ -29,12 +35,12 @@ public class OperationPacksTests : IntegrationTestBase, IDisposable
     private OperationPacks Packs(Lilia.Infrastructure.Data.LiliaDbContext db) => new(db, NullLogger<OperationPacks>.Instance);
 
     [Theory]
-    [InlineData(1, 300)]
-    [InlineData(3, 900)]
-    [InlineData(4, 1500)]
-    [InlineData(9, 3375)]
-    [InlineData(10, 4500)]
-    [InlineData(20, 9000)]
+    [InlineData(1, 3000)]
+    [InlineData(3, 9000)]
+    [InlineData(4, 15000)]
+    [InlineData(9, 33750)]
+    [InlineData(10, 45000)]
+    [InlineData(20, 90000)]
     public void The_bonus_tiers(int packs, int operations) => OperationPacks.OperationsFor(packs).Should().Be(operations);
 
     [Fact]
@@ -46,7 +52,7 @@ public class OperationPacksTests : IntegrationTestBase, IDisposable
         (await Packs(db).GrantPurchaseAsync(id, 4, "cs_test_" + id)).Should().BeTrue();
         await using var db2 = CreateDbContext();
         (await Packs(db2).GrantPurchaseAsync(id, 4, "cs_test_" + id)).Should().BeFalse("the webhook came twice");
-        (await Packs(db2).BalanceAsync(id)).Should().Be(1500);
+        (await Packs(db2).BalanceAsync(id)).Should().Be(15000);
     }
 
     [Fact]
@@ -135,7 +141,7 @@ public class OperationPacksTests : IntegrationTestBase, IDisposable
     }
 
     [Fact]
-    public async Task Past_the_allowance_a_check_spends_one_and_a_failed_one_is_given_back()
+    public async Task Past_the_allowance_a_check_spends_ten_pack_credits_and_a_failed_one_is_given_back()
     {
         var id = NewId("check");
         await SeedUserAsync(id);
@@ -147,9 +153,9 @@ public class OperationPacksTests : IntegrationTestBase, IDisposable
         // A check of a document that isn't there fails: its operation comes back.
         var missing = await CallAsync(client, "check_document", new { documentId = Guid.NewGuid().ToString() });
         missing.Text.Should().NotContain("connector actions a day");
-        (await BalanceAsync(id)).Should().Be(300);
+        (await BalanceAsync(id)).Should().Be(3000);
 
-        // A real one spends.
+        // A real one spends one action: ten pack credits.
         await using (var db = CreateDbContext())
         {
             db.Documents.Add(new Document { Id = Guid.NewGuid(), OwnerId = id, Title = "Packs", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
@@ -159,7 +165,7 @@ public class OperationPacksTests : IntegrationTestBase, IDisposable
         await using (var db = CreateDbContext()) docId = await db.Documents.Where(d => d.OwnerId == id).Select(d => d.Id).SingleAsync();
         var check = await CallAsync(client, "check_document", new { documentId = docId.ToString() });
         check.Text.Should().NotContain("connector actions a day");
-        (await BalanceAsync(id)).Should().Be(299);
+        (await BalanceAsync(id)).Should().Be(3000 - OperationPacks.PerDailyAction);
     }
 
     [Fact]
@@ -172,7 +178,7 @@ public class OperationPacksTests : IntegrationTestBase, IDisposable
         var client = Caller(withPack);
         await UseTheAllowanceAsync(withPack);
         (await CallAsync(client, "list_documents")).IsError.Should().BeFalse();
-        (await BalanceAsync(withPack)).Should().Be(300, "reads don't spend");
+        (await BalanceAsync(withPack)).Should().Be(3000, "reads don't spend");
 
         var without = NewId("noreads");
         await SeedUserAsync(without);

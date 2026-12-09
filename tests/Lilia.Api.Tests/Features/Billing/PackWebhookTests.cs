@@ -15,7 +15,8 @@ namespace Lilia.Api.Tests.Features.Billing;
 
 /// <summary>
 /// A paid pack Checkout credits the packs paid for, with the bonus, once (the owner, 14 Nov 2026: $5 for 300
-/// operations, 375 each from 4 packs, 450 each from 10). Sent as Stripe sends it: a signed event to the webhook.
+/// operations, 375 each from 4 packs, 450 each from 10; ×10 since 9 Dec 2026, the connector's credits counted ten to one:
+/// 3000, 3750 each from 4, 4500 each from 10). Sent as Stripe sends it: a signed event to the webhook.
 /// </summary>
 public class PackWebhookTests : IntegrationTestBase, IDisposable
 {
@@ -77,7 +78,7 @@ public class PackWebhookTests : IntegrationTestBase, IDisposable
     }
 
     [Fact]
-    public async Task Four_packs_paid_credit_1500_once_whatever_Stripe_sends_twice()
+    public async Task Four_packs_paid_credit_15000_once_whatever_Stripe_sends_twice()
     {
         var user = NewId("four");
         await SeedUserAsync(user);
@@ -85,20 +86,20 @@ public class PackWebhookTests : IntegrationTestBase, IDisposable
         var session = "cs_test_" + Guid.NewGuid().ToString("N");
 
         (await SendAsync(client, Event("checkout.session.completed", session, user, 2000))).StatusCode.Should().Be(HttpStatusCode.OK);
-        (await BalanceAsync(user)).Should().Be(1500);
+        (await BalanceAsync(user)).Should().Be(15000);
 
         // The same session again, as a new event (Stripe's retries carry the same id; a resend may not).
         (await SendAsync(client, Event("checkout.session.completed", session, user, 2000))).StatusCode.Should().Be(HttpStatusCode.OK);
-        (await BalanceAsync(user)).Should().Be(1500);
+        (await BalanceAsync(user)).Should().Be(15000);
     }
 
     [Fact]
-    public async Task Ten_packs_credit_4500()
+    public async Task Ten_packs_credit_45000()
     {
         var user = NewId("ten");
         await SeedUserAsync(user);
         await SendAsync(Stripe(), Event("checkout.session.completed", "cs_test_" + Guid.NewGuid().ToString("N"), user, 5000));
-        (await BalanceAsync(user)).Should().Be(4500);
+        (await BalanceAsync(user)).Should().Be(45000);
     }
 
     [Fact]
@@ -111,7 +112,7 @@ public class PackWebhookTests : IntegrationTestBase, IDisposable
         await SendAsync(client, Event("checkout.session.completed", session, user, 500, paymentStatus: "unpaid"));
         (await BalanceAsync(user)).Should().Be(0);
         await SendAsync(client, Event("checkout.session.async_payment_succeeded", session, user, 500));
-        (await BalanceAsync(user)).Should().Be(300);
+        (await BalanceAsync(user)).Should().Be(3000);
     }
 
     [Fact]

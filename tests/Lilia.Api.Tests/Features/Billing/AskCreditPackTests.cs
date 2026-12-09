@@ -32,7 +32,8 @@ namespace Lilia.Api.Tests.Features.Billing;
 public class AskCreditPackTests : IntegrationTestBase, IDisposable
 {
     private const string Secret = "whsec_test_ask_packs";
-    private const int FreeAllowance = 75;
+    /// <summary>Free's Ask Lilia credits a month: 100 since 9 Dec 2026 (75 before; migration CreditsTimesTen).</summary>
+    private const int FreeAllowance = 100;
     private readonly List<WebApplicationFactory<Program>> _factories = [];
     public AskCreditPackTests(TestDatabaseFixture fixture) : base(fixture) { }
     public void Dispose() { foreach (var f in _factories) f.Dispose(); }

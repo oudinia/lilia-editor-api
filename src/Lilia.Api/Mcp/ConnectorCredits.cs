@@ -16,14 +16,17 @@ namespace Lilia.Api.Mcp;
 /// set.
 ///
 /// <list type="bullet">
-/// <item><c>mcpCreditsPerMonth</c>: points a calendar month (UTC). Free 10, Pro 75, -1 no limit.</item>
+/// <item><c>mcpCreditsPerMonth</c>: points a calendar month (UTC). Free 100, Pro 500, Pro Plus 800, -1 no limit (9 Dec 2026,
+/// the owner: "5× and 8×"; before, Free 10, Pro 75, Pro Plus none).</item>
 /// <item><c>maxBlocksPerDocument</c>, <c>maxEquationsPerDocument</c>, <c>maxFiguresTablesPerDocument</c>: per-document caps
 /// (Free 30, 5, 3; -1 none). A connector write that would pass them is refused and says which; an import over them is
 /// kept whole and cap-locked (read-only with a watermark until blocks are removed: DocumentCapLock, 8 Dec 2026).</item>
 /// <item><c>creditPoints</c>: points per action, -1 when the action is not on the plan (Pro only).</item>
 /// </list>
 ///
-/// <para>Quarter credits (the owner, 8 Dec 2026, "option B"): an equation costs 0.75, a table 0.5, a figure 0.25, a compile
+/// <para>Ten to one (the owner, 9 Dec 2026, "just a ×10 for points"): every price and allowance ×10, so a credit buys what
+/// it did: an equation 7.5, a table 5, a figure 2.5, a compile, check or PDF 10, a Word export 20 (migration
+/// <c>CreditsTimesTen</c>). Quarter credits (the owner, 8 Dec 2026, "option B"): an equation cost 0.75, a table 0.5, a figure 0.25, a compile
 /// or check 1. Inside, every price and count is in units of a quarter credit (<see cref="UnitsPerCredit"/>), so the sums
 /// stay whole numbers; <c>creditPoints</c> in the plan's caps holds credits (0.25, 0.5, 0.75, 1, 2…, or -1), and
 /// <c>mcpCreditsPerMonth</c> stays whole credits. Text shows credits (<see cref="Format"/>).</para>
@@ -103,17 +106,17 @@ public static class ConnectorCredits
     // stores the new prices. import.unitBlocks is a count of blocks, not a price.
     private static readonly Dictionary<string, int> FreeDefaults = new()
     {
-        ["paragraph"] = 0, ["heading"] = 0, ["otherBlock"] = 0, ["equation"] = 3, ["table"] = 2, ["figure"] = 1, ["otherEdit"] = 0,
-        ["check"] = 4, ["export.pdf"] = 4, ["export.docx"] = NotOnPlan, ["export.tex"] = NotOnPlan, ["export.zip"] = NotOnPlan,
-        ["export.html"] = NotOnPlan, ["export.md"] = 0, ["import.perUnit"] = 8, [UnitBlocksKey] = 25,
+        ["paragraph"] = 0, ["heading"] = 0, ["otherBlock"] = 0, ["equation"] = 30, ["table"] = 20, ["figure"] = 10, ["otherEdit"] = 0,
+        ["check"] = 40, ["export.pdf"] = 40, ["export.docx"] = NotOnPlan, ["export.tex"] = NotOnPlan, ["export.zip"] = NotOnPlan,
+        ["export.html"] = NotOnPlan, ["export.md"] = 0, ["import.perUnit"] = 80, [UnitBlocksKey] = 25,
         ["import.ocr"] = NotOnPlan,
     };
 
     private static readonly Dictionary<string, int> PaidDefaults = new()
     {
-        ["paragraph"] = 0, ["heading"] = 0, ["otherBlock"] = 0, ["equation"] = 3, ["table"] = 2, ["figure"] = 1, ["otherEdit"] = 0,
-        ["check"] = 4, ["export.pdf"] = 4, ["export.docx"] = 8, ["export.tex"] = 4, ["export.zip"] = 4,
-        ["export.html"] = 4, ["export.md"] = 4, ["import.perUnit"] = 8, [UnitBlocksKey] = 25, ["import.ocr"] = 20,
+        ["paragraph"] = 0, ["heading"] = 0, ["otherBlock"] = 0, ["equation"] = 30, ["table"] = 20, ["figure"] = 10, ["otherEdit"] = 0,
+        ["check"] = 40, ["export.pdf"] = 40, ["export.docx"] = 80, ["export.tex"] = 40, ["export.zip"] = 40,
+        ["export.html"] = 40, ["export.md"] = 40, ["import.perUnit"] = 80, [UnitBlocksKey] = 25, ["import.ocr"] = 200,
     };
 
     /// <summary>
