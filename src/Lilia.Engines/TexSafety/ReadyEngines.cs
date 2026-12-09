@@ -75,8 +75,14 @@ public sealed class ReadyEngines : IDisposable
     /// <c>%&amp;</c> format line (-no-parse-first-line: reading it would take the pipe's first line), so a .tex
     /// that starts with one is compiled on demand.
     /// </summary>
-    public static bool Fits(string engine, string latex) =>
-        Engines.Contains(engine) && !latex.StartsWith("%&", StringComparison.Ordinal);
+    public static bool Fits(string engine, string latex) => Fits(Engines, engine, latex);
+
+    private static bool Fits(IReadOnlySet<string> engines, string engine, string latex) =>
+        engines.Contains(engine) && !latex.StartsWith("%&", StringComparison.Ordinal);
+
+    /// <summary>The engines this instance serves: <see cref="Engines"/>, or more in a measurement (XeLaTeX was tried
+    /// this way, 8 Dec 2026). <see cref="Shared"/> keeps <see cref="Engines"/>.</summary>
+    public IReadOnlySet<string> Serves { get; init; } = Engines;
 
     private sealed class Waiting
     {
@@ -118,7 +124,7 @@ public sealed class ReadyEngines : IDisposable
     public async Task<(int ExitCode, string Stdout, string Stderr)?> TryRunPassAsync(
         string engine, string? format, bool tolerant, string workDir, string latex, int timeoutSeconds, CancellationToken ct = default)
     {
-        if (!Fits(engine, latex) || Volatile.Read(ref _disposed) != 0) return null;
+        if (!Fits(Serves, engine, latex) || Volatile.Read(ref _disposed) != 0) return null;
         var key = new Key(engine, format, tolerant);
         _used[key] = DateTime.UtcNow;
         var w = Take(key);
@@ -129,8 +135,10 @@ public sealed class ReadyEngines : IDisposable
             return null;
         }
 
+        Dictionary<string, byte[]>? restore = null;
         try
         {
+            var before = PassFiles(workDir);
             foreach (var entry in Directory.EnumerateFileSystemEntries(workDir))
             {
                 var name = Path.GetFileName(entry);
@@ -139,6 +147,10 @@ public sealed class ReadyEngines : IDisposable
                 if (Directory.Exists(entry)) Directory.Move(entry, target);
                 else File.Move(entry, target);
             }
+            // The TeX caches an earlier pass wrote (luaotfload's font cache): a pass on demand finds them in the same
+            // folder, and a font read from its cache can carry other text mappings than one read fresh (an Arabic
+            // glyph mapped to U+0646 or to its final form U+FEE5, the proof run of 8 Dec 2026).
+            foreach (var cache in Caches) MoveFiles(Path.Combine(workDir, cache), Path.Combine(w.Dir, cache), strict: true);
             if (!string.IsNullOrEmpty(TexProcessRunner.RunAs) && Environment.UserName == "root")
                 TexProcessRunner.MakeWritable(w.Dir);
 
@@ -168,6 +180,17 @@ public sealed class ReadyEngines : IDisposable
                 throw new TimeoutException($"Process timed out after {timeoutSeconds}s");
             }
             await Task.WhenAny(write, Task.Delay(1000));
+            if (w.Process.ExitCode == KilledExit)
+            {
+                // Killed from outside (SIGKILL: 128 + 9), not ended by the document: TeX exits 1 on an error, and a
+                // timeout is ours, above. In the proof run of 8 Dec 2026 a served LuaLaTeX pass was killed halfway
+                // (who sent the signal is still open, see tools/research/ready-engines/README.md); the compile went on
+                // from its half-written .out and printed the PDF one pass short (no bookmarks). The pass's files go
+                // back to how the pass found them and the caller runs it on demand, as for an engine that can't start.
+                restore = before;
+                Interlocked.Increment(ref Failed);
+                return null;
+            }
             Interlocked.Increment(ref Served);
             return (w.Process.ExitCode, w.Stdout.ToString(), w.Stderr.ToString());
         }
@@ -181,6 +204,7 @@ public sealed class ReadyEngines : IDisposable
         finally
         {
             MoveBack(w.Dir, workDir);
+            if (restore is not null) RestorePassFiles(workDir, restore);
             w.Process.Dispose();
             try { Directory.Delete(w.Dir, true); } catch { /* best effort */ }
         }
@@ -211,8 +235,57 @@ public sealed class ReadyEngines : IDisposable
         }
     }
 
-    /// <summary>The pipe and the folders the sandbox makes in the work directory itself stay where they are.</summary>
+    /// <summary>The pipe and the folders the sandbox makes in the work directory itself stay where they are (their
+    /// files move, <see cref="MoveFiles"/>).</summary>
     private static bool SandboxOwn(string name) => name is "document.tex" or ".texmf-var" or ".texmf-config";
+
+    private static readonly string[] Caches = [".texmf-var", ".texmf-config"];
+
+    /// <summary>The exit code of a process killed by SIGKILL (128 + 9), as bubblewrap and the shell report it.</summary>
+    internal const int KilledExit = 137;
+
+    /// <summary>What a pass reads and rewrites: the job's files beside its .tex (.aux, .out, .toc, the .log, the PDF).</summary>
+    private static Dictionary<string, byte[]> PassFiles(string dir)
+    {
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var path in Directory.EnumerateFiles(dir, "document.*"))
+            if (!path.EndsWith(".tex", StringComparison.Ordinal)) files[Path.GetFileName(path)] = File.ReadAllBytes(path);
+        return files;
+    }
+
+    /// <summary>The job's files as <see cref="PassFiles"/> found them: what a killed pass wrote or left half-written goes.</summary>
+    private static void RestorePassFiles(string dir, Dictionary<string, byte[]> files)
+    {
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(dir, "document.*").ToList())
+                if (!path.EndsWith(".tex", StringComparison.Ordinal) && !files.ContainsKey(Path.GetFileName(path))) File.Delete(path);
+            foreach (var (name, bytes) in files) File.WriteAllBytes(Path.Combine(dir, name), bytes);
+        }
+        catch (IOException) { /* the pass on demand rewrites them */ }
+    }
+
+    /// <summary>
+    /// The files under <paramref name="from"/> into the same places under <paramref name="to"/>, file by file: the
+    /// folders stay, because the sandbox binds files into them (luaotfload's name database, read-only), and those
+    /// bind targets, empty files seen from here, never move. <paramref name="strict"/>: a failure throws (the pass
+    /// then runs on demand, after everything moved back); otherwise each file is tried.
+    /// </summary>
+    private static void MoveFiles(string from, string to, bool strict)
+    {
+        if (!Directory.Exists(from)) return;
+        foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories).ToList())
+        {
+            if (Path.GetFileName(file).StartsWith("luaotfload-names.", StringComparison.Ordinal)) continue;
+            try
+            {
+                var target = Path.Combine(to, Path.GetRelativePath(from, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Move(file, target, overwrite: true);
+            }
+            catch (Exception) when (!strict) { /* the next pass rebuilds what is missing */ }
+        }
+    }
 
     /// <summary>Everything in the engine's folder goes back to the compile's: its files and what the pass wrote.</summary>
     private static void MoveBack(string from, string to)
@@ -234,6 +307,8 @@ public sealed class ReadyEngines : IDisposable
             }
             catch { /* the compile reads what it finds, as after a pass on demand that wrote nothing */ }
         }
+        // The caches, the ones it came with and what this pass added, for the compile's next pass.
+        foreach (var cache in Caches) MoveFiles(Path.Combine(from, cache), Path.Combine(to, cache), strict: false);
     }
 
     private Waiting? Take(Key key)
