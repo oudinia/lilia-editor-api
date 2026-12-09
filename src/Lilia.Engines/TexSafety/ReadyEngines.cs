@@ -253,16 +253,43 @@ public sealed class ReadyEngines : IDisposable
         return files;
     }
 
-    /// <summary>The job's files as <see cref="PassFiles"/> found them: what a killed pass wrote or left half-written goes.</summary>
-    private static void RestorePassFiles(string dir, Dictionary<string, byte[]> files)
+    /// <summary>
+    /// The job's files as <see cref="PassFiles"/> found them: what a killed pass wrote or left half-written goes.
+    /// File by file and never throwing (it runs in TryRunPassAsync's finally, where an exception would replace the
+    /// "run it on demand" answer and skip the engine folder's cleanup): each file is written beside and renamed over
+    /// its place, so a read-only file is restored too and none is left half-written. A file that can't be put back
+    /// is removed if it can be: the pass on demand then starts it fresh (LaTeX asks for a rerun) instead of reading
+    /// what the killed pass left (review of #790, 9 Dec 2026).
+    /// </summary>
+    internal static void RestorePassFiles(string dir, Dictionary<string, byte[]> files)
     {
-        try
+        List<string> present;
+        try { present = Directory.EnumerateFiles(dir, "document.*").ToList(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { present = []; }
+        foreach (var path in present)
+            if (!path.EndsWith(".tex", StringComparison.Ordinal) && !files.ContainsKey(Path.GetFileName(path)))
+                TryDelete(path);
+        foreach (var (name, bytes) in files)
         {
-            foreach (var path in Directory.EnumerateFiles(dir, "document.*").ToList())
-                if (!path.EndsWith(".tex", StringComparison.Ordinal) && !files.ContainsKey(Path.GetFileName(path))) File.Delete(path);
-            foreach (var (name, bytes) in files) File.WriteAllBytes(Path.Combine(dir, name), bytes);
+            var path = Path.Combine(dir, name);
+            var aside = path + ".restore";
+            try
+            {
+                File.WriteAllBytes(aside, bytes);
+                File.Move(aside, path, overwrite: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                TryDelete(aside);
+                TryDelete(path);
+            }
         }
-        catch (IOException) { /* the pass on demand rewrites them */ }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* left as it is */ }
     }
 
     /// <summary>
