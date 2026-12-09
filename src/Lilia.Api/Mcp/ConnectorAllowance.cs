@@ -141,12 +141,13 @@ public sealed class ConnectorAllowance(
         // Free, past the allowance: operations bought in packs.
         if (OperationPacks.PaidTools.Contains(tool))
         {
-            var spend = await packs.TrySpendAsync(userId, tool, ct);
+            // An action a day is ten pack credits since 9 Dec 2026 (OperationPacks.PerDailyAction).
+            var spend = await packs.TrySpendAsync(userId, tool, OperationPacks.PerDailyAction, ct);
             if (spend is null) return new Decision(Message(plan.Slug, cap, now), null);
             await CountAsync(key, used, now);
             return new Decision(null, spend, key);
         }
-        if (used < PackSafetyCap && await packs.BalanceAsync(userId, ct) > 0)
+        if (used < PackSafetyCap && await packs.BalanceAsync(userId, ct) >= OperationPacks.PerDailyAction)
         {
             await CountAsync(key, used, now);
             return new Decision(null, null, key);
@@ -159,35 +160,57 @@ public sealed class ConnectorAllowance(
     private static DateTime MonthStart(DateTime now) => new(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc);
     private static DateTime NextMonth(DateTime now) => MonthStart(now).AddMonths(1);
 
-    /// <summary>The month's count in units (quarter credits), since 8 Dec 2026.</summary>
-    internal static string MonthKey(string userId, DateTime now) => $"mcp-credits-q:{userId}:{now:yyyy-MM}";
+    /// <summary>The month's count in units (quarter credits) of the credits counted ten to one, since 9 Dec 2026.</summary>
+    internal static string MonthKey(string userId, DateTime now) => $"mcp-credits-x10:{userId}:{now:yyyy-MM}";
+
+    /// <summary>The month's count in units of the credits before 9 Dec 2026 (×10 now): read once to seed <see cref="MonthKey"/>.</summary>
+    internal static string QuarterMonthKey(string userId, DateTime now) => $"mcp-credits-q:{userId}:{now:yyyy-MM}";
+
+    /// <summary>Credits are counted ten to one since 9 Dec 2026 (the owner: "just a ×10 for points"): what was counted before is ×10.</summary>
+    internal const int TimesTen = 10;
 
     /// <summary>The month's count in whole credits, before 8 Dec 2026: read once to seed <see cref="MonthKey"/>.</summary>
     internal static string LegacyMonthKey(string userId, DateTime now) => $"mcp-credits:{userId}:{now:yyyy-MM}";
 
     /// <summary>The units an account has paid from packs and not used yet (packs are spent by whole credits).</summary>
-    internal static string PackChangeKey(string userId) => $"mcp-pack-change:{userId}";
+    internal static string PackChangeKey(string userId) => $"mcp-pack-change-x10:{userId}";
+
+    /// <summary>The change before 9 Dec 2026, in the old units: read once to seed <see cref="PackChangeKey"/> (×10).</summary>
+    internal static string LegacyPackChangeKey(string userId) => $"mcp-pack-change:{userId}";
 
     private Task SetMonthAsync(string key, int used, DateTime now) =>
         cache.SetStringAsync(key, Math.Max(0, used).ToString(CultureInfo.InvariantCulture),
             new DistributedCacheEntryOptions { AbsoluteExpiration = NextMonth(now).AddDays(7) }, CancellationToken.None);
 
     /// <summary>
-    /// The month's units used. The first time in a month that only the old whole-credit key exists (December 2026, when
-    /// prices went to quarters), the new key starts at its credits ×4, so what was spent carries over.
+    /// The month's units used. The first time in a month that only an older key exists (December 2026), the new key
+    /// starts from it, so what was spent carries over at its value: the quarter-credit key ×10 (9 Dec 2026, credits
+    /// counted ten to one), or the whole-credit key ×4 ×10 (8 Dec 2026, prices went to quarters).
     /// </summary>
     private async Task<int> UsedThisMonthAsync(string userId, DateTime now, CancellationToken ct = default)
     {
         if (await cache.GetStringAsync(MonthKey(userId, now), ct) is { } units)
             return int.TryParse(units, out var n) ? n : 0;
-        if (!int.TryParse(await cache.GetStringAsync(LegacyMonthKey(userId, now), ct), out var credits) || credits <= 0) return 0;
-        var seeded = credits * ConnectorCredits.UnitsPerCredit;
+        int seeded;
+        if (int.TryParse(await cache.GetStringAsync(QuarterMonthKey(userId, now), ct), out var quarters) && quarters > 0)
+            seeded = quarters * TimesTen;
+        else if (int.TryParse(await cache.GetStringAsync(LegacyMonthKey(userId, now), ct), out var credits) && credits > 0)
+            seeded = credits * ConnectorCredits.UnitsPerCredit * TimesTen;
+        else
+            return 0;
         await SetMonthAsync(MonthKey(userId, now), seeded, now);
         return seeded;
     }
 
-    private async Task<int> PackChangeAsync(string userId, CancellationToken ct = default) =>
-        int.TryParse(await cache.GetStringAsync(PackChangeKey(userId), ct), out var n) ? Math.Max(0, n) : 0;
+    private async Task<int> PackChangeAsync(string userId, CancellationToken ct = default)
+    {
+        if (int.TryParse(await cache.GetStringAsync(PackChangeKey(userId), ct), out var n)) return Math.Max(0, n);
+        // The change kept before 9 Dec 2026, worth ten times as many units now: moved once.
+        if (!int.TryParse(await cache.GetStringAsync(LegacyPackChangeKey(userId), ct), out var old) || old <= 0) return 0;
+        await SetPackChangeAsync(userId, old * TimesTen);
+        await cache.RemoveAsync(LegacyPackChangeKey(userId), ct);
+        return old * TimesTen;
+    }
 
     // No expiry: the change was paid for, like the packs it came from (which never expire).
     private Task SetPackChangeAsync(string userId, int units) =>
@@ -543,7 +566,8 @@ public sealed class ConnectorAllowance(
             return null;
         var cap = v.GetInt32();
         var used = await UsedTodayAsync(userId, ct);
-        var packBalance = plan.Slug == "free" ? Math.Max(0, await packs.BalanceAsync(userId, ct)) : 0;
+        // In daily credits: ten pack credits each since 9 Dec 2026 (OperationPacks.PerDailyAction).
+        var packBalance = plan.Slug == "free" ? Math.Max(0, await packs.BalanceAsync(userId, ct)) / OperationPacks.PerDailyAction : 0;
         return (plan.Slug, cap, used, Math.Max(0, cap - used), packBalance);
     }
 
@@ -602,7 +626,7 @@ public sealed class ConnectorAllowance(
         var now = DateTime.UtcNow;
         var fromPacks = Math.Min(s.Packs, Math.Max(0, credits - s.LeftToday));
         if (fromPacks > 0)
-            fromPacks = await packs.SpendAsync(userId, "import.pdf", fromPacks, ct);
+            fromPacks = await packs.SpendAsync(userId, "import.pdf", fromPacks * OperationPacks.PerDailyAction, ct) / OperationPacks.PerDailyAction;
         await CountAsync(DayKey(userId, now), s.Used, now, credits - fromPacks);
     }
 

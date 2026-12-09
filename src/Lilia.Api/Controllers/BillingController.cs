@@ -160,8 +160,10 @@ public class BillingController : ControllerBase
         if (string.IsNullOrEmpty(userId)) return Unauthorized();
         return Ok(new
         {
-            balance = await packs.BalanceAsync(userId, ct),
-            onSale = stripe.Value.IsConfigured && !string.IsNullOrEmpty(stripe.Value.OperationsPackPriceId),
+            // One pack for both since 9 Dec 2026 (the owner): the Ask Lilia credit packs pay for the connector too, and these
+            // older operation packs are no longer sold. The row shows what is left of them; the Ask packs show in their own.
+            balance = await packs.OperationBalanceAsync(userId, ct),
+            onSale = false,
             priceCents = stripe.Value.OperationsPackUnitCents,
             perPack = OperationPacks.PerPack,
             maxPacks = OperationPacks.MaxPacks,

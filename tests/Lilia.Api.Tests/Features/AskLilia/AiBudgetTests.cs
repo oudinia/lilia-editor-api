@@ -214,7 +214,7 @@ public class AiBudgetTests : IntegrationTestBase, IDisposable
     }
 
     [Fact]
-    public async Task Pro_has_500_credits_and_Pro_Plus_1500_with_Pro_s_models()
+    public async Task Pro_has_500_credits_and_Pro_Plus_800_with_Pro_s_models()
     {
         await using var db = CreateDbContext();
         var plans = await db.Plans.AsNoTracking().Where(p => p.Slug == "pro" || p.Slug == "pro_plus").ToDictionaryAsync(p => p.Slug);
@@ -222,7 +222,7 @@ public class AiBudgetTests : IntegrationTestBase, IDisposable
         Credits(plans["pro"]).Should().Be(500);
         plans["pro"].MonthlyPrice.Should().Be(10.99m);
         plans["pro"].YearlyPrice.Should().Be(99m);
-        Credits(plans["pro_plus"]).Should().Be(1500);
+        Credits(plans["pro_plus"]).Should().Be(800, "9 Dec 2026: 8× Free's 100");
         plans["pro_plus"].MonthlyPrice.Should().Be(19.99m);
         // Hidden (not listed, not sold) while Ask Lilia is "coming soon": the connector-first decision, 10 Nov 2026.
         plans["pro_plus"].IsActive.Should().BeFalse();

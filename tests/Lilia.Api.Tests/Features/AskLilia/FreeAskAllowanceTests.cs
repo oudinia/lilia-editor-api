@@ -17,13 +17,13 @@ using Xunit;
 namespace Lilia.Api.Tests.Features.AskLilia;
 
 /// <summary>
-/// Free's Ask Lilia allowance is 75 credits a month (the owner, 27 Nov 2026), a hard stop when
+/// Free's Ask Lilia allowance is 100 credits a month (the owner, 27 Nov 2026: 75; 100 since 9 Dec 2026), a hard stop when
 /// <c>AI:EnforceCredits</c> is on, with unused credits still rolling over. The model is scripted.
 /// An empty <c>AI:ComingSoonPlans</c> list, with <c>AI:ComingSoon</c> on, still means every plan.
 /// </summary>
 public class FreeAskAllowanceTests : IntegrationTestBase, IDisposable
 {
-    private const int FreeAllowance = 75;
+    private const int FreeAllowance = 100;
 
     private readonly ScriptedChatClient _chat = new();
     private readonly List<WebApplicationFactory<Program>> _factories = [];
@@ -132,7 +132,7 @@ public class FreeAskAllowanceTests : IntegrationTestBase, IDisposable
     }
 
     [Fact]
-    public async Task Free_stops_at_75_credits_and_the_next_ask_does_not_call_the_model()
+    public async Task Free_stops_at_100_credits_and_the_next_ask_does_not_call_the_model()
     {
         var under = NewId("under");
         var spent = NewId("spent");
@@ -155,13 +155,13 @@ public class FreeAskAllowanceTests : IntegrationTestBase, IDisposable
         json.GetProperty("locked").GetBoolean().Should().BeTrue();
         json.GetProperty("reason").GetString().Should().Be("over-budget");
         json.GetProperty("message").GetString().Should().Be("You've used all your AI credits for this period.");
-        _chat.Calls.Should().ContainSingle("the 75th credit already used is a hard stop: no further model call");
+        _chat.Calls.Should().ContainSingle("the 100th credit already used is a hard stop: no further model call");
     }
 
     [Fact]
-    public async Task Carried_credits_raise_the_hard_stop_to_75_plus_one_capped_month()
+    public async Task Carried_credits_raise_the_hard_stop_to_100_plus_one_capped_month()
     {
-        // Three quiet months still carry one allowance (AskRollover), so the stop is 75 + 75, not 75 + 225.
+        // Three quiet months still carry one allowance (AskRollover), so the stop is 100 + 100, not 100 + 300.
         const int carry = FreeAllowance;
         const int limit = FreeAllowance + carry;
         var joined = ThisMonth.AddMonths(-AskRollover.LookBackMonths);
@@ -178,14 +178,14 @@ public class FreeAskAllowanceTests : IntegrationTestBase, IDisposable
 
         var open = await Caller(under, comingSoon: true, comingSoonPlans: ["student"]).PostAsJsonAsync("/api/ai/ask", Ask("Is this clear?"));
         open.StatusCode.Should().Be(HttpStatusCode.OK, await open.Content.ReadAsStringAsync());
-        _chat.Calls.Should().ContainSingle("149 used is inside 75 plus the capped carry of 75");
+        _chat.Calls.Should().ContainSingle("199 used is inside 100 plus the capped carry of 100");
 
         var refused = await Caller(spent, comingSoon: true, comingSoonPlans: ["student"]).PostAsJsonAsync("/api/ai/ask", Ask("Is this clear?"));
         var body = await refused.Content.ReadAsStringAsync();
         refused.StatusCode.Should().Be(HttpStatusCode.Forbidden, body);
         JsonDocument.Parse(body).RootElement.GetProperty("message").GetString()
             .Should().Be("You've used all your AI credits for this period.");
-        _chat.Calls.Should().ContainSingle("the hard stop is 75 + the capped carry, and it does not call the model");
+        _chat.Calls.Should().ContainSingle("the hard stop is 100 + the capped carry, and it does not call the model");
     }
 
     [Fact]

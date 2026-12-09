@@ -18,7 +18,8 @@ namespace Lilia.Api.Tests.Features.Import;
 /// <summary>
 /// The owner's pricing for PDF and scan import (20 Nov 2026): Free gets 10 PDF pages a month, and every page read costs
 /// 10 credits (<c>Mathpix:CreditsPerPage</c>) from the connector's allowance: the day's first (Free 25, Pro 500), then
-/// packs on Free, as tool calls are counted. A scanned image is one page. Both limits are checked from the file before
+/// packs on Free, as tool calls are counted (ten pack credits for each since 9 Dec 2026,
+/// <c>OperationPacks.PerDailyAction</c>). A scanned image is one page. Both limits are checked from the file before
 /// anything reaches Mathpix, so a refused import costs nothing; the charge is Mathpix's own page count. The editor's
 /// upload and the connector charge the same.
 ///
@@ -291,10 +292,11 @@ public class PdfImportCreditsTests : IntegrationTestBase, IDisposable
         (await CreditsUsedTodayAsync(host, user)).Should().Be(20);
         (await PackBalanceAsync(user)).Should().Be(OperationPacks.PerPack, "the day's allowance went first");
 
-        // 10 credits with 5 left today: 5 from the day, 5 from the pack.
+        // 10 credits with 5 left today: 5 from the day, 5 from the pack, at ten pack credits each since 9 Dec 2026
+        // (OperationPacks.PerDailyAction): 50 pack credits.
         (await UploadAsync(author, Png, "IMAGE", "notes.png")).StatusCode.Should().Be(HttpStatusCode.OK);
         (await CreditsUsedTodayAsync(host, user)).Should().Be(25);
-        (await PackBalanceAsync(user)).Should().Be(OperationPacks.PerPack - 5);
+        (await PackBalanceAsync(user)).Should().Be(OperationPacks.PerPack - 5 * OperationPacks.PerDailyAction);
         (await PagesThisMonthAsync(user)).Should().Be(3);
     }
 
