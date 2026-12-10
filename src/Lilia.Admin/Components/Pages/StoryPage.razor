@@ -1,11 +1,14 @@
 @page "/users/{Id}/story"
 @inject AdminJourneys Journeys
+@inject AdminAskInsights AskInsights
 
 @* 30 Nov 2026 (the owner): a person's journey as a story, from the API's steps (user_steps) and the compile events: by
    day, then by visit, each line in plain words and Paris time, the silences said, the getting-started cards on top.
    Route templates only, never a document's text, a title, a prompt, an address or a compile's raw error.
    1 Dec 2026 (launch-bot #305): plain words ("visit", "Connected Claude"), one line for an app's first connection,
-   every card's time counted from sign-up, and a note when the cards' dates come from the account's records alone. *@
+   every card's time counted from sign-up, and a note when the cards' dates come from the account's records alone.
+   10 Dec 2026 (the owner): newest first by default (days, visits and lines), with a button for oldest first; prompt
+   insights beside the story on a desktop, behind a button on a phone (AskInsightsPanel: never a question's words). *@
 <PageTitle>Story · Lilia admin</PageTitle>
 <p><a href="users/@Uri.EscapeDataString(Id)" data-testid="admin-story-back">← Account</a></p>
 
@@ -35,6 +38,8 @@ else if (s is not null)
         @* 1 Dec 2026: the app path in one line (where from, connected, tools loaded, first tool call or none). *@
         <p class="story-path" data-testid="admin-story-connector-path"><strong>Through an app:</strong> @s.ConnectorPath</p>
     }
+    <div class="story-layout">
+    <div class="story-main">
     @* 1 Dec 2026 (launch-bot #305): with no steps, one explanation right under the cards, not a second message below
        that read as a contradiction. *@
     @if (s.Days.Count == 0)
@@ -43,29 +48,42 @@ else if (s is not null)
     }
     else
     {
-        <h2>Story, oldest first</h2>
+        <div class="story-order">
+            <h2>Story, @(newestFirst ? "newest first" : "oldest first")</h2>
+            <button type="button" class="btn-link" @onclick="() => newestFirst = !newestFirst" data-testid="admin-story-order">
+                @(newestFirst ? "Show oldest first" : "Show newest first")</button>
+        </div>
     }
-    @foreach (var day in s.Days)
+    @foreach (var day in Ordered(s.Days))
     {
         <section class="story-day" data-testid="admin-story-day">
             <h3>@Fmt.DayLong(day.Day)</h3>
-            @foreach (var session in day.Sessions)
+            @foreach (var session in Ordered(day.Sessions))
             {
-                @if (session.GapBefore is not null) { <p class="story-gap" data-testid="admin-story-gap">… @session.GapBefore</p> }
+                @if (!newestFirst && session.GapBefore is not null) { <p class="story-gap" data-testid="admin-story-gap">… @session.GapBefore</p> }
                 <div class="story-session" data-testid="admin-story-session" data-source="@session.Source">
                     <div class="story-head">
                         <span class="chip">@VisitName(session)</span>
-                        <span class="muted">@Fmt.Time(session.Start)–@Fmt.Time(session.End)</span>
+                        <span class="muted">@(newestFirst ? $"{Fmt.Time(session.End)}–{Fmt.Time(session.Start)}" : $"{Fmt.Time(session.Start)}–{Fmt.Time(session.End)}")</span>
                     </div>
                     <ul class="story-lines">
-                        @foreach (var line in session.Lines)
+                        @foreach (var line in Ordered(session.Lines))
                         {
                             <li class="@(line.Bad ? "bad" : "")" data-testid="admin-story-line" title="@line.Title">
-                                <time>@Fmt.Time(line.At)</time> <span>@line.Text</span>@if (line.Count > 1) { <span class="muted"> ×@(line.Count), until @Fmt.Time(line.Until!.Value)</span> }
+                                @if (newestFirst && line.Count > 1)
+                                {
+                                    <time>@Fmt.Time(line.Until!.Value)</time> <span>@line.Text</span><span class="muted"> ×@(line.Count), since @Fmt.Time(line.At)</span>
+                                }
+                                else
+                                {
+                                    <time>@Fmt.Time(line.At)</time> <span>@line.Text</span>@if (line.Count > 1) { <span class="muted"> ×@(line.Count), until @Fmt.Time(line.Until!.Value)</span> }
+                                }
                             </li>
                         }
                     </ul>
                 </div>
+                @* Newest first, the silence before a visit sits under it, between it and the older visit. *@
+                @if (newestFirst && session.GapBefore is not null) { <p class="story-gap" data-testid="admin-story-gap">… @Silence(session.GapBefore)</p> }
             }
         </section>
     }
@@ -83,18 +101,30 @@ else if (s is not null)
             </tbody>
         </table>
     }
+    </div>
+    <AskInsightsPanel I="@ask" />
+    </div>
 }
 
 @code {
     [Parameter] public string Id { get; set; } = "";
     private UserStory? s;
+    private AskInsights? ask;
     private bool loaded;
+    private bool newestFirst = true;
 
     protected override async Task OnParametersSetAsync()
     {
         s = await Journeys.StoryAsync(Id);
         loaded = true;
+        if (s is not null) ask = await AskInsights.LoadAsync(Id);
     }
+
+    private IEnumerable<T> Ordered<T>(IReadOnlyList<T> items) => newestFirst ? items.Reverse() : items;
+
+    /// <summary>"then nothing for 3 h" reads backwards newest first: "nothing for 3 h before this".</summary>
+    internal static string Silence(string gap) =>
+        (gap.StartsWith("then ", StringComparison.Ordinal) ? gap[5..] : gap) + " before this";
 
     private static string Counts(SummaryDay d) =>
         string.Join(", ", d.Kinds.Select(k => $"{k.Kind} ×{k.Count}" + (k.Errors > 0 ? $" ({k.Errors} failed)" : "")));

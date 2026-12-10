@@ -46,6 +46,7 @@ builder.Services.AddScoped<ImportReviews>();
 builder.Services.AddScoped<AdminEmails>();
 builder.Services.AddScoped<AdminActivity>();
 builder.Services.AddScoped<AdminPulse>();
+builder.Services.AddScoped<AdminAskInsights>();
 // Document structure (3 Dec 2026): each document's block types, counts, settings and red flags; never its text or title.
 builder.Services.AddScoped<AdminDocumentStructure>();
 

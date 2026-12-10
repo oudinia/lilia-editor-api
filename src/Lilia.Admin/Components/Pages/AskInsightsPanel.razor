@@ -1,0 +1,95 @@
+@* 10 Dec 2026 (the owner): insights on what a person asks Ask Lilia, beside their story, without GDPR issues. Facts about
+   the questions only (topic, size in words, files, model, whether the answer changed the document, failures, speed):
+   never the words of a question or an answer, never a conversation's title. On a phone it opens from a button; on a
+   desktop it is always open, in the column beside the story. *@
+<aside class="ask-ins" data-testid="admin-ask-insights">
+    <button type="button" class="ask-ins-toggle" @onclick="() => open = !open" aria-expanded="@(open ? "true" : "false")"
+            data-testid="admin-ask-insights-toggle">
+        <span>Prompt insights</span>
+        <span class="muted">@(I is null ? "…" : I.Questions == 0 ? "no question" : $"{I.Questions} question{(I.Questions == 1 ? "" : "s")}")</span>
+        <span class="ask-ins-chev">@(open ? "▴" : "▾")</span>
+    </button>
+    <div class="ask-ins-body @(open ? "open" : "")" data-testid="admin-ask-insights-body">
+        <h2>Prompt insights <span class="muted">Ask Lilia, last @(I?.Days ?? 30) days</span></h2>
+        <p class="ask-ins-note">Never the words of a question: only its topic, its length, the model, and what the answer did.</p>
+        @if (I is null)
+        {
+            <p class="muted">Loading…</p>
+        }
+        else if (I.Questions == 0 && I.Requests == 0)
+        {
+            <p class="muted" data-testid="admin-ask-insights-empty">No question to Ask Lilia in the last @I.Days days.</p>
+        }
+        else
+        {
+            <div class="ask-ins-figs">
+                <div><strong data-testid="admin-ask-questions">@I.Questions</strong><span>questions</span></div>
+                <div><strong>@I.Conversations</strong><span>conversations</span></div>
+                <div><strong data-testid="admin-ask-changed">@I.Changed</strong><span>changed the document</span></div>
+                <div><strong>@I.Credits</strong><span>credits spent</span></div>
+            </div>
+
+            @if (I.Topics.Count > 0)
+            {
+                <h3>What they ask about</h3>
+                <ul class="ask-ins-bars" data-testid="admin-ask-topics">
+                    @foreach (var t in I.Topics)
+                    {
+                        <li>
+                            <span class="lbl">@t.Label</span>
+                            <span class="bar"><span style="width:@Pct(t.Count, I.Topics[0].Count)%"></span></span>
+                            <span class="num">@t.Count</span>
+                        </li>
+                    }
+                </ul>
+            }
+
+            <h3>How they ask</h3>
+            <ul class="ask-ins-facts">
+                @if (I.MedianWords is { } mw)
+                {
+                    <li data-testid="admin-ask-size">Usually <strong>@mw word@(mw == 1 ? "" : "s")</strong> a question:
+                        @I.Short short (up to @AdminAskInsights.ShortUpTo), @I.Medium medium, @I.Long long (over @(AdminAskInsights.LongFrom - 1)).</li>
+                }
+                @if (I.WithFiles > 0) { <li>@I.WithFiles with a file or picture attached.</li> }
+                @if (I.Busiest >= 0) { <li>Most questions around <strong>@I.Busiest.ToString("00")h</strong> (Paris).</li> }
+                @if (I.Questions > 0)
+                {
+                    <li>@Pct(I.Changed, I.Questions)% of answers changed the document; the rest answered in the chat only.</li>
+                }
+            </ul>
+
+            <h3>How it went</h3>
+            <ul class="ask-ins-facts" data-testid="admin-ask-outcome">
+                <li>@I.Requests call@(I.Requests == 1 ? "" : "s") to the AI@(I.MedianSeconds is { } s ? $", a median {s:0.#} s to answer" : "").</li>
+                @if (I.Failed > 0) { <li class="bad">@I.Failed failed.</li> }
+                @if (I.Unfinished > 0) { <li class="bad">@I.Unfinished never finished (tab closed or cut off).</li> }
+                @if (I.Models.Count > 0) { <li>Models: @string.Join(", ", I.Models.Select(m => $"{m.Label} ×{m.Count}")).</li> }
+            </ul>
+
+            @if (I.Recent.Count > 0)
+            {
+                <h3>Latest questions <span class="muted">newest first</span></h3>
+                <ol class="ask-ins-list" data-testid="admin-ask-recent">
+                    @foreach (var q in I.Recent)
+                    {
+                        <li data-testid="admin-ask-question">
+                            <time>@Fmt.Day(q.At) @Fmt.Time(q.At)</time>
+                            <span class="chip @(q.Answered ? "" : "warn")">@q.Topic</span>
+                            <span class="muted">@q.Words word@(q.Words == 1 ? "" : "s")@(q.Files > 0 ? $" · {q.Files} file{(q.Files == 1 ? "" : "s")}" : "")@(q.Model is null ? "" : $" · {q.Model}")</span>
+                            @if (q.Answered) { <span class="@(q.Changed ? "ok" : "muted")">@(q.Changed ? "changed the document" : "answer only")</span> }
+                            @if (q.DocumentId is { } d) { <a href="documents/@d" data-testid="admin-ask-question-doc">document →</a> }
+                        </li>
+                    }
+                </ol>
+            }
+        }
+    </div>
+</aside>
+
+@code {
+    [Parameter] public AskInsights? I { get; set; }
+    private bool open;
+
+    private static int Pct(int n, int of) => of <= 0 ? 0 : (int)Math.Round(100.0 * n / of);
+}
