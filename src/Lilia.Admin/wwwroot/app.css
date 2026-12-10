@@ -66,14 +66,15 @@ h2 { font-size: 17px; line-height: 1.3; font-weight: 600; margin: 30px 0 10px; }
 
 /* Frame: a bar across the top with the pages in one row; on a phone, the brand, the page's name and a Menu button. */
 .side { position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--border); box-shadow: var(--shadow);
-        display: flex; align-items: center; gap: 4px 20px; padding: 0 24px; }
+        display: flex; align-items: flex-start; gap: 4px 20px; padding: 0 24px; }
 .topbar { display: flex; align-items: center; gap: 12px; min-height: 52px; }
 .brand { font-weight: 700; font-size: 16px; color: var(--ink); white-space: nowrap; }
 .brand:hover { text-decoration: none; }
 .here, .menu-button { display: none; }
-.menu { display: flex; flex: 1; align-items: center; gap: 4px 20px; min-width: 0; }
-.nav-links { display: flex; align-items: center; gap: 2px; }
-.nav-links a { color: var(--muted); padding: 8px 11px; border-radius: 6px; font-weight: 500; white-space: nowrap; }
+/* 10 Dec 2026: fifteen pages no longer fit one row at 1440 px (the links and Bugsink ran off the right edge): the row wraps. */
+.menu { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 20px; min-width: 0; padding: 8px 0; }
+.nav-links { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.nav-links a { color: var(--muted); padding: 8px 9px; border-radius: 6px; font-weight: 500; white-space: nowrap; }
 .nav-links a:hover { color: var(--ink); background: var(--surface-2); text-decoration: none; }
 .nav-links a.active { color: var(--accent); background: var(--accent-soft); }
 .side-foot { margin-left: auto; display: flex; align-items: center; gap: 4px 16px; font-size: 13px; min-width: 0; }
