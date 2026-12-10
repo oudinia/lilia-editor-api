@@ -188,6 +188,42 @@ public class StepCaptureTests
         recorder.Steps.Count(s => s.Kind == StepKinds.DocumentOpen).Should().Be(2);
     }
 
+    // 10 Dec 2026 (the admin's Pulse): a step names its document by id, from the document's own routes only.
+    [Fact]
+    public async Task A_step_carries_the_id_of_the_document_it_was_about()
+    {
+        var doc = Guid.NewGuid();
+        var opened = await Run(Request("GET", $"/api/documents/{doc}", "api/documents/{id:guid}", routeValues: new() { ["id"] = doc.ToString() }), 200);
+        opened.Single(s => s.Kind == StepKinds.DocumentOpen).DocumentId.Should().Be(doc);
+
+        var edited = await Run(Request("PUT", $"/api/documents/{doc}/blocks/{Guid.NewGuid()}", "api/documents/{docId:guid}/blocks/{id:guid}",
+            routeValues: new() { ["docId"] = doc.ToString(), ["id"] = Guid.NewGuid().ToString() }), 200);
+        edited.Single(s => s.Kind == StepKinds.EditorEdit).DocumentId.Should().Be(doc, "the block's own id is not the document's");
+
+        var failed = await Run(Request("POST", $"/api/latex/{doc}/pdf", "api/latex/{documentId:guid}/pdf", routeValues: new() { ["documentId"] = doc.ToString() }), 500);
+        failed.Single(s => s.Kind == StepKinds.Error).DocumentId.Should().Be(doc);
+
+        var other = await Run(Request("DELETE", $"/api/comments/{doc}", "api/comments/{id:guid}", routeValues: new() { ["id"] = doc.ToString() }), 404);
+        other.Single(s => s.Kind == StepKinds.Error).DocumentId.Should().BeNull("an id outside /api/documents/{id} is not a document's");
+    }
+
+    [Fact]
+    public void A_connector_call_names_its_document_from_the_documentId_argument_only()
+    {
+        var doc = Guid.NewGuid();
+        ConnectorSteps.DocumentOf(new ModelContextProtocol.Protocol.CallToolRequestParams
+        {
+            Name = "get_outline",
+            Arguments = new Dictionary<string, System.Text.Json.JsonElement> { ["documentId"] = System.Text.Json.JsonSerializer.SerializeToElement(doc.ToString()) },
+        }).Should().Be(doc);
+        ConnectorSteps.DocumentOf(new ModelContextProtocol.Protocol.CallToolRequestParams
+        {
+            Name = "create_document",
+            Arguments = new Dictionary<string, System.Text.Json.JsonElement> { ["title"] = System.Text.Json.JsonSerializer.SerializeToElement("My paper") },
+        }).Should().BeNull();
+        ConnectorSteps.DocumentOf(null).Should().BeNull();
+    }
+
     [Theory]
     [InlineData(500, true)]
     [InlineData(404, true)]

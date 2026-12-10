@@ -76,14 +76,15 @@ public sealed class StepCaptureMiddleware(RequestDelegate next, ILogger<StepCapt
             if (mcp && status == 405) return;
             if (status == 403 && template is not null && template.EndsWith("/summary", StringComparison.Ordinal)) return;
             var route = template ?? "(no route)";
+            var failedDoc = DocumentId(http, template);
             if (!coalescer.Allow($"error|{info.UserId}|{info.SessionId}|{route}|{status}", ErrorWindow)) return;
             steps.Record(new StepEntry(info.UserId, StepKinds.Error, route, status, ms, step?.Kind ?? (mcp ? StepKinds.ConnectorCall : null),
-                info.Source, info.SessionId));
+                info.Source, info.SessionId, DocumentId: failedDoc));
             return;
         }
         if (mcp || step is not { } s) return;
 
-        var doc = DocumentId(http);
+        var doc = DocumentId(http, template);
         var window = s.Kind switch
         {
             StepKinds.EditorEdit => EditWindow,
@@ -92,15 +93,21 @@ public sealed class StepCaptureMiddleware(RequestDelegate next, ILogger<StepCapt
             _ => TimeSpan.Zero,
         };
         if (window > TimeSpan.Zero && !coalescer.Allow($"{s.Kind}|{info.UserId}|{info.SessionId}|{doc}", window)) return;
-        steps.Record(new StepEntry(info.UserId, s.Kind, template, status, ms, s.Detail, info.Source, info.SessionId));
+        steps.Record(new StepEntry(info.UserId, s.Kind, template, status, ms, s.Detail, info.Source, info.SessionId, DocumentId: doc));
     }
 
-    /// <summary>The document a request is about, for coalescing only (never stored).</summary>
-    private static string? DocumentId(HttpContext http)
+    /// <summary>
+    /// The document a request is about: for coalescing, and stored with the step since 10 Dec 2026 (the admin's Pulse,
+    /// the owner: "active document and user per date and hour"). A route value named <c>docId</c> or
+    /// <c>documentId</c>, or <c>id</c> under <c>/api/documents/{id}</c> (elsewhere an <c>id</c> is something else).
+    /// </summary>
+    internal static Guid? DocumentId(HttpContext http, string? template)
     {
         var values = http.Request.RouteValues;
-        foreach (var name in new[] { "docId", "documentId", "id" })
-            if (values.TryGetValue(name, out var v) && v is not null) return v.ToString();
+        foreach (var name in new[] { "docId", "documentId" })
+            if (values.TryGetValue(name, out var v) && Guid.TryParse(v?.ToString(), out var g)) return g;
+        if (template is not null && template.StartsWith("/api/documents/{id}", StringComparison.Ordinal)
+            && values.TryGetValue("id", out var id) && Guid.TryParse(id?.ToString(), out var d)) return d;
         return null;
     }
 }

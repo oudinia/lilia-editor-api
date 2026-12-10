@@ -38,6 +38,13 @@ public class UserStep
 
     /// <summary>At most 200 characters, never personal.</summary>
     public string? Detail { get; set; }
+
+    /// <summary>
+    /// The document the step was about, when there is one (10 Dec 2026, the owner: the admin's Pulse shows "active
+    /// document and user per date and hour"): its id only, never its title or content. From the route
+    /// (<c>/api/documents/{id}…</c>) or a connector call's <c>documentId</c> argument.
+    /// </summary>
+    public Guid? DocumentId { get; set; }
 }
 
 /// <summary>

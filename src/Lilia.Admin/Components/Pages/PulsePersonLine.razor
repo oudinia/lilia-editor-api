@@ -1,0 +1,14 @@
+@* One person in the Pulse (10 Dec 2026): who, their latest action and when, how many steps, the documents they touched. *@
+<li class="pulse-person" data-testid="admin-pulse-person" data-test="@Person.Test">
+    <a href="users/@Uri.EscapeDataString(Person.UserId)" class="pulse-who" data-testid="admin-pulse-account">@Person.Who</a>@if (Person.Test) { <span class="chip test">test</span> }
+    <span class="pulse-what"><span class="muted">@Fmt.Time(Person.LastAt)</span> @Person.LastWhat <span class="muted">· @Person.LastSource@(Person.Steps > 1 ? $" · {Person.Steps} steps" : "")</span></span>
+    @foreach (var d in Person.Documents.Take(6))
+    {
+        <a class="chip mono" href="documents/@d" title="Open the block view of document @d" data-testid="admin-pulse-doc">@d.ToString()[..8]</a>
+    }
+    @if (Person.Documents.Count > 6) { <span class="muted">+@(Person.Documents.Count - 6)</span> }
+</li>
+
+@code {
+    [Parameter, EditorRequired] public PulsePerson Person { get; set; } = default!;
+}

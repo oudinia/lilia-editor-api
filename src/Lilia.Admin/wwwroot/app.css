@@ -284,3 +284,33 @@ label.check { display: inline-flex; align-items: center; gap: 8px; cursor: point
 .watch-card { margin: 0 0 16px; padding: 12px 14px; border: 1px solid var(--warn); background: var(--warn-soft); border-radius: 8px; }
 .watch-card h2 { margin: 0 0 6px; font-size: 15px; }
 .watch-card p { margin: 6px 0 0; }
+
+/* The Pulse (10 Dec 2026): a day-by-hour grid, then each hour's people, latest action and documents. */
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); padding: 12px 16px; margin: 0 0 12px; }
+.panel h2, .panel h3 { margin: 0 0 8px; font-size: 15px; }
+.panel h2 .muted, .panel h3 .muted { font-weight: 400; font-size: 13px; margin-left: 6px; }
+.pulse-now { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+.pulse-grid-wrap { overflow-x: auto; margin: 6px 0 4px; }
+table.pulse-grid { display: table; border-collapse: separate; border-spacing: 3px; background: var(--surface); width: auto; font-size: 12px; }
+.pulse-grid th, .pulse-grid td { padding: 0; background: none; border: 0; text-align: center; }
+.pulse-grid tbody th { text-align: right; padding-right: 8px; white-space: nowrap; font-weight: 500; }
+.pulse-grid thead th { font-weight: 500; height: 18px; }
+.pulse-grid tbody tr:hover { background: none; }
+.pulse-cell { width: 28px; height: 24px; padding: 0; border-radius: 4px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+              border: 1px solid transparent; color: var(--ink); background: var(--surface-2); }
+.pulse-cell:disabled { cursor: default; color: transparent; }
+.pulse-cell.l1 { background: color-mix(in srgb, var(--accent) 22%, var(--surface)); }
+.pulse-cell.l2 { background: color-mix(in srgb, var(--accent) 42%, var(--surface)); }
+.pulse-cell.l3 { background: color-mix(in srgb, var(--accent) 65%, var(--surface)); color: var(--accent-ink); }
+.pulse-cell.l4 { background: var(--accent); color: var(--accent-ink); }
+.pulse-cell:not(:disabled):hover { border-color: var(--ink); }
+.pulse-cell.sel { outline: 2px solid var(--ink); outline-offset: 1px; }
+.pulse-legend { font-size: 13px; margin: 0 0 14px; }
+.pulse-day { font-size: 16px; margin: 20px 0 8px; }
+.pulse-people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.pulse-person { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.pulse-who { font-weight: 600; }
+.pulse-person .chip { margin-left: 0; }
+.chip.mono { font-family: var(--mono); font-weight: 500; }
+.pulse-saved { margin: 8px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 14px; }
+.pulse-saved-item .chip { margin-left: 0; margin-right: 4px; }

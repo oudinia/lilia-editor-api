@@ -17,7 +17,8 @@ public interface IUserSteps
 /// <summary>
 /// One step to record. <paramref name="Source"/> and <paramref name="SessionId"/> come from the current request when
 /// left out (or <c>server</c> outside one). <paramref name="OnlyIfFirst"/>: written only when the person has no step
-/// of this kind with this detail yet (a connector connected).
+/// of this kind with this detail yet (a connector connected). <paramref name="DocumentId"/>: the document the step was
+/// about (10 Dec 2026, the admin's Pulse), its id only.
 /// </summary>
 public sealed record StepEntry(
     string UserId,
@@ -28,7 +29,8 @@ public sealed record StepEntry(
     string? Detail = null,
     string? Source = null,
     string? SessionId = null,
-    bool OnlyIfFirst = false);
+    bool OnlyIfFirst = false,
+    Guid? DocumentId = null);
 
 /// <summary>The step kinds: short codes the admin's story reads.</summary>
 public static class StepKinds

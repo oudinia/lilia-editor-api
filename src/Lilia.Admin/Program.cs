@@ -45,6 +45,7 @@ builder.Services.AddScoped<ImportReviews>();
 // Emails sent (3 Dec 2026): read-only from email_log, which the API's email gateway writes.
 builder.Services.AddScoped<AdminEmails>();
 builder.Services.AddScoped<AdminActivity>();
+builder.Services.AddScoped<AdminPulse>();
 // Document structure (3 Dec 2026): each document's block types, counts, settings and red flags; never its text or title.
 builder.Services.AddScoped<AdminDocumentStructure>();
 
