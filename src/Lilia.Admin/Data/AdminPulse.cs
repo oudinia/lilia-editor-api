@@ -7,7 +7,11 @@ namespace Lilia.Admin.Data;
 /// <summary>One person in one hour: their latest step, how many, and the documents they touched (ids only).</summary>
 public sealed record PulsePerson(
     string UserId, string Who, bool Test, DateTime LastAt, string LastWhat, string LastSource, int Steps, IReadOnlyList<Guid> Documents,
-    string LastKind = "", IReadOnlyList<string>? Kinds = null);
+    string LastKind = "", IReadOnlyList<string>? Kinds = null, IReadOnlyList<PulseStep>? StepList = null);
+
+/// <summary>One step of a person's hour, for the row opened in the Pulse (10 Dec 2026, the owner: "clickable to go to
+/// details on his operations"): when, what in plain words, from where, and its document's id.</summary>
+public sealed record PulseStep(DateTime At, string Kind, string What, string Source, Guid? DocumentId);
 
 /// <summary>A document saved in an hour, by its row's last change (it holds only the latest one), with its owner.</summary>
 public sealed record PulseDocument(Guid Id, DateTime At, string OwnerId, string Owner, bool Test);
@@ -20,7 +24,8 @@ public sealed record PulseCell(DateOnly Day, int Hour, int People, int Steps, IR
 
 public sealed record PulseView(
     IReadOnlyList<DateOnly> Days, IReadOnlyDictionary<(DateOnly Day, int Hour), PulseCell> Cells, IReadOnlyList<PulseHour> Hours,
-    IReadOnlyList<PulsePerson> Now, int Steps, int People, bool Capped);
+    IReadOnlyList<PulsePerson> Now, int Steps, int People, bool Capped,
+    IReadOnlyDictionary<DateOnly, int>? DayPeople = null);
 
 /// <summary>The colour family of a step kind, for the Pulse's squares (10 Dec 2026).</summary>
 public static class PulseKinds
@@ -50,6 +55,11 @@ public sealed class AdminPulse(IDbContextFactory<LiliaDbContext> factory, TimePr
 {
     /// <summary>Most steps read for one view; above it the oldest hours are left out (and the page says so).</summary>
     public const int MaxSteps = 50_000;
+
+    /// <summary>Most steps listed when a person's row is opened (their newest).</summary>
+    public const int MaxStepsShown = 60;
+
+    private sealed record Step(DateTime At, string UserId, string Kind, string Source, string? Detail, Guid? DocumentId, (DateOnly Day, int Hour) Slot, bool Test);
 
     /// <summary>"Right now": a step within this many minutes.</summary>
     public static readonly TimeSpan NowWindow = TimeSpan.FromMinutes(15);
@@ -92,7 +102,7 @@ public sealed class AdminPulse(IDbContextFactory<LiliaDbContext> factory, TimePr
         }
 
         var kept = steps
-            .Select(s => new { s.At, s.UserId, s.Kind, s.Source, s.Detail, s.DocumentId, Slot = Slot(s.At), Test = testIds.Contains(s.UserId) })
+            .Select(s => new Step(s.At, s.UserId, s.Kind, s.Source, s.Detail, s.DocumentId, Slot(s.At), testIds.Contains(s.UserId)))
             .Where(s => s.Slot.Day >= firstDay && (includeTest || !s.Test))
             .ToList();
         var savedKept = saved
@@ -101,17 +111,20 @@ public sealed class AdminPulse(IDbContextFactory<LiliaDbContext> factory, TimePr
             .ToList();
 
         // Steps come newest first, so each group's first step is the person's latest in that hour.
+        PulsePerson Person(string userId, IReadOnlyList<Step> mine)
+        {
+            var last = mine[0];
+            var list = mine.Take(MaxStepsShown).Reverse()
+                .Select(s => new PulseStep(s.At, s.Kind, AdminActivity.What(s.Kind, s.Detail), s.Source, s.DocumentId)).ToList();
+            return new PulsePerson(userId, Who(userId), last.Test, last.At, AdminActivity.What(last.Kind, last.Detail), last.Source,
+                mine.Count, mine.Where(s => s.DocumentId is not null).Select(s => s.DocumentId!.Value).Distinct().ToList(),
+                last.Kind, mine.Select(s => s.Kind).Reverse().ToList(), list);
+        }
         var hours = kept.GroupBy(s => s.Slot)
             .Select(h => new
             {
                 h.Key,
-                People = h.GroupBy(s => s.UserId).Select(p =>
-                {
-                    var last = p.First();
-                    return new PulsePerson(p.Key, Who(p.Key), last.Test, last.At, AdminActivity.What(last.Kind, last.Detail), last.Source,
-                        p.Count(), p.Where(s => s.DocumentId is not null).Select(s => s.DocumentId!.Value).Distinct().ToList(),
-                        last.Kind, p.Select(s => s.Kind).Reverse().ToList());
-                }).OrderByDescending(p => p.LastAt).ToList(),
+                People = h.GroupBy(s => s.UserId).Select(p => Person(p.Key, p.ToList())).OrderByDescending(p => p.LastAt).ToList(),
             })
             .ToDictionary(h => h.Key, h => h.People);
         var savedBySlot = savedKept.GroupBy(d => Slot(d.At)).ToDictionary(g => g.Key, g => (IReadOnlyList<PulseDocument>)g.ToList());
@@ -126,15 +139,11 @@ public sealed class AdminPulse(IDbContextFactory<LiliaDbContext> factory, TimePr
         var cells = hours.ToDictionary(h => h.Key,
             h => new PulseCell(h.Key.Day, h.Key.Hour, h.Value.Count, h.Value.Sum(p => p.Steps), h.Value.Select(p => p.Who).ToList()));
 
-        var nowPeople = kept.Where(s => now - s.At <= NowWindow).GroupBy(s => s.UserId).Select(p =>
-        {
-            var last = p.First();
-            return new PulsePerson(p.Key, Who(p.Key), last.Test, last.At, AdminActivity.What(last.Kind, last.Detail), last.Source,
-                p.Count(), p.Where(s => s.DocumentId is not null).Select(s => s.DocumentId!.Value).Distinct().ToList(),
-                last.Kind, p.Select(s => s.Kind).Reverse().ToList());
-        }).OrderByDescending(p => p.LastAt).ToList();
+        var nowPeople = kept.Where(s => now - s.At <= NowWindow).GroupBy(s => s.UserId)
+            .Select(p => Person(p.Key, p.ToList())).OrderByDescending(p => p.LastAt).ToList();
+        var dayPeople = kept.GroupBy(s => s.Slot.Day).ToDictionary(g => g.Key, g => g.Select(s => s.UserId).Distinct().Count());
 
         var dayList = Enumerable.Range(0, days).Select(i => today.AddDays(-i)).ToList();
-        return new PulseView(dayList, cells, hourList, nowPeople, kept.Count, kept.Select(s => s.UserId).Distinct().Count(), capped);
+        return new PulseView(dayList, cells, hourList, nowPeople, kept.Count, kept.Select(s => s.UserId).Distinct().Count(), capped, dayPeople);
     }
 }

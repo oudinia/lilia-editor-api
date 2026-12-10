@@ -1,34 +1,66 @@
 @* One person in the Pulse (10 Dec 2026; redrawn the same day, the owner: "a better looking log … i like the diagram with
-   squares"): a badge, who and when, the latest action in its colour, one small square per step of the hour (oldest
-   first, coloured like the legend), and the documents touched. *@
-<li class="tl-person" data-testid="admin-pulse-person" data-test="@Person.Test">
-    <span class="tl-badge" style="--hue:@Hue" aria-hidden="true">@Initial</span>
-    <div class="tl-main">
-        <div class="tl-who-line">
-            <a href="users/@Uri.EscapeDataString(Person.UserId)" class="tl-who" data-testid="admin-pulse-account">@Person.Who</a>
-            @if (Person.Test) { <span class="chip test">test</span> }
+   squares"; then "I need the element to be clickable to go to details on his operations for each user"): the whole row
+   opens the person's steps of that hour (time, action, where from, document), with links to their story and account. *@
+<li class="tl-person @(open ? "open" : "")" data-testid="admin-pulse-person" data-test="@Person.Test">
+    <button type="button" class="tl-row" aria-expanded="@(open ? "true" : "false")" @onclick="() => open = !open" data-testid="admin-pulse-person-toggle">
+        <span class="tl-badge" style="--hue:@Hue" aria-hidden="true">@Initial</span>
+        <span class="tl-main">
+            <span class="tl-who-line">
+                <span class="tl-who" data-testid="admin-pulse-account">@Person.Who</span>
+                @if (Person.Test) { <span class="chip test">test</span> }
+            </span>
+            <span class="tl-what-line">
+                <span class="tl-at">@Fmt.Time(Person.LastAt)</span>
+                <span class="tl-kind k-@PulseKinds.Family(Person.LastKind)">@Person.LastWhat</span>
+                <span class="muted">@Person.LastSource</span>
+            </span>
+        </span>
+        <span class="tl-steps" data-testid="admin-pulse-steps">
+            <span class="tl-squares">@foreach (var k in Kinds.TakeLast(MaxSquares)) { <span class="sq k-@PulseKinds.Family(k)"></span> }</span>
+            <span class="tl-count">@Person.Steps @(Person.Steps == 1 ? "step" : "steps")</span>
+        </span>
+        <span class="tl-chevron" aria-hidden="true">›</span>
+    </button>
+    @if (Person.Documents.Count > 0 && !open)
+    {
+        <div class="tl-docs">
+            @foreach (var d in Person.Documents.Take(4))
+            {
+                <a class="doc" href="documents/@d" title="Open the block view of document @d" data-testid="admin-pulse-doc">@d.ToString()[..8]</a>
+            }
+            @if (Person.Documents.Count > 4) { <span class="muted">+@(Person.Documents.Count - 4)</span> }
         </div>
-        <div class="tl-what-line">
-            <span class="tl-at">@Fmt.Time(Person.LastAt)</span>
-            <span class="tl-kind k-@PulseKinds.Family(Person.LastKind)">@Person.LastWhat</span>
-            <span class="muted">@Person.LastSource</span>
+    }
+    @if (open)
+    {
+        <div class="tl-detail" data-testid="admin-pulse-detail">
+            <ol class="tl-steplist">
+                @foreach (var s in Person.StepList ?? [])
+                {
+                    <li data-testid="admin-pulse-step">
+                        <span class="sq k-@PulseKinds.Family(s.Kind)"></span>
+                        <span class="tl-at">@Fmt.Time(s.At)</span>
+                        <span class="tl-kind k-@PulseKinds.Family(s.Kind)">@s.What</span>
+                        <span class="muted">@s.Source</span>
+                        @if (s.DocumentId is { } d) { <a class="doc" href="documents/@d" data-testid="admin-pulse-doc">@d.ToString()[..8]</a> }
+                    </li>
+                }
+            </ol>
+            @if (Person.Steps > (Person.StepList?.Count ?? 0))
+            {
+                <p class="muted tl-more">The newest @Person.StepList?.Count of @Person.Steps steps in this hour.</p>
+            }
+            <p class="tl-links">
+                <a href="users/@Uri.EscapeDataString(Person.UserId)/story" class="go-link" data-testid="admin-pulse-story">Full story →</a>
+                <a href="users/@Uri.EscapeDataString(Person.UserId)" class="go-link" data-testid="admin-pulse-user">Account →</a>
+            </p>
         </div>
-    </div>
-    <div class="tl-steps" title="@Person.Steps @(Person.Steps == 1 ? "step" : "steps") in this hour" data-testid="admin-pulse-steps">
-        @foreach (var k in Kinds.TakeLast(MaxSquares)) { <span class="sq k-@PulseKinds.Family(k)"></span> }
-        <span class="tl-count">@(Person.Steps > MaxSquares ? $"+{Person.Steps - MaxSquares}" : "")</span>
-    </div>
-    <div class="tl-docs">
-        @foreach (var d in Person.Documents.Take(4))
-        {
-            <a class="doc" href="documents/@d" title="Open the block view of document @d" data-testid="admin-pulse-doc">@d.ToString()[..8]</a>
-        }
-        @if (Person.Documents.Count > 4) { <span class="muted">+@(Person.Documents.Count - 4)</span> }
-    </div>
+    }
 </li>
 
 @code {
     private const int MaxSquares = 16;
+    private bool open;
 
     [Parameter, EditorRequired] public PulsePerson Person { get; set; } = default!;
 

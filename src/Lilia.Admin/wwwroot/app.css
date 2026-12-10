@@ -302,6 +302,29 @@ table.pulse-grid { display: table; table-layout: fixed; width: 100%; border-coll
 .pulse-grid .d-short { display: none; }
 .pulse-cell { display: block; width: 100%; aspect-ratio: 6 / 5; min-height: 0; padding: 0; border-radius: 4px; font-size: 11px; font-weight: 600;
               font-variant-numeric: tabular-nums; line-height: 1; border: 1px solid transparent; color: var(--ink); background: var(--surface-2); }
+.pulse-days, .lg-days { display: none; }
+.pulse-days { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
+.pd-day { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.pd-day + .pd-day { border-top: 1px solid var(--border); }
+.pd-day.empty { padding: 6px 12px; flex-direction: row; }
+.pd-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; width: 100%; }
+.pd-name { font-weight: 600; }
+.pd-day.empty .pd-name, .pd-day.empty .pd-total { color: var(--muted); font-weight: 400; font-size: 13.5px; }
+.pd-total { font-size: 14px; font-variant-numeric: tabular-nums; }
+.pd-hours { display: flex; flex-wrap: wrap; gap: 6px; }
+.pd-hour { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 9px; border-radius: 7px; font-size: 13px; border: 1px solid transparent; }
+.pd-hour .pd-h { font: 500 12px var(--mono); }
+.pd-hour .pd-n { font-weight: 700; font-variant-numeric: tabular-nums; }
+.pd-hour.l1 { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }
+.pd-hour.l2 { background: color-mix(in srgb, var(--accent) 36%, var(--surface)); }
+.pd-hour.l3 { background: color-mix(in srgb, var(--accent) 65%, var(--surface)); color: var(--accent-ink); }
+.pd-hour.l4 { background: var(--accent); color: var(--accent-ink); }
+.pd-hour.sel { outline: 2px solid var(--ink); outline-offset: 1px; }
+@container (max-width: 640px) {
+  table.pulse-grid, .lg-grid { display: none; }
+  .pulse-days, .lg-days { display: block; }
+  .pulse-days { display: block; }
+}
 @container (max-width: 640px) {
   table.pulse-grid { border-spacing: 2px; font-size: 11px; }
   .pulse-grid th.pg-day { width: 50px; padding-right: 5px; }
@@ -341,14 +364,19 @@ table.pulse-grid { display: table; table-layout: fixed; width: 100%; border-coll
 .tl-body { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); padding: 4px 0; min-width: 0; }
 .tl-people { list-style: none; margin: 0; padding: 0; }
 .pulse-now .tl-people { margin: 0 -16px -4px; }
-.tl-person { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-areas: "badge main steps" "badge docs docs";
-             gap: 2px 12px; align-items: center; padding: 8px 14px; }
+.tl-person { display: block; }
 .tl-person + .tl-person { border-top: 1px solid var(--border); }
-.tl-person:hover { background: var(--surface-2); }
+.tl-row { all: unset; box-sizing: border-box; width: 100%; cursor: pointer; display: grid; grid-template-columns: 32px minmax(0, 1fr) auto 14px;
+          grid-template-areas: "badge main steps chev"; gap: 2px 12px; align-items: center; padding: 8px 14px; }
+.tl-row:hover, .tl-person.open .tl-row { background: var(--surface-2); }
+.tl-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.tl-chevron { grid-area: chev; color: var(--muted); font-size: 18px; transition: transform .15s; }
+.tl-person.open .tl-chevron { transform: rotate(90deg); }
 .tl-badge { grid-area: badge; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 14px;
             color: hsl(var(--hue) 60% 30%); background: hsl(var(--hue) 70% 90%); align-self: start; }
 @media (prefers-color-scheme: dark) { .tl-badge { color: hsl(var(--hue) 70% 85%); background: hsl(var(--hue) 35% 25%); } }
-.tl-main { grid-area: main; min-width: 0; }
+.tl-main { grid-area: main; min-width: 0; display: block; }
+.tl-who-line, .tl-what-line { display: flex; }
 .tl-who-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .tl-who { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tl-who-line .chip { margin-left: 0; }
@@ -356,9 +384,15 @@ table.pulse-grid { display: table; table-layout: fixed; width: 100%; border-coll
 .tl-at { font: 500 12.5px var(--mono); color: var(--muted); }
 .tl-kind { font-weight: 500; }
 .tl-kind.k-write { color: var(--k-write); } .tl-kind.k-out { color: var(--k-out); } .tl-kind.k-ai { color: var(--k-ai); } .tl-kind.k-err { color: var(--k-err); }
-.tl-steps { grid-area: steps; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 3px; max-width: 150px; }
+.tl-steps { grid-area: steps; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.tl-squares { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 3px; max-width: 150px; }
 .tl-count { font-size: 11.5px; color: var(--muted); margin-left: 2px; }
-.tl-docs { grid-area: docs; display: flex; flex-wrap: wrap; gap: 4px; }
+.tl-docs { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 14px 8px 58px; margin-top: -4px; }
+.tl-detail { padding: 4px 14px 12px 58px; background: var(--surface-2); }
+.tl-steplist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; font-size: 14px; }
+.tl-steplist li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.tl-more { font-size: 13px; margin: 8px 0 0; }
+.tl-links { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 10px 0 0; font-weight: 600; }
 .tl-docs:empty { display: none; }
 .doc { font: 500 12px var(--mono); padding: 1px 7px; border-radius: 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--ink); }
 .doc::before { content: "▤ "; color: var(--muted); }
@@ -371,7 +405,9 @@ table.pulse-grid { display: table; table-layout: fixed; width: 100%; border-coll
 @media (max-width: 640px) {
   .tl::before { left: 21px; }
   .tl-hour { grid-template-columns: 44px 1fr; gap: 8px; }
-  .tl-person { grid-template-columns: 28px minmax(0, 1fr); grid-template-areas: "badge main" "badge steps" "badge docs"; padding: 8px 10px; }
+  .tl-row { grid-template-columns: 28px minmax(0, 1fr) 12px; grid-template-areas: "badge main chev" "badge steps chev"; padding: 8px 10px; gap: 4px 10px; }
   .tl-badge { width: 28px; height: 28px; font-size: 13px; }
-  .tl-steps { justify-content: flex-start; max-width: none; }
+  .tl-steps { flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; }
+  .tl-squares { justify-content: flex-start; max-width: none; }
+  .tl-docs, .tl-detail { padding-left: 48px; padding-right: 10px; }
 }
