@@ -1,0 +1,15 @@
+\documentclass{article}
+\usepackage{tikz}
+\begin{document}
+\begin{tikzpicture}
+  % two small circles of radius 0.7, centred 1.4 from the origin
+  \draw [ultra thick] (0:1.4)  circle [radius=0.7];
+  \draw [ultra thick] (60:1.4) circle [radius=0.7];
+  % inner and outer arcs: an arc starts at a point ON the arc, not at its centre
+  \draw [ultra thick] (-30:0.7) arc [radius=0.7, start angle=-30, end angle=90];
+  \draw [ultra thick] (-30:2.1) arc [radius=2.1, start angle=-30, end angle=90];
+  % the two rays of the 60-degree sector
+  \draw [thick] (0:0) -- (0:2.1);
+  \draw [thick] (0:0) -- (60:2.1);
+\end{tikzpicture}
+\end{document}

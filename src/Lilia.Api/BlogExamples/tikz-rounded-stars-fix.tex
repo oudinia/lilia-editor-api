@@ -1,0 +1,12 @@
+\documentclass[dvipsnames]{article}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric}
+\begin{document}
+\begin{tikzpicture}[
+  mystar/.style={shape=star, star points=4, star point ratio=2.1,
+                 minimum size=#1, rounded corners=#1/20}]
+  \node[fill=Purple, mystar=7.5cm] at (0,0)  {};
+  \node[fill=Purple, mystar=3cm]   at (-3,3) {};
+  \node[fill=Purple, mystar=1cm]   at (-1,5) {};
+\end{tikzpicture}
+\end{document}

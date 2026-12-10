@@ -1,0 +1,14 @@
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+Each word-long variable is one unit, written with \verb|\mathit|:
+\begin{equation}
+  \begin{split}
+    \mathit{Risk}_{i,t} = c &+ \alpha\,\mathit{Risk}_{i,t-1}
+       + \beta_{1}\,\mathit{CEO\_PC}_{i,t} \\
+    &+ \beta_{2}\,\mathit{BR\_ind}_{i,t} + \beta_{k} Z_{i,t} + \epsilon_{i,t}
+  \end{split}
+\end{equation}
+Compare the letters run together as a product, $Risk$, with the
+word as one name, $\mathit{Risk}$, or upright, $\mathrm{Risk}$.
+\end{document}

@@ -48,5 +48,95 @@
     "slug": "beamer-tikz-visible-on",
     "title": "The same figure, with visible on and item overlays",
     "post": "latex-beamer-tikz-overlays"
+  },
+  {
+    "slug": "siunitx-qty-before",
+    "title": "siunitx: a full stop read as the unit of qty",
+    "post": "latex-siunitx-num-vs-qty"
+  },
+  {
+    "slug": "siunitx-qty-fix",
+    "title": "siunitx: num for numbers, qty for quantities",
+    "post": "latex-siunitx-num-vs-qty"
+  },
+  {
+    "slug": "tikz-rounded-stars-before",
+    "title": "A TikZ star built from straight segments",
+    "post": "latex-tikz-rounded-stars"
+  },
+  {
+    "slug": "tikz-rounded-stars-fix",
+    "title": "Rounded TikZ stars with the star shape",
+    "post": "latex-tikz-rounded-stars"
+  },
+  {
+    "slug": "tikz-tangent-circles-before",
+    "title": "Tangent circles drawn from Cartesian plots",
+    "post": "latex-tikz-tangent-circles"
+  },
+  {
+    "slug": "tikz-tangent-circles-fix",
+    "title": "Tangent circles and arcs with polar coordinates",
+    "post": "latex-tikz-tangent-circles"
+  },
+  {
+    "slug": "math-word-variables-fix",
+    "title": "Word-long variable names with mathit",
+    "post": "latex-math-word-variable-names"
+  },
+  {
+    "slug": "nicematrix-block-matrix-before",
+    "title": "A block matrix with nested matrix and vline",
+    "post": "latex-nicematrix-block-matrix"
+  },
+  {
+    "slug": "nicematrix-block-matrix-fix",
+    "title": "A block matrix with nicematrix",
+    "post": "latex-nicematrix-block-matrix"
+  },
+  {
+    "slug": "tikz-halftone-spiral-fix",
+    "title": "A halftone spiral of dots in TikZ (11 rings)",
+    "post": "latex-tikz-halftone-spiral"
+  },
+  {
+    "slug": "pgfplots-sin-degrees-before",
+    "title": "PGFPlots sin read in degrees: a nearly flat curve",
+    "post": "latex-pgfplots-sin-degrees"
+  },
+  {
+    "slug": "pgfplots-sin-degrees-fix",
+    "title": "PGFPlots sin with deg(): the curve oscillates",
+    "post": "latex-pgfplots-sin-degrees"
+  },
+  {
+    "slug": "xrightarrow-spacing-before",
+    "title": "Framed xRightarrow labels: the gap below",
+    "post": "latex-xrightarrow-label-spacing"
+  },
+  {
+    "slug": "xrightarrow-spacing-fix",
+    "title": "xRightarrow with the lower label raised",
+    "post": "latex-xrightarrow-label-spacing"
+  },
+  {
+    "slug": "siunitx-bcancel-before",
+    "title": "siunitx: bcancel turns the unit into a fraction",
+    "post": "latex-siunitx-bcancel-units"
+  },
+  {
+    "slug": "siunitx-bcancel-fix",
+    "title": "siunitx: cancel drawn as bcancel, power form kept",
+    "post": "latex-siunitx-bcancel-units"
+  },
+  {
+    "slug": "tikz-looped-arrows-before",
+    "title": "A TikZ loop arrow traced twice over itself",
+    "post": "latex-tikz-looped-arrows"
+  },
+  {
+    "slug": "tikz-looped-arrows-fix",
+    "title": "Symmetric clockwise and counter-clockwise loop arrows",
+    "post": "latex-tikz-looped-arrows"
   }
 ]
