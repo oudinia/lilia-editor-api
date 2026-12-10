@@ -10,7 +10,8 @@ namespace Lilia.Api.Features.Steps.Services;
 
 /// <summary>
 /// Each connector (MCP) tool call as a step (30 Nov 2026): the tool's name, ok or error, and how long it took. The
-/// outermost call-tool filter, so a call the daily allowance refuses is a step too (an error). Never the arguments.
+/// outermost call-tool filter, so a call the daily allowance refuses is a step too (an error). Never the arguments,
+/// but for the <c>documentId</c> (10 Dec 2026, the admin's Pulse): an id, never content.
 /// </summary>
 public static class ConnectorSteps
 {
@@ -33,7 +34,7 @@ public static class ConnectorSteps
                 if (userId is not null && request.Services?.GetService<IUserSteps>() is { } steps)
                     steps.Record(new StepEntry(userId, StepKinds.ConnectorCall, "/api/mcp", null,
                         (int)Math.Min(int.MaxValue, Stopwatch.GetElapsedTime(started).TotalMilliseconds),
-                        $"{ToolName(request.Params?.Name)}: {outcome}"));
+                        $"{ToolName(request.Params?.Name)}: {outcome}", DocumentId: DocumentOf(request.Params)));
             }
             catch
             {
@@ -41,6 +42,11 @@ public static class ConnectorSteps
             }
         }
     };
+
+    /// <summary>The call's <c>documentId</c> argument, when it is a document id.</summary>
+    internal static Guid? DocumentOf(CallToolRequestParams? p) =>
+        p?.Arguments is { } args && args.TryGetValue("documentId", out var v) && v.ValueKind == JsonValueKind.String
+        && Guid.TryParse(v.GetString(), out var id) ? id : null;
 
     /// <summary>
     /// The tool list an app loaded, once per visit (1 Dec 2026: six of eight connector sign-ups connected Claude, which

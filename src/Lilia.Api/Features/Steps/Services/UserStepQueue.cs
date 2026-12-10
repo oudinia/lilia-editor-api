@@ -53,6 +53,7 @@ public sealed class UserStepQueue(StepSession sessions, TimeProvider clock, ILog
                 DurationMs = entry.DurationMs,
                 SessionId = Cut(session, 64),
                 Detail = Cut(entry.Detail, 200),
+                DocumentId = entry.DocumentId,
             };
             if (!_channel.Writer.TryWrite(new QueuedStep(step, entry.OnlyIfFirst)))
             {

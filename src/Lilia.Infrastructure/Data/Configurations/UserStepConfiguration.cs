@@ -22,6 +22,7 @@ public class UserStepConfiguration : IEntityTypeConfiguration<UserStep>
         builder.Property(s => s.DurationMs).HasColumnName("duration_ms");
         builder.Property(s => s.SessionId).HasColumnName("session_id").HasMaxLength(64);
         builder.Property(s => s.Detail).HasColumnName("detail").HasMaxLength(200);
+        builder.Property(s => s.DocumentId).HasColumnName("document_id");
 
         builder.HasIndex(s => new { s.UserId, s.At }).HasDatabaseName("ix_user_steps_user_at");
         // The purge and the cross-user view read by time.

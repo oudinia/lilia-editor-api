@@ -9530,6 +9530,10 @@ namespace Lilia.Infrastructure.Migrations
                         .HasColumnType("character varying(200)")
                         .HasColumnName("detail");
 
+                    b.Property<Guid?>("DocumentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("document_id");
+
                     b.Property<int?>("DurationMs")
                         .HasColumnType("integer")
                         .HasColumnName("duration_ms");

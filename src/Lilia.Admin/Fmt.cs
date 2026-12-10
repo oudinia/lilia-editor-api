@@ -32,6 +32,9 @@ public static class Fmt
         : Math.Round(t.TotalDays) <= 1 ? "1 day"
         : $"{(int)Math.Round(t.TotalDays)} days";
 
+    /// <summary>A UTC moment as Paris wall-clock time (the Pulse's day-and-hour grid, 10 Dec 2026).</summary>
+    public static DateTime ParisLocal(DateTime utc) => Paris(utc);
+
     private static DateTime Paris(DateTime utc) => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), ParisZone);
 
     /// <summary>

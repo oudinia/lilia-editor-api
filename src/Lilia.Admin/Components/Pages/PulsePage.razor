@@ -1,0 +1,149 @@
+@page "/pulse"
+@inject AdminPulse Pulse
+
+@* 10 Dec 2026 (the owner: "a pulse section. latest action or active document and user per date and hour. that way i can
+   visualize in one go the most recent activity and by whom"): who was active, hour by hour (Paris time), with their latest
+   action and the documents they touched. Documents are ids that open the redacted view: no titles, no content. *@
+<PageTitle>Pulse · Lilia admin</PageTitle>
+<h1>Pulse</h1>
+<p class="lede">Who was active, hour by hour, with their latest action and the documents they touched. <strong>Times are Paris time.</strong> Click an hour in the grid to see only that hour. Documents show as ids that open the block view: no titles, nothing people wrote.</p>
+
+<div class="filters" data-testid="admin-pulse-filter">
+    <button class="@(days == 1 ? "on" : "")" @onclick="() => Set(1, includeTest)" data-testid="admin-pulse-1d">Today</button>
+    <button class="@(days == 7 ? "on" : "")" @onclick="() => Set(7, includeTest)" data-testid="admin-pulse-7d">7 days</button>
+    <button class="@(days == 30 ? "on" : "")" @onclick="() => Set(30, includeTest)" data-testid="admin-pulse-30d">30 days</button>
+    <button class="@(includeTest ? "on" : "")" @onclick="() => Set(days, !includeTest)" data-testid="admin-pulse-test">Include test accounts</button>
+</div>
+
+@if (view is null) { <p class="muted" data-testid="admin-loading">Loading…</p> }
+else
+{
+    <section class="panel pulse-now" data-testid="admin-pulse-now">
+        <h2>Right now <span class="muted">(last 15 minutes)</span></h2>
+        @if (view.Now.Count == 0) { <p class="muted" data-testid="admin-pulse-now-empty">Nobody active in the last 15 minutes.</p> }
+        else
+        {
+            <ol class="tl-people">
+                @foreach (var p in view.Now) { <PulsePersonLine Person="p" /> }
+            </ol>
+        }
+    </section>
+
+    <p data-testid="admin-pulse-total">@Fmt.Number(view.Steps) steps · @view.People accounts@(view.Capped ? $" (the newest {Fmt.Number(AdminPulse.MaxSteps)} steps)" : "").</p>
+
+    <div class="pulse-grid-wrap">
+        <table class="pulse-grid" data-testid="admin-pulse-grid">
+            <thead>
+                <tr><th></th>@for (var h = 0; h < 24; h++) { <th scope="col">@(h % 3 == 0 ? h.ToString("00") : "")</th> }</tr>
+            </thead>
+            <tbody>
+                @foreach (var d in view.Days)
+                {
+                    <tr>
+                        <th scope="row">@d.ToString("ddd d MMM", System.Globalization.CultureInfo.InvariantCulture)</th>
+                        @for (var h = 0; h < 24; h++)
+                        {
+                            var hour = h;
+                            var cell = view.Cells.GetValueOrDefault((d, hour));
+                            var level = cell is null ? 0 : cell.People >= 5 ? 4 : cell.People >= 3 ? 3 : cell.People;
+                            var cls = $"pulse-cell l{level}" + (selected == (d, hour) ? " sel" : "");
+                            <td>
+                                <button class="@cls" disabled="@(cell is null)"
+                                        title="@Tip(d, hour, cell)" aria-label="@Tip(d, hour, cell)"
+                                        @onclick="() => Select(d, hour)"
+                                        data-testid="admin-pulse-cell" data-day="@d.ToString("yyyy-MM-dd")" data-hour="@hour" data-people="@(cell?.People ?? 0)">@(cell is { People: > 0 } ? cell.People.ToString() : "")</button>
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    <p class="muted pulse-legend">Each square is an hour; the number is how many people were active in it.</p>
+
+    @if (selected is not null)
+    {
+        <p><button @onclick="() => selected = null" data-testid="admin-pulse-all">Show every hour</button></p>
+    }
+
+    var shown = selected is { } s ? view.Hours.Where(h => h.Day == s.Day && h.Hour == s.Hour).ToList() : view.Hours.Take(limit).ToList();
+    @if (shown.Count == 0) { <p class="muted" data-testid="admin-pulse-empty">Nothing recorded in this window.</p> }
+    <ul class="tl-legend" data-testid="admin-pulse-legend">
+        @foreach (var (family, label) in PulseKinds.Legend) { <li><span class="sq k-@family"></span>@label</li> }
+    </ul>
+    @foreach (var day in shown.GroupBy(h => h.Day))
+    {
+        var dayPeople = day.SelectMany(h => h.People).Select(p => p.UserId).Distinct().Count();
+        var daySteps = day.SelectMany(h => h.People).Sum(p => p.Steps);
+        <h2 class="tl-day">@Fmt.DayLong(day.Key) <span class="muted">@Count(dayPeople, "person", "people") · @Count(daySteps, "step", "steps")</span></h2>
+        <div class="tl">
+            @foreach (var h in day)
+            {
+                <section class="tl-hour" data-testid="admin-pulse-hour" data-day="@h.Day.ToString("yyyy-MM-dd")" data-hour="@h.Hour">
+                    <div class="tl-time">
+                        <span class="tl-clock">@($"{h.Hour:00}:00")</span>
+                        <span class="tl-n">@Count(h.People.Count, "person", "people")</span>
+                    </div>
+                    <div class="tl-body">
+                        @if (h.People.Count > 0)
+                        {
+                            <ol class="tl-people">
+                                @foreach (var p in h.People) { <PulsePersonLine Person="p" /> }
+                            </ol>
+                        }
+                        @{ var saved = h.Saved.Where(d => !h.People.Any(p => p.UserId == d.OwnerId && p.Documents.Contains(d.Id))).ToList(); }
+                        @if (saved.Count > 0)
+                        {
+                            <div class="tl-saved" data-testid="admin-pulse-saved">
+                                <span class="tl-saved-label">Last saved in this hour</span>
+                                @foreach (var d in saved)
+                                {
+                                    <span class="tl-saved-item"><a class="doc" href="documents/@d.Id" data-testid="admin-pulse-doc">@d.Id.ToString()[..8]</a>
+                                        <span class="muted">@Fmt.Time(d.At)</span> <a href="users/@Uri.EscapeDataString(d.OwnerId)">@d.Owner</a>@if (d.Test) { <span class="chip test">test</span> }</span>
+                                }
+                            </div>
+                        }
+                    </div>
+                </section>
+            }
+        </div>
+    }
+    @if (selected is null && view.Hours.Count > limit)
+    {
+        <p><button @onclick="() => limit += 48" data-testid="admin-pulse-more">Show older hours (@(view.Hours.Count - limit) more)</button></p>
+    }
+}
+
+@code {
+    private PulseView? view;
+    private int days = 7;
+    private bool includeTest;
+    private (DateOnly Day, int Hour)? selected;
+    private int limit = 48;
+
+    protected override Task OnInitializedAsync() => Load();
+
+    private async Task Set(int d, bool test)
+    {
+        (days, includeTest, selected, limit) = (d, test, null, 48);
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        view = null;
+        view = await Pulse.LoadAsync(days, includeTest);
+    }
+
+    private void Select(DateOnly d, int h) => selected = selected == (d, h) ? null : (d, h);
+
+    private static string Count(int n, string one, string many) => $"{n} {(n == 1 ? one : many)}";
+
+    private static string Tip(DateOnly d, int h, PulseCell? c)
+    {
+        var when = $"{d.ToString("ddd d MMM", System.Globalization.CultureInfo.InvariantCulture)}, {h:00}:00–{(h + 1) % 24:00}:00";
+        if (c is null) return $"{when}: nobody";
+        var names = string.Join(", ", c.Names.Take(6)) + (c.Names.Count > 6 ? $" and {c.Names.Count - 6} more" : "");
+        return $"{when}: {Count(c.People, "person", "people")}, {c.Steps} steps: {names}";
+    }
+}
