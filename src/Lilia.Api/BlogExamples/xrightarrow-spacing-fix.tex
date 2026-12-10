@@ -1,0 +1,18 @@
+\documentclass{article}
+\usepackage{mathtools}
+\begin{document}
+\setlength{\fboxsep}{0pt}\setlength{\fboxrule}{0.1pt}
+
+Bounding boxes: \fbox{$\Longrightarrow$} \fbox{$=$}
+\fbox{$\mathop{\Longrightarrow}\limits^x_x$} \fbox{$\mathop{=}\limits^x_x$}
+
+\medskip
+Default: \fbox{$x \xRightarrow[ABCDE]{FGHIJ} y$}\qquad
+Lower label raised: \fbox{$x \xRightarrow[{\raisebox{0.13ex}[\dimeval{\height-0.13ex}]{$\scriptstyle ABCDE$}}]{FGHIJ} y$}
+
+\medskip
+In a display:
+\[
+  A \xRightarrow[{\raisebox{0.13ex}[\dimeval{\height-0.13ex}]{$\scriptstyle\text{by (2)}$}}]{\text{Lemma 1}} B
+\]
+\end{document}

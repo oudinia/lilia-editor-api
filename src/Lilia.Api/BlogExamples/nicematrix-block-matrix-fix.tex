@@ -1,0 +1,18 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{nicematrix}
+\begin{document}
+\[
+\begin{bNiceArray}{ccc|ccc}[margin, cell-space-limits=2.5pt]
+  \dfrac{\partial\tilde{x}_1}{\partial x_1}(x) & \cdots & \dfrac{\partial\tilde{x}_1}{\partial x_n}(x)
+    & \Block{3-3}<\Large>{\mathbf{0}} \\
+  \vdots & \ddots & \vdots \\
+  \dfrac{\partial\tilde{x}_1}{\partial x_1}(x) & \cdots & \dfrac{\partial\tilde{x}_1}{\partial x_n}(x) \\
+  \hline
+  \Block{3-3}<\Large>{\mathbf{0}} & & &
+    \dfrac{\partial\tilde{x}_1}{\partial x_1}(x) & \cdots & \dfrac{\partial\tilde{x}_1}{\partial x_n}(x) \\
+  & & & \vdots & \ddots & \vdots \\
+  & & & \dfrac{\partial\tilde{x}_1}{\partial x_1}(x) & \cdots & \dfrac{\partial\tilde{x}_1}{\partial x_n}(x)
+\end{bNiceArray}
+\]
+\end{document}

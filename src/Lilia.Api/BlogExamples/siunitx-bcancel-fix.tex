@@ -1,0 +1,8 @@
+\documentclass{article}
+\usepackage{cancel}
+% make \cancel draw the back stroke, before siunitx is loaded
+\let\cancel\bcancel
+\usepackage{siunitx}
+\begin{document}
+A cancelled unit in power form: \qty[per-mode=power]{2}{\cancel\metre\per\second}
+\end{document}

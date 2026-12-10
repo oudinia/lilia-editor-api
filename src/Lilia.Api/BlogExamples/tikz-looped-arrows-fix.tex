@@ -1,0 +1,14 @@
+\documentclass{article}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,bending}
+\begin{document}
+\begin{tikzpicture}[looped/.style={-{Latex[bend]}, thick}]
+  \def\r{0.6}
+  % clockwise: start 30 degrees short of the top, end at the top (90 = -270)
+  \draw[looped, red]  (0,0) ++(60:\r)  arc[start angle=60,  end angle=-270, radius=\r];
+  % counter-clockwise: the mirror image
+  \draw[looped, blue] (2,0) ++(120:\r) arc[start angle=120, end angle=450, radius=\r];
+  % centre marks
+  \fill (0,0) circle (0.6pt) (2,0) circle (0.6pt);
+\end{tikzpicture}
+\end{document}

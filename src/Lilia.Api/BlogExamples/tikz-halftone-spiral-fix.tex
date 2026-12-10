@@ -1,0 +1,19 @@
+\documentclass{article}
+\usepackage{tikz}
+\begin{document}
+\begin{tikzpicture}
+  \pgfmathsetmacro\maxradius{.5}
+  % one ring per radius (in mm); dots are spaced evenly along each ring
+  \foreach \stepy in {10,...,20}{
+    \pgfmathsetmacro\stepstart{60/\stepy}
+    \pgfmathsetmacro\steplast{360-\stepstart}
+    \pgfmathsetmacro\stepcount{floor(360/\stepstart)}
+    \foreach \stepx in {0,\stepstart,...,\steplast}{
+      \pgfmathsetmacro\stepsingle{floor(\stepx/\stepstart)}
+      % the dot radius follows a cosine wave whose phase shifts with the ring
+      \pgfmathsetmacro\stepradius{(\maxradius/2)*cos(deg(\stepsingle*pi/(\stepcount/2) - pi - (\stepy/5))) + (\maxradius/2)}
+      \fill[green!60!black] (\stepx:\stepy mm) circle (\stepradius mm);
+    }
+  }
+\end{tikzpicture}
+\end{document}

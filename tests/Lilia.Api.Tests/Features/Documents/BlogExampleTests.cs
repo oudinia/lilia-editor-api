@@ -240,7 +240,11 @@ public class BlogExampleTests : IntegrationTestBase
             problems.Should().BeEmpty($"{example.Slug} reads without errors");
             read.Fallback.Should().BeNull($"{example.Slug} is read as LaTeX, not kept as one raw block");
             read.Blocks.Should().NotBeEmpty($"{example.Slug} has content");
-            read.Blocks.Select(b => b.Type).Should().Contain(t => t == "table" || t == "equation" || t == "figure", $"{example.Slug} shows a table, an equation or a figure");
+            // 10 Dec 2026: the siunitx and xRightarrow posts' examples are sentences with inline commands (\qty, \num,
+            // $\xRightarrow…$), so a paragraph that keeps a LaTeX command counts too; plain prose alone still doesn't.
+            read.Blocks.Should().Contain(b => b.Type == "table" || b.Type == "equation" || b.Type == "figure"
+                    || (b.Type == "paragraph" && PastedText.ContentJson(b).RootElement.GetRawText().Contains("\\\\")),
+                $"{example.Slug} shows a table, an equation, a figure or a paragraph with LaTeX commands");
         }
     }
 

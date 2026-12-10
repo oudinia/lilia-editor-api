@@ -1,0 +1,12 @@
+\documentclass[dvipsnames]{article}
+\usepackage{tikz}
+\begin{document}
+\begin{tikzpicture}
+  % a sharp four-pointed star from straight segments
+  \pgfmathsetmacro{\starangle}{360/4}
+  \fill[Purple] (45:1.75)
+    \foreach \x in {1,...,4}
+    { -- (45+\x*\starangle-\starangle/2:4) -- (45+\x*\starangle:1.75) }
+    -- cycle;
+\end{tikzpicture}
+\end{document}
