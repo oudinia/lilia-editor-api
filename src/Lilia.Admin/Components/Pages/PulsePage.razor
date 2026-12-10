@@ -46,12 +46,12 @@ else
                             var hour = h;
                             var cell = view.Cells.GetValueOrDefault((d, hour));
                             var level = cell is null ? 0 : cell.People >= 5 ? 4 : cell.People >= 3 ? 3 : cell.People;
-                            var isSel = selected == (d, hour);
+                            var cls = $"pulse-cell l{level}" + (selected == (d, hour) ? " sel" : "");
                             <td>
-                                <button class="pulse-cell l@(level)@(isSel ? " sel" : "")" disabled="@(cell is null)"
+                                <button class="@cls" disabled="@(cell is null)"
                                         title="@Tip(d, hour, cell)" aria-label="@Tip(d, hour, cell)"
                                         @onclick="() => Select(d, hour)"
-                                        data-testid="admin-pulse-cell" data-day="@d.ToString("yyyy-MM-dd")" data-hour="@hour" data-people="@(cell?.People ?? 0)">@(cell?.People > 0 ? cell.People : "")</button>
+                                        data-testid="admin-pulse-cell" data-day="@d.ToString("yyyy-MM-dd")" data-hour="@hour" data-people="@(cell?.People ?? 0)">@(cell is { People: > 0 } ? cell.People.ToString() : "")</button>
                             </td>
                         }
                     </tr>
@@ -61,7 +61,7 @@ else
     </div>
     <p class="muted pulse-legend">Each square is an hour; the number is how many people were active in it.</p>
 
-    @if (selected is { } sel)
+    @if (selected is not null)
     {
         <p><button @onclick="() => selected = null" data-testid="admin-pulse-all">Show every hour</button></p>
     }
