@@ -134,7 +134,7 @@ public class AdminAskInsightsTests(AdminFixture fx)
         var a = (await scope.ServiceProvider.GetRequiredService<AdminAskInsights>().LoadAsync(user)).Apps!;
         a.Calls.Should().Be(0);
         a.Visits.Should().Be(2, "connected and loaded tools, no call yet: still two visits");
-        a.Apps.Should().Equal(new AskCount("Claude", 2));
+        a.Apps.Should().BeEmpty("the per-app counts are tool calls");
     }
 
     [Fact]
