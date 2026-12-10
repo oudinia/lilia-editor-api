@@ -324,9 +324,22 @@ public class DocumentService : IDocumentService
         if (!await HasAccessAsync(id, userId, Permissions.Read))
             return null;
 
-        // Update last opened
-        document.LastOpenedAt = DateTime.UtcNow;
-        await _context.SaveChangesAsync();
+        // When it was last opened, written on its own (10 Dec 2026, Mohammed's report): through the tracked entity the
+        // update carried the document's version check, so a save landing between the load and this write made the
+        // read itself fail with 409. The stamp skips the check and never fails the read; the loaded entity is told
+        // the new value as already saved, so no later save in this request writes it again.
+        var openedAt = DateTime.UtcNow;
+        try
+        {
+            await _context.Documents.Where(d => d.Id == id).ExecuteUpdateAsync(s => s.SetProperty(d => d.LastOpenedAt, openedAt));
+            var stamp = _context.Entry(document).Property(d => d.LastOpenedAt);
+            stamp.CurrentValue = openedAt;
+            stamp.OriginalValue = openedAt;
+        }
+        catch (Exception ex) when (ex is DbUpdateException or InvalidOperationException or Npgsql.NpgsqlException)
+        {
+            _logger.LogWarning(ex, "[Documents] last-opened stamp for {DocumentId} not written", id);
+        }
 
         var owner = await _context.Users
             .Where(u => u.Id == document.OwnerId)
