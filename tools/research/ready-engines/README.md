@@ -149,3 +149,34 @@ font subsets at random (`EABKHT+LMRoman12-Bold` one time, `UPZCTZ+…` the next)
   self-test requires 0 and passes). Served passes are now covered (above); a pass on demand killed the same way would
   still finish a compile one pass short, in production as here, if it happens there. An open question for Zayd.
 - **The limits are constants** (2 per format, 4 formats, 5 min, 15 min idle), not configuration.
+
+## Preamble ahead, keyed by the preamble's hash: how often preambles repeat (9 Dec 2026)
+
+Zayd #318's proposal after reviewing #790: an engine that has read a preamble up to `\begin{document}` is in the
+same state for every document with that preamble, so one waiting engine could serve them all, and LuaLaTeX (no
+preamble format) would get its preamble ahead too. `preamble-heads.py` measures how often preambles repeat.
+
+- **The raw preamble is unique per document.** Lilia's preamble ends with the document's own lines: an
+  `\AtBeginDocument` hook carrying `pdftitle`, then `\title`, `\author`, `\date` (4 or 5 lines). Hashed whole, no
+  two documents share one (16 distinct for 38 documents, and those 16 only because the onboarding samples repeat
+  per person with the same titles).
+- **Without that tail they repeat.** The *head* (everything before it) is what a waiting engine would read ahead;
+  the tail goes down the pipe with the body, still before `\begin{document}`, so TeX's state is the same as a cold
+  run's.
+
+| Sample | Documents | Distinct heads | Top 4 cover | LuaLaTeX documents sharing a head |
+|---|---|---|---|---|
+| Dev machine's database (preview LaTeX: 4 onboarding samples × 6 people, 6 system templates, 4 test exports) | 38 | 10 | 32 (84%) | 0 of 2 (Arabic, Russian: one each) |
+| Exports C-003, E-033, F-038, F-040, thesisd | 5 | 4 | 5 | 0 of 2 |
+
+- **What makes heads differ**, from the diffs: the class and its options (`11pt` / `12pt`, article / report / book),
+  the look (widow and club penalties), the language (Arabic adds 107 lines: babel, bidi, fonts), and packages
+  content pulls in. The most common head (22 of 38) covers CVs, reports, books, C-003 and E-033 alike.
+- **No head reads a file outside the TeX tree** (no `\input`, `\addbibresource`, `\includegraphics`; `\IfFileExists`
+  only on `.sty`, fonts by name). The head's text is a sound key on one TeX installation.
+- **Preview LaTeX and the zip export differ** (C-003's head is 430 lines in one, 437 in the other): the key must be
+  taken on the text the compile actually sends.
+- **Not measured: the real mix.** The dev database is mostly test copies and onboarding samples, which inflate
+  sharing for pdfLaTeX and have almost no LuaLaTeX documents. The decisive number is the test copy's: how many
+  LuaLaTeX documents share a head (that is, how many per language and class). Run
+  `preamble-heads.py <folder of exported .tex or preview JSON>` on it.
