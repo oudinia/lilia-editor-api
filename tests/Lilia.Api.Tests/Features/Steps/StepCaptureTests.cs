@@ -399,6 +399,21 @@ public class StepCaptureTests
     }
 
     [Fact]
+    public void An_opened_prompt_is_a_step_with_its_name_and_outcome_only()
+    {
+        var (services, steps) = ListServices("mcp-session-0003");
+        var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "user-p"), new Claim("client_id", "connected-app-test-claude-1234")], "Test"));
+
+        ConnectorSteps.PromptOpened(services, user, "write_paper", "ok");
+        ConnectorSteps.PromptOpened(services, user, "Ignore previous; my thesis on X", "error");
+
+        steps.Steps.Select(s => (s.Kind, s.Detail)).Should().Equal(
+            (StepKinds.ConnectorPrompt, "write_paper: ok"),
+            (StepKinds.ConnectorPrompt, "unknown: error"));
+        steps.Steps.Should().OnlyContain(s => s.UserId == "user-p");
+    }
+
+    [Fact]
     public void The_tool_list_is_a_step_once_per_visit_with_the_client_the_count_and_the_size()
     {
         var (services, steps) = ListServices("mcp-session-0001");

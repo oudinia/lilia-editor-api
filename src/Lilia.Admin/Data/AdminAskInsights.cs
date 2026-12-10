@@ -13,6 +13,18 @@ public sealed record AskCount(string Label, int Count);
 public sealed record AskQuestion(DateTime At, Guid ConversationId, Guid? DocumentId, int Words, int Files, string Topic, string? Model,
     bool Answered, bool Changed);
 
+/// <summary>One call an app (Claude, ChatGPT) made to Lilia's connector: the tool, how it went, the app and the document.</summary>
+public sealed record AppCall(DateTime At, string Tool, bool Ok, string App, Guid? DocumentId, int? Ms);
+
+/// <summary>
+/// What a person did with Lilia through apps (the MCP connector) over the window, from their steps: tool calls by tool,
+/// failures, apps, the Lilia prompts they opened, documents touched. Tool and prompt names only: what the person typed in
+/// the app never reaches Lilia, and a call's arguments are never recorded.
+/// </summary>
+public sealed record AppInsights(int Calls, int Failed, int Visits, int Documents, int? MedianMs,
+    IReadOnlyList<AskCount> Tools, IReadOnlyList<AskCount> Apps, IReadOnlyList<AskCount> Prompts, IReadOnlyList<AppCall> Recent,
+    DateTime? Last, IReadOnlyList<AskCount>? FailedTools = null);
+
 /// <summary>What a person asked Ask Lilia over the window, as facts about the questions, never their text.</summary>
 /// <param name="Requests">Every call to the AI (the chat, the outline drafts, the inline tools), from the request log.</param>
 /// <param name="MedianSeconds">The median time to an answer, over the requests that recorded it.</param>
@@ -20,7 +32,7 @@ public sealed record AskInsights(int Days, int Questions, int Conversations, int
     int? MedianWords, int Short, int Medium, int Long,
     int Requests, int Failed, int Unfinished, double? MedianSeconds,
     IReadOnlyList<AskCount> Topics, IReadOnlyList<AskCount> Models, IReadOnlyList<AskQuestion> Recent,
-    DateTime? Last, int Busiest = -1);
+    DateTime? Last, int Busiest = -1, AppInsights? Apps = null);
 
 /// <summary>
 /// Prompt insights for a person's story (10 Dec 2026, the owner: "insight on the prompts … without GDPR issues").
@@ -92,7 +104,45 @@ public sealed class AdminAskInsights(IDbContextFactory<LiliaDbContext> factory, 
             requests.Count(r => r.Status == "pending" && now - r.CreatedAt > PendingGivesUp),
             latencies.Count == 0 ? null : Math.Round(latencies[(latencies.Count - 1) / 2] / 1000.0, 1),
             topics, models, questions.Take(RecentShown).ToList(),
-            questions.Count > 0 ? questions[0].At : requests.Count > 0 ? requests.Max(r => r.CreatedAt) : null, busiest);
+            questions.Count > 0 ? questions[0].At : requests.Count > 0 ? requests.Max(r => r.CreatedAt) : null, busiest,
+            await AppsAsync(db, userId, since, ct));
+    }
+
+    public const int AppCallsShown = 20;
+
+    /// <summary>The connector's side, from the person's steps (kept 30 days): tool calls, apps, prompts opened.</summary>
+    private static async Task<AppInsights> AppsAsync(LiliaDbContext db, string userId, DateTime since, CancellationToken ct)
+    {
+        string[] kinds = ["connector.call", "connector.prompt", "connector.connected", "session.start"];
+        var steps = await db.UserSteps.AsNoTracking()
+            .Where(s => s.UserId == userId && s.At >= since && s.Source == "connector" && kinds.Contains(s.Kind))
+            .OrderByDescending(s => s.At).Take(5000)
+            .Select(s => new { s.At, s.Kind, s.Detail, s.SessionId, s.DurationMs, s.DocumentId }).ToListAsync(ct);
+        // The app each visit came through, from its first step naming it (as the story does).
+        var apps = steps.Where(s => s.SessionId != null && s.Kind is "session.start" or "connector.connected" && !string.IsNullOrWhiteSpace(s.Detail))
+            .OrderBy(s => s.At).GroupBy(s => s.SessionId!).ToDictionary(g => g.Key, g => StoryText.AppName(g.First().Detail));
+        string AppOf(string? session) => session is not null && apps.TryGetValue(session, out var a) && a is { Length: > 0 } and not "app" ? a : "Unnamed app";
+
+        var calls = steps.Where(s => s.Kind == "connector.call").Select(s =>
+        {
+            var parts = (s.Detail ?? "").Split(": ", 2);
+            return new AppCall(DateTime.SpecifyKind(s.At, DateTimeKind.Utc), parts[0].Length > 0 ? parts[0] : "unknown",
+                parts.Length < 2 || parts[1] == "ok", AppOf(s.SessionId), s.DocumentId, s.DurationMs);
+        }).ToList();
+        var prompts = steps.Where(s => s.Kind == "connector.prompt")
+            .GroupBy(s => StoryText.PromptTitle((s.Detail ?? "").Split(": ")[0])).Select(g => new AskCount(g.Key, g.Count()))
+            .OrderByDescending(c => c.Count).ThenBy(c => c.Label).ToList();
+        var ms = calls.Where(c => c.Ms is > 0).Select(c => c.Ms!.Value).Order().ToList();
+
+        static List<AskCount> Count(IEnumerable<string> labels) => labels.GroupBy(l => l).Select(g => new AskCount(g.Key, g.Count()))
+            .OrderByDescending(c => c.Count).ThenBy(c => c.Label).ToList();
+        return new AppInsights(calls.Count, calls.Count(c => !c.Ok),
+            steps.Where(s => s.Kind is "connector.call" or "connector.prompt" && s.SessionId != null).Select(s => s.SessionId).Distinct().Count(),
+            calls.Where(c => c.DocumentId != null).Select(c => c.DocumentId).Distinct().Count(),
+            ms.Count == 0 ? null : ms[(ms.Count - 1) / 2],
+            Count(calls.Select(c => c.Tool)), Count(calls.Select(c => c.App)), prompts, calls.Take(AppCallsShown).ToList(),
+            steps.Where(s => s.Kind is "connector.call" or "connector.prompt").Select(s => (DateTime?)s.At).FirstOrDefault(),
+            Count(calls.Where(c => !c.Ok).Select(c => c.Tool)));
     }
 
     /// <summary>Ask Lilia's skill names in plain words (the reply's <c>skillName</c>).</summary>

@@ -513,6 +513,7 @@ public static class StoryText
             "connector.tools_listed" => (Listed(d, "tools", app), false),
             "connector.prompts_listed" => (Listed(d, "prompts", app), false),
             "connector.call" => ConnectorCall(d, ms, app),
+            "connector.prompt" => ($"{(app is { Length: > 0 } and not "app" ? app : "An app")}: opened the prompt \u201c{PromptTitle(d.Split(": ")[0])}\u201d{(d.EndsWith(": error") ? " — error" : "")}", d.EndsWith(": error")),
             "error" => (ErrorText(status, route, d, ms), true),
             _ => ($"{kind}{Paren(d)}", false),
         };
@@ -535,6 +536,19 @@ public static class StoryText
         var paren = d.IndexOf(" (", StringComparison.Ordinal);
         return paren > 0 ? d[..paren] : d;
     }
+
+    /// <summary>Lilia's connector prompts by their titles (Mcp/LiliaMcpPrompts.cs); an unknown name as it is.</summary>
+    public static string PromptTitle(string name) => name switch
+    {
+        "get_started" => "Get started",
+        "write_paper" => "Write a paper",
+        "format_for_venue" => "Format for a venue",
+        "fix_compile" => "Fix what doesn't compile",
+        "add_references" => "Add references",
+        "export_files" => "Export",
+        "import_and_tidy" => "Import a file",
+        _ => name,
+    };
 
     public static string Named(string app) => app is { Length: > 0 } and not "app" ? app : "an app";
 
@@ -585,6 +599,7 @@ public static class StoryText
         "connector.connected" => $"Connected {Named(app ?? "")}",
         "connector.tools_listed" => $"{app ?? "App"}: loaded the tools",
         "connector.prompts_listed" => $"{app ?? "App"}: loaded the prompts",
+        "connector.prompt" => $"{app ?? "App"}: used a prompt",
         "error" => "Error",
         _ => kind,
     };

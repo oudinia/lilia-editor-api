@@ -942,6 +942,8 @@ builder.Services.AddMcpServer(o =>
         // The tool and prompt lists an app loaded, once per visit (1 Dec 2026, Features/Steps).
         .AddListToolsFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.ListToolsFilter)
         .AddListPromptsFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.ListPromptsFilter)
+        // Which Lilia prompt an app opened, by name only (10 Dec 2026, the admin's connector insights).
+        .AddGetPromptFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.GetPromptFilter)
         // The published schema of set_document_settings.settings says "type": "object" (api#700, directory tool check).
         .AddListToolsFilter(Lilia.Api.Mcp.McpToolSchemaFixes.Filter));
 builder.Services.AddScoped<Lilia.Api.Mcp.ConnectorAllowance>();
