@@ -118,6 +118,26 @@ public class AdminAskInsightsTests(AdminFixture fx)
     }
 
     [Fact]
+    public async Task A_visit_through_an_app_without_a_tool_call_still_counts()
+    {
+        var tag = Guid.NewGuid().ToString("N")[..10];
+        var user = $"user-live-{tag}-visit";
+        var now = DateTime.UtcNow;
+        await using (var db = fx.CreateDbContext())
+        {
+            db.Users.Add(new User { Id = user, Email = $"visit{tag}@example.org", CreatedAt = now.AddDays(-1), UpdatedAt = now });
+            db.UserSteps.Add(new UserStep { UserId = user, At = now.AddHours(-1), Kind = "connector.connected", Source = "connector", SessionId = "v1", Detail = "Claude" });
+            db.UserSteps.Add(new UserStep { UserId = user, At = now.AddMinutes(-20), Kind = "session.start", Source = "connector", SessionId = "v2", Detail = "Claude" });
+            await db.SaveChangesAsync();
+        }
+        using var scope = fx.Factory.Services.CreateScope();
+        var a = (await scope.ServiceProvider.GetRequiredService<AdminAskInsights>().LoadAsync(user)).Apps!;
+        a.Calls.Should().Be(0);
+        a.Visits.Should().Be(2, "connected and loaded tools, no call yet: still two visits");
+        a.Apps.Should().Equal(new AskCount("Claude", 2));
+    }
+
+    [Fact]
     public async Task A_person_who_never_asked_gets_empty_insights()
     {
         using var scope = fx.Factory.Services.CreateScope();
