@@ -1,17 +1,24 @@
 @* 10 Dec 2026 (the owner): insights on what a person asks Ask Lilia, beside their story, without GDPR issues. Facts about
    the questions only (topic, size in words, files, model, whether the answer changed the document, failures, speed):
    never the words of a question or an answer, never a conversation's title. On a phone it opens from a button; on a
-   desktop it is always open, in the column beside the story. *@
+   desktop it is always open, in the column beside the story.
+   10 Dec 2026 (the owner): the connector's side too, "Through apps": tools used, failures, apps, the Lilia prompts opened.
+   What a person types in Claude or ChatGPT never reaches Lilia; tool and prompt names only, never their arguments. *@
 <aside class="ask-ins" data-testid="admin-ask-insights">
     <button type="button" class="ask-ins-toggle" @onclick="() => open = !open" aria-expanded="@(open ? "true" : "false")"
             data-testid="admin-ask-insights-toggle">
         <span>Prompt insights</span>
-        <span class="muted">@(I is null ? "…" : I.Questions == 0 ? "no question" : $"{I.Questions} question{(I.Questions == 1 ? "" : "s")}")</span>
+        <span class="muted">@Summary()</span>
         <span class="ask-ins-chev">@(open ? "▴" : "▾")</span>
     </button>
     <div class="ask-ins-body @(open ? "open" : "")" data-testid="admin-ask-insights-body">
-        <h2>Prompt insights <span class="muted">Ask Lilia, last @(I?.Days ?? 30) days</span></h2>
+        <h2>Prompt insights <span class="muted">last @(I?.Days ?? 30) days</span></h2>
         <p class="ask-ins-note">Never the words of a question: only its topic, its length, the model, and what the answer did.</p>
+        @if (I?.Apps is { Calls: > 0 } || I?.Apps is { Prompts.Count: > 0 })
+        {
+            <p class="ask-ins-jump"><a href="#ask-ins-apps" data-testid="admin-ask-apps-jump">Through apps (@I!.Apps!.Calls tool calls) ↓</a></p>
+        }
+        <h3 class="ask-ins-part">Ask Lilia</h3>
         @if (I is null)
         {
             <p class="muted">Loading…</p>
@@ -20,7 +27,7 @@
         {
             <p class="muted" data-testid="admin-ask-insights-empty">No question to Ask Lilia in the last @I.Days days.</p>
         }
-        else
+        @if (I is not null && (I.Questions > 0 || I.Requests > 0))
         {
             <div class="ask-ins-figs">
                 <div><strong data-testid="admin-ask-questions">@I.Questions</strong><span>questions</span></div>
@@ -84,12 +91,82 @@
                 </ol>
             }
         }
+
+        @if (I?.Apps is { } a)
+        {
+            <h3 class="ask-ins-part" id="ask-ins-apps">Through apps <span class="muted">Claude, ChatGPT… (the connector)</span></h3>
+            <p class="ask-ins-note">What the person types in the app stays in the app: Lilia sees only the tools it calls and the Lilia prompts it opens.</p>
+            @if (a.Calls == 0 && a.Prompts.Count == 0)
+            {
+                <p class="muted" data-testid="admin-app-insights-empty">No tool call through an app in the last @I!.Days days.</p>
+            }
+            else
+            {
+                <div class="ask-ins-figs" data-testid="admin-app-insights">
+                    <div><strong data-testid="admin-app-calls">@a.Calls</strong><span>tool calls</span></div>
+                    <div class="@(a.Failed > 0 ? "bad" : "")"><strong data-testid="admin-app-failed">@a.Failed</strong><span>failed</span></div>
+                    <div><strong>@a.Visits</strong><span>visits</span></div>
+                    <div><strong>@a.Documents</strong><span>documents touched</span></div>
+                </div>
+                <ul class="ask-ins-facts">
+                    @if (a.Apps.Count > 0) { <li>Through @string.Join(", ", a.Apps.Select(x => $"{x.Label} ×{x.Count}")).</li> }
+                    @if (a.MedianMs is { } m) { <li>A median @(m >= 1000 ? $"{m / 1000.0:0.#} s" : $"{m} ms") a call.</li> }
+                    @if (a.FailedTools is { Count: > 0 } ft) { <li class="bad">Failed: @string.Join(", ", ft.Select(x => $"{x.Label} ×{x.Count}")).</li> }
+                </ul>
+                @if (a.Prompts.Count > 0)
+                {
+                    <h3>Lilia prompts opened</h3>
+                    <ul class="ask-ins-bars" data-testid="admin-app-prompts">
+                        @foreach (var t in a.Prompts)
+                        {
+                            <li><span class="lbl">@t.Label</span><span class="bar"><span style="width:@Pct(t.Count, a.Prompts[0].Count)%"></span></span><span class="num">@t.Count</span></li>
+                        }
+                    </ul>
+                }
+                @if (a.Tools.Count > 0)
+                {
+                    <h3>Tools used</h3>
+                    <ul class="ask-ins-bars" data-testid="admin-app-tools">
+                        @foreach (var t in a.Tools.Take(12))
+                        {
+                            <li><span class="lbl"><code>@t.Label</code></span><span class="bar"><span style="width:@Pct(t.Count, a.Tools[0].Count)%"></span></span><span class="num">@t.Count</span></li>
+                        }
+                    </ul>
+                    @if (a.Tools.Count > 12) { <p class="muted">and @(a.Tools.Count - 12) more tools.</p> }
+                }
+                @if (a.Recent.Count > 0)
+                {
+                    <h3>Latest calls <span class="muted">newest first</span></h3>
+                    <ol class="ask-ins-list" data-testid="admin-app-recent">
+                        @foreach (var c in a.Recent)
+                        {
+                            <li data-testid="admin-app-call">
+                                <time>@Fmt.Day(c.At) @Fmt.Time(c.At)</time>
+                                <code>@c.Tool</code>
+                                <span class="@(c.Ok ? "ok" : "bad")">@(c.Ok ? "ok" : "error")</span>
+                                <span class="muted">@c.App@(c.Ms is { } ms ? $" · {Fmt.Number(ms)} ms" : "")</span>
+                                @if (c.DocumentId is { } d) { <a href="documents/@d" data-testid="admin-app-call-doc">document →</a> }
+                            </li>
+                        }
+                    </ol>
+                }
+            }
+        }
     </div>
 </aside>
 
 @code {
     [Parameter] public AskInsights? I { get; set; }
     private bool open;
+
+    private string Summary()
+    {
+        if (I is null) return "…";
+        var parts = new List<string>();
+        if (I.Questions > 0) parts.Add($"{I.Questions} question{(I.Questions == 1 ? "" : "s")}");
+        if (I.Apps is { Calls: > 0 } a) parts.Add($"{a.Calls} app call{(a.Calls == 1 ? "" : "s")}");
+        return parts.Count == 0 ? "nothing yet" : string.Join(" · ", parts);
+    }
 
     private static int Pct(int n, int of) => of <= 0 ? 0 : (int)Math.Round(100.0 * n / of);
 }

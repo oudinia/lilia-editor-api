@@ -85,6 +85,41 @@ public static class ConnectorSteps
     };
 
     /// <summary>
+    /// The Lilia prompt an app opened (10 Dec 2026, the owner: which prompts people pick, for the admin's insights): its
+    /// name and whether it worked. The arguments the person filled in (a topic, a venue) are never recorded.
+    /// </summary>
+    public static McpRequestHandler<GetPromptRequestParams, GetPromptResult> GetPromptFilter(
+        McpRequestHandler<GetPromptRequestParams, GetPromptResult> next) => async (request, ct) =>
+    {
+        var outcome = "error";
+        try
+        {
+            var result = await next(request, ct);
+            outcome = "ok";
+            return result;
+        }
+        finally
+        {
+            try
+            {
+                PromptOpened(request.Services, request.User, request.Params?.Name, outcome);
+            }
+            catch
+            {
+                // A step is never worth a failed prompt.
+            }
+        }
+    };
+
+    /// <summary>The prompt step: "write_paper: ok", in the person's current visit. Nothing else from the request.</summary>
+    internal static void PromptOpened(IServiceProvider? services, System.Security.Claims.ClaimsPrincipal? user, string? name, string outcome)
+    {
+        var userId = StepSession.UserIdOf(user);
+        if (userId is null || services?.GetService<IUserSteps>() is not { } steps) return;
+        steps.Record(new StepEntry(userId, StepKinds.ConnectorPrompt, "/api/mcp", null, null, $"{ToolName(name)}: {outcome}"));
+    }
+
+    /// <summary>
     /// Keeps the client's name from <c>initialize</c> (or a request's <c>_meta</c> clientInfo) per person and app: the
     /// server runs stateless, so a later <c>tools/list</c> on an initialize-handshake revision doesn't carry it.
     /// </summary>

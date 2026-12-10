@@ -52,6 +52,8 @@ public static class StepKinds
     public const string ConnectorToolsListed = "connector.tools_listed";
     /// <summary>An app loaded the prompt list (once per visit).</summary>
     public const string ConnectorPromptsListed = "connector.prompts_listed";
+    /// <summary>An app opened one of Lilia's prompts ("write_paper: ok"): the prompt's name only, never its arguments (10 Dec 2026).</summary>
+    public const string ConnectorPrompt = "connector.prompt";
     public const string Error = "error";
 
     /// <summary>Once in an account's life: kept 90 days like errors, not 30 (the funnel reads them).</summary>

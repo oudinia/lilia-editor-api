@@ -51,6 +51,7 @@ public sealed class AdminActivity(IDbContextFactory<LiliaDbContext> factory, Tim
         "connector.connected" => "Connected an app" + (detail is { Length: > 0 } ? $" ({detail})" : ""),
         "connector.tools_listed" => "App loaded Lilia's tools",
         "connector.prompts_listed" => "App loaded Lilia's prompts",
+        "connector.prompt" => "App opened a Lilia prompt" + (detail is { Length: > 0 } ? $": {StoryText.PromptTitle(detail.Split(": ")[0])}" : ""),
         "connector.call" => "App used a tool" + (detail is { Length: > 0 } ? $": {detail}" : ""),
         "document.open" => "Opened a document",
         "document.create" or "document.created" => "Created a document",

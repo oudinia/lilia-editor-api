@@ -84,6 +84,40 @@ public class AdminAskInsightsTests(AdminFixture fx)
     }
 
     [Fact]
+    public async Task Tells_what_a_person_did_through_apps_by_tool_and_prompt_names()
+    {
+        var tag = Guid.NewGuid().ToString("N")[..10];
+        var user = $"user-live-{tag}-app";
+        var now = DateTime.UtcNow;
+        var doc = Guid.NewGuid();
+        await using (var db = fx.CreateDbContext())
+        {
+            db.Users.Add(new User { Id = user, Email = $"app{tag}@example.org", CreatedAt = now.AddDays(-2), UpdatedAt = now });
+            db.UserSteps.Add(new UserStep { UserId = user, At = now.AddHours(-2), Kind = "connector.connected", Source = "connector", SessionId = "s-claude", Detail = "Claude (a808971e2c4c)" });
+            db.UserSteps.Add(new UserStep { UserId = user, At = now.AddHours(-2).AddMinutes(1), Kind = "connector.prompt", Source = "connector", SessionId = "s-claude", Detail = "write_paper: ok" });
+            db.UserSteps.Add(new UserStep { UserId = user, At = now.AddHours(-2).AddMinutes(2), Kind = "connector.call", Source = "connector", SessionId = "s-claude", Detail = "create_document: ok", DurationMs = 300 });
+            db.UserSteps.Add(new UserStep { UserId = user, At = now.AddHours(-2).AddMinutes(3), Kind = "connector.call", Source = "connector", SessionId = "s-claude", Detail = "add_block: ok", DurationMs = 100, DocumentId = doc });
+            db.UserSteps.Add(new UserStep { UserId = user, At = now.AddHours(-1), Kind = "session.start", Source = "connector", SessionId = "s-gpt", Detail = "ChatGPT" });
+            db.UserSteps.Add(new UserStep { UserId = user, At = now.AddHours(-1).AddMinutes(1), Kind = "connector.call", Source = "connector", SessionId = "s-gpt", Detail = "export_document: error", DurationMs = 900, DocumentId = doc });
+            db.UserSteps.Add(new UserStep { UserId = user, At = now.AddHours(-1).AddMinutes(2), Kind = "editor.edit", Source = "web", SessionId = "s-web" });
+            await db.SaveChangesAsync();
+        }
+        using var scope = fx.Factory.Services.CreateScope();
+        var a = (await scope.ServiceProvider.GetRequiredService<AdminAskInsights>().LoadAsync(user)).Apps!;
+
+        a.Calls.Should().Be(3);
+        a.Failed.Should().Be(1);
+        a.Visits.Should().Be(2);
+        a.Documents.Should().Be(1);
+        a.MedianMs.Should().Be(300);
+        a.Apps.Should().BeEquivalentTo([new AskCount("Claude", 2), new AskCount("ChatGPT", 1)]);
+        a.Prompts.Should().Equal(new AskCount("Write a paper", 1));
+        a.FailedTools.Should().Equal(new AskCount("export_document", 1));
+        a.Recent[0].Should().Match<AppCall>(c => c.Tool == "export_document" && !c.Ok && c.App == "ChatGPT" && c.DocumentId == doc, "newest first");
+        a.Tools.Select(t => t.Label).Should().BeEquivalentTo(["create_document", "add_block", "export_document"]);
+    }
+
+    [Fact]
     public async Task A_person_who_never_asked_gets_empty_insights()
     {
         using var scope = fx.Factory.Services.CreateScope();
@@ -92,6 +126,8 @@ public class AdminAskInsightsTests(AdminFixture fx)
         i.Requests.Should().Be(0);
         i.MedianWords.Should().BeNull();
         i.Busiest.Should().Be(-1);
+        i.Apps.Should().NotBeNull();
+        i.Apps!.Calls.Should().Be(0);
     }
 
     [Theory]
