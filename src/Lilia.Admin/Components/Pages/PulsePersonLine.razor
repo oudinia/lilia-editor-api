@@ -1,14 +1,50 @@
-@* One person in the Pulse (10 Dec 2026): who, their latest action and when, how many steps, the documents they touched. *@
-<li class="pulse-person" data-testid="admin-pulse-person" data-test="@Person.Test">
-    <a href="users/@Uri.EscapeDataString(Person.UserId)" class="pulse-who" data-testid="admin-pulse-account">@Person.Who</a>@if (Person.Test) { <span class="chip test">test</span> }
-    <span class="pulse-what"><span class="muted">@Fmt.Time(Person.LastAt)</span> @Person.LastWhat <span class="muted">· @Person.LastSource@(Person.Steps > 1 ? $" · {Person.Steps} steps" : "")</span></span>
-    @foreach (var d in Person.Documents.Take(6))
-    {
-        <a class="chip mono" href="documents/@d" title="Open the block view of document @d" data-testid="admin-pulse-doc">@d.ToString()[..8]</a>
-    }
-    @if (Person.Documents.Count > 6) { <span class="muted">+@(Person.Documents.Count - 6)</span> }
+@* One person in the Pulse (10 Dec 2026; redrawn the same day, the owner: "a better looking log … i like the diagram with
+   squares"): a badge, who and when, the latest action in its colour, one small square per step of the hour (oldest
+   first, coloured like the legend), and the documents touched. *@
+<li class="tl-person" data-testid="admin-pulse-person" data-test="@Person.Test">
+    <span class="tl-badge" style="--hue:@Hue" aria-hidden="true">@Initial</span>
+    <div class="tl-main">
+        <div class="tl-who-line">
+            <a href="users/@Uri.EscapeDataString(Person.UserId)" class="tl-who" data-testid="admin-pulse-account">@Person.Who</a>
+            @if (Person.Test) { <span class="chip test">test</span> }
+        </div>
+        <div class="tl-what-line">
+            <span class="tl-at">@Fmt.Time(Person.LastAt)</span>
+            <span class="tl-kind k-@PulseKinds.Family(Person.LastKind)">@Person.LastWhat</span>
+            <span class="muted">@Person.LastSource</span>
+        </div>
+    </div>
+    <div class="tl-steps" title="@Person.Steps @(Person.Steps == 1 ? "step" : "steps") in this hour" data-testid="admin-pulse-steps">
+        @foreach (var k in Kinds.TakeLast(MaxSquares)) { <span class="sq k-@PulseKinds.Family(k)"></span> }
+        <span class="tl-count">@(Person.Steps > MaxSquares ? $"+{Person.Steps - MaxSquares}" : "")</span>
+    </div>
+    <div class="tl-docs">
+        @foreach (var d in Person.Documents.Take(4))
+        {
+            <a class="doc" href="documents/@d" title="Open the block view of document @d" data-testid="admin-pulse-doc">@d.ToString()[..8]</a>
+        }
+        @if (Person.Documents.Count > 4) { <span class="muted">+@(Person.Documents.Count - 4)</span> }
+    </div>
 </li>
 
 @code {
+    private const int MaxSquares = 16;
+
     [Parameter, EditorRequired] public PulsePerson Person { get; set; } = default!;
+
+    private IReadOnlyList<string> Kinds => Person.Kinds ?? [Person.LastKind];
+
+    /// <summary>The first letter of the masked address.</summary>
+    private string Initial => Person.Who.FirstOrDefault(char.IsLetterOrDigit) is var c && c != default ? char.ToUpperInvariant(c).ToString() : "?";
+
+    /// <summary>A steady colour per account, from its id.</summary>
+    private int Hue
+    {
+        get
+        {
+            var h = 0;
+            foreach (var ch in Person.UserId) h = unchecked(h * 31 + ch);
+            return Math.Abs(h % 12) * 30;
+        }
+    }
 }

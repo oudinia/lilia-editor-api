@@ -51,6 +51,8 @@ public class AdminPulseTests(AdminFixture fx)
         me.LastWhat.Should().Be("Edited a document", "the latest step of that hour");
         me.Steps.Should().Be(Slot(recent.AddMinutes(-1)) == Slot(recent) ? 2 : 1);
         me.Documents.Should().Contain(docA);
+        me.LastKind.Should().Be("editor.edit");
+        me.Kinds.Should().NotBeNull().And.EndWith("editor.edit", "the hour's steps, oldest first, for the squares");
         me.Who.Should().NotContain($"reader{tag}@", "addresses are masked");
 
         var earlierHour = view.Hours.Single(h => (h.Day, h.Hour) == Slot(earlier));
@@ -70,4 +72,15 @@ public class AdminPulseTests(AdminFixture fx)
         (await pulse.LoadAsync(days: 30)).Hours.SelectMany(h => h.People)
             .Should().Contain(p => p.UserId == real && p.LastWhat == "Exported a document", "30 days reaches it");
     }
+
+    [Theory]
+    [InlineData("editor.edit", "write")]
+    [InlineData("document.open", "write")]
+    [InlineData("export", "out")]
+    [InlineData("connector.call", "ai")]
+    [InlineData("connector.connected", "arrive")]
+    [InlineData("ask", "ai")]
+    [InlineData("error", "err")]
+    [InlineData("session.start", "arrive")]
+    public void A_step_kind_has_its_square_colour(string kind, string family) => PulseKinds.Family(kind).Should().Be(family);
 }

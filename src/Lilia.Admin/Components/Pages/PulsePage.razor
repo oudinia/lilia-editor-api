@@ -23,9 +23,9 @@ else
         @if (view.Now.Count == 0) { <p class="muted" data-testid="admin-pulse-now-empty">Nobody active in the last 15 minutes.</p> }
         else
         {
-            <ul class="pulse-people">
+            <ol class="tl-people">
                 @foreach (var p in view.Now) { <PulsePersonLine Person="p" /> }
-            </ul>
+            </ol>
         }
     </section>
 
@@ -68,32 +68,45 @@ else
 
     var shown = selected is { } s ? view.Hours.Where(h => h.Day == s.Day && h.Hour == s.Hour).ToList() : view.Hours.Take(limit).ToList();
     @if (shown.Count == 0) { <p class="muted" data-testid="admin-pulse-empty">Nothing recorded in this window.</p> }
+    <ul class="tl-legend" data-testid="admin-pulse-legend">
+        @foreach (var (family, label) in PulseKinds.Legend) { <li><span class="sq k-@family"></span>@label</li> }
+    </ul>
     @foreach (var day in shown.GroupBy(h => h.Day))
     {
-        <h2 class="pulse-day">@Fmt.DayLong(day.Key)</h2>
-        @foreach (var h in day)
-        {
-            <section class="panel pulse-hour" data-testid="admin-pulse-hour" data-day="@h.Day.ToString("yyyy-MM-dd")" data-hour="@h.Hour">
-                <h3>@($"{h.Hour:00}:00 – {(h.Hour + 1) % 24:00}:00") <span class="muted">@Count(h.People.Count, "person", "people")</span></h3>
-                @if (h.People.Count > 0)
-                {
-                    <ul class="pulse-people">
-                        @foreach (var p in h.People) { <PulsePersonLine Person="p" /> }
-                    </ul>
-                }
-                @{ var saved = h.Saved.Where(d => !h.People.Any(p => p.UserId == d.OwnerId && p.Documents.Contains(d.Id))).ToList(); }
-                @if (saved.Count > 0)
-                {
-                    <p class="pulse-saved" data-testid="admin-pulse-saved"><span class="muted">Last saved in this hour:</span>
-                        @foreach (var d in saved)
+        var dayPeople = day.SelectMany(h => h.People).Select(p => p.UserId).Distinct().Count();
+        var daySteps = day.SelectMany(h => h.People).Sum(p => p.Steps);
+        <h2 class="tl-day">@Fmt.DayLong(day.Key) <span class="muted">@Count(dayPeople, "person", "people") · @Count(daySteps, "step", "steps")</span></h2>
+        <div class="tl">
+            @foreach (var h in day)
+            {
+                <section class="tl-hour" data-testid="admin-pulse-hour" data-day="@h.Day.ToString("yyyy-MM-dd")" data-hour="@h.Hour">
+                    <div class="tl-time">
+                        <span class="tl-clock">@($"{h.Hour:00}:00")</span>
+                        <span class="tl-n">@Count(h.People.Count, "person", "people")</span>
+                    </div>
+                    <div class="tl-body">
+                        @if (h.People.Count > 0)
                         {
-                            <span class="pulse-saved-item"><a class="chip mono" href="documents/@d.Id" data-testid="admin-pulse-doc">@d.Id.ToString()[..8]</a>
-                                <span class="muted">@Fmt.Time(d.At) · </span><a href="users/@Uri.EscapeDataString(d.OwnerId)">@d.Owner</a>@(d.Test ? " · test" : "")</span>
+                            <ol class="tl-people">
+                                @foreach (var p in h.People) { <PulsePersonLine Person="p" /> }
+                            </ol>
                         }
-                    </p>
-                }
-            </section>
-        }
+                        @{ var saved = h.Saved.Where(d => !h.People.Any(p => p.UserId == d.OwnerId && p.Documents.Contains(d.Id))).ToList(); }
+                        @if (saved.Count > 0)
+                        {
+                            <div class="tl-saved" data-testid="admin-pulse-saved">
+                                <span class="tl-saved-label">Last saved in this hour</span>
+                                @foreach (var d in saved)
+                                {
+                                    <span class="tl-saved-item"><a class="doc" href="documents/@d.Id" data-testid="admin-pulse-doc">@d.Id.ToString()[..8]</a>
+                                        <span class="muted">@Fmt.Time(d.At)</span> <a href="users/@Uri.EscapeDataString(d.OwnerId)">@d.Owner</a>@if (d.Test) { <span class="chip test">test</span> }</span>
+                                }
+                            </div>
+                        }
+                    </div>
+                </section>
+            }
+        </div>
     }
     @if (selected is null && view.Hours.Count > limit)
     {

@@ -307,11 +307,56 @@ table.pulse-grid { display: table; border-collapse: separate; border-spacing: 3p
 .pulse-cell:not(:disabled):hover { border-color: var(--ink); }
 .pulse-cell.sel { outline: 2px solid var(--ink); outline-offset: 1px; }
 .pulse-legend { font-size: 13px; margin: 0 0 14px; }
-.pulse-day { font-size: 16px; margin: 20px 0 8px; }
-.pulse-people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.pulse-person { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
-.pulse-who { font-weight: 600; }
-.pulse-person .chip { margin-left: 0; }
-.chip.mono { font-family: var(--mono); font-weight: 500; }
-.pulse-saved { margin: 8px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 14px; }
-.pulse-saved-item .chip { margin-left: 0; margin-right: 4px; }
+/* The log under the grid (redrawn 10 Dec 2026): a timeline of hours; each person a row with a badge, the latest action in
+   its colour, one square per step (the grid's squares, coloured by kind), and the documents. */
+:root { --k-arrive: #94a3b8; --k-write: var(--accent); --k-out: #0d9488; --k-ai: #7c3aed; --k-err: var(--danger); }
+@media (prefers-color-scheme: dark) { :root { --k-arrive: #6b7686; --k-out: #2dd4bf; --k-ai: #b39dff; } }
+.sq { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--k-arrive); flex: none; }
+.sq.k-write { background: var(--k-write); } .sq.k-out { background: var(--k-out); } .sq.k-ai { background: var(--k-ai); } .sq.k-err { background: var(--k-err); }
+.tl-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 18px 0 4px; padding: 0; font-size: 13px; color: var(--muted); }
+.tl-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.tl-day { font-size: 16px; margin: 22px 0 10px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.tl-day .muted { font-size: 13px; font-weight: 400; }
+.tl { position: relative; margin-left: 4px; }
+.tl::before { content: ""; position: absolute; left: 31px; top: 6px; bottom: 6px; width: 2px; background: var(--border); }
+.tl-hour { position: relative; display: grid; grid-template-columns: 64px 1fr; gap: 14px; margin-bottom: 14px; }
+.tl-time { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; padding-top: 6px; z-index: 1; }
+.tl-clock { font: 650 13px var(--mono); color: var(--ink); background: var(--bg); padding: 2px 4px; border-radius: 4px; }
+.tl-n { font-size: 11.5px; color: var(--muted); background: var(--bg); padding: 0 4px; text-align: center; line-height: 1.25; }
+.tl-body { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); padding: 4px 0; min-width: 0; }
+.tl-people { list-style: none; margin: 0; padding: 0; }
+.pulse-now .tl-people { margin: 0 -16px -4px; }
+.tl-person { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-areas: "badge main steps" "badge docs docs";
+             gap: 2px 12px; align-items: center; padding: 8px 14px; }
+.tl-person + .tl-person { border-top: 1px solid var(--border); }
+.tl-person:hover { background: var(--surface-2); }
+.tl-badge { grid-area: badge; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 14px;
+            color: hsl(var(--hue) 60% 30%); background: hsl(var(--hue) 70% 90%); align-self: start; }
+@media (prefers-color-scheme: dark) { .tl-badge { color: hsl(var(--hue) 70% 85%); background: hsl(var(--hue) 35% 25%); } }
+.tl-main { grid-area: main; min-width: 0; }
+.tl-who-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tl-who { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-who-line .chip { margin-left: 0; }
+.tl-what-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 14px; }
+.tl-at { font: 500 12.5px var(--mono); color: var(--muted); }
+.tl-kind { font-weight: 500; }
+.tl-kind.k-write { color: var(--k-write); } .tl-kind.k-out { color: var(--k-out); } .tl-kind.k-ai { color: var(--k-ai); } .tl-kind.k-err { color: var(--k-err); }
+.tl-steps { grid-area: steps; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 3px; max-width: 150px; }
+.tl-count { font-size: 11.5px; color: var(--muted); margin-left: 2px; }
+.tl-docs { grid-area: docs; display: flex; flex-wrap: wrap; gap: 4px; }
+.tl-docs:empty { display: none; }
+.doc { font: 500 12px var(--mono); padding: 1px 7px; border-radius: 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--ink); }
+.doc::before { content: "▤ "; color: var(--muted); }
+.doc:hover { border-color: var(--accent); text-decoration: none; }
+.tl-saved { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 14px; border-top: 1px dashed var(--border); font-size: 13.5px; }
+.tl-people:empty + .tl-saved, .tl-body > .tl-saved:first-child { border-top: 0; }
+.tl-saved-label { color: var(--muted); font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; }
+.tl-saved-item { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.tl-saved-item .chip { margin-left: 0; }
+@media (max-width: 640px) {
+  .tl::before { left: 21px; }
+  .tl-hour { grid-template-columns: 44px 1fr; gap: 8px; }
+  .tl-person { grid-template-columns: 28px minmax(0, 1fr); grid-template-areas: "badge main" "badge steps" "badge docs"; padding: 8px 10px; }
+  .tl-badge { width: 28px; height: 28px; font-size: 13px; }
+  .tl-steps { justify-content: flex-start; max-width: none; }
+}

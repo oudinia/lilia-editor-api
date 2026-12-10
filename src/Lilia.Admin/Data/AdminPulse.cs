@@ -6,7 +6,8 @@ namespace Lilia.Admin.Data;
 
 /// <summary>One person in one hour: their latest step, how many, and the documents they touched (ids only).</summary>
 public sealed record PulsePerson(
-    string UserId, string Who, bool Test, DateTime LastAt, string LastWhat, string LastSource, int Steps, IReadOnlyList<Guid> Documents);
+    string UserId, string Who, bool Test, DateTime LastAt, string LastWhat, string LastSource, int Steps, IReadOnlyList<Guid> Documents,
+    string LastKind = "", IReadOnlyList<string>? Kinds = null);
 
 /// <summary>A document saved in an hour, by its row's last change (it holds only the latest one), with its owner.</summary>
 public sealed record PulseDocument(Guid Id, DateTime At, string OwnerId, string Owner, bool Test);
@@ -20,6 +21,23 @@ public sealed record PulseCell(DateOnly Day, int Hour, int People, int Steps, IR
 public sealed record PulseView(
     IReadOnlyList<DateOnly> Days, IReadOnlyDictionary<(DateOnly Day, int Hour), PulseCell> Cells, IReadOnlyList<PulseHour> Hours,
     IReadOnlyList<PulsePerson> Now, int Steps, int People, bool Capped);
+
+/// <summary>The colour family of a step kind, for the Pulse's squares (10 Dec 2026).</summary>
+public static class PulseKinds
+{
+    public static readonly (string Family, string Label)[] Legend =
+        [("arrive", "Arrived, signed in"), ("write", "Opened, created, edited"), ("out", "Compiled, exported, imported"), ("ai", "Ask Lilia, Claude or ChatGPT"), ("err", "Error")];
+
+    public static string Family(string kind) => kind switch
+    {
+        "document.open" or "document.create" or "document.created" or "editor.edit" => "write",
+        "compile" or "export" or "import" => "out",
+        "ask" => "ai",
+        "error" => "err",
+        _ when kind.StartsWith("connector.", StringComparison.Ordinal) && kind != "connector.connected" => "ai",
+        _ => "arrive",
+    };
+}
 
 /// <summary>
 /// The Pulse (10 Dec 2026, the owner: "latest action or active document and user per date and hour … visualize in one
@@ -91,7 +109,8 @@ public sealed class AdminPulse(IDbContextFactory<LiliaDbContext> factory, TimePr
                 {
                     var last = p.First();
                     return new PulsePerson(p.Key, Who(p.Key), last.Test, last.At, AdminActivity.What(last.Kind, last.Detail), last.Source,
-                        p.Count(), p.Where(s => s.DocumentId is not null).Select(s => s.DocumentId!.Value).Distinct().ToList());
+                        p.Count(), p.Where(s => s.DocumentId is not null).Select(s => s.DocumentId!.Value).Distinct().ToList(),
+                        last.Kind, p.Select(s => s.Kind).Reverse().ToList());
                 }).OrderByDescending(p => p.LastAt).ToList(),
             })
             .ToDictionary(h => h.Key, h => h.People);
@@ -111,7 +130,8 @@ public sealed class AdminPulse(IDbContextFactory<LiliaDbContext> factory, TimePr
         {
             var last = p.First();
             return new PulsePerson(p.Key, Who(p.Key), last.Test, last.At, AdminActivity.What(last.Kind, last.Detail), last.Source,
-                p.Count(), p.Where(s => s.DocumentId is not null).Select(s => s.DocumentId!.Value).Distinct().ToList());
+                p.Count(), p.Where(s => s.DocumentId is not null).Select(s => s.DocumentId!.Value).Distinct().ToList(),
+                last.Kind, p.Select(s => s.Kind).Reverse().ToList());
         }).OrderByDescending(p => p.LastAt).ToList();
 
         var dayList = Enumerable.Range(0, days).Select(i => today.AddDays(-i)).ToList();
