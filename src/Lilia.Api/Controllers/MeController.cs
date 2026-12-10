@@ -216,6 +216,26 @@ public class MeController : ControllerBase
             : StatusCode(StatusCodes.Status403Forbidden, new { code = "TWO_STEP_CODE_REQUIRED", message = "Enter a code from your authenticator app or your email first." });
     }
 
+    public record AppApprovalRequest(string? ClientId);
+
+    /// <summary>
+    /// Lilia's approval page records the app here just before it hands the consent to the sign-in service
+    /// (10 Dec 2026). Like every route, it sits behind the two-step check: an account with two-step on gets
+    /// 403 TWO_STEP_REQUIRED until this session passes it, and the page shows the code screen. An app's own
+    /// token can't call it (only /api/mcp accepts those).
+    /// </summary>
+    [HttpPost("connected-apps/approve")]
+    public async Task<IActionResult> ApproveConnectedApp([FromBody] AppApprovalRequest req, [FromServices] AccountSecurityService security, CancellationToken ct)
+    {
+        var userId = GetUserId();
+        if (string.IsNullOrEmpty(userId)) return Unauthorized();
+        var clientId = req.ClientId?.Trim();
+        if (string.IsNullOrEmpty(clientId) || clientId.Length > 255)
+            return BadRequest(new { code = "VALIDATION_FAILED", message = "An app's client id is 1 to 255 characters." });
+        await security.ApproveAppAsync(userId, User, clientId, Request.Cookies[TwoStepService.DeviceCookie], DateTime.UtcNow, ct);
+        return NoContent();
+    }
+
     // ── Two-step by email, trusted devices (25 Oct 2026) ────────────────────
 
     public record EmailCodeRequest(string? Code, bool TrustDevice = false);
