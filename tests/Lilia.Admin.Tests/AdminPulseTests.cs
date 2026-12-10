@@ -53,6 +53,11 @@ public class AdminPulseTests(AdminFixture fx)
         me.Documents.Should().Contain(docA);
         me.LastKind.Should().Be("editor.edit");
         me.Kinds.Should().NotBeNull().And.EndWith("editor.edit", "the hour's steps, oldest first, for the squares");
+        me.StepList.Should().NotBeNull();
+        me.StepList![^1].Should().Match<PulseStep>(x => x.Kind == "editor.edit" && x.What == "Edited a document" && x.DocumentId == docA,
+            "an opened row lists the hour's steps, oldest first, newest last");
+        view.DayPeople.Should().NotBeNull();
+        view.DayPeople![Slot(recent).Day].Should().BeGreaterThanOrEqualTo(1, "each day says how many people came");
         me.Who.Should().NotContain($"reader{tag}@", "addresses are masked");
 
         var earlierHour = view.Hours.Single(h => (h.Day, h.Hour) == Slot(earlier));

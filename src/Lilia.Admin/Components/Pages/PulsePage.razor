@@ -58,8 +58,38 @@ else
                 }
             </tbody>
         </table>
+        @* Phones (10 Dec 2026, the owner: the squares without numbers didn't say how many people came): one line per day
+           with its people count, and a chip per active hour with that hour's count; a chip opens the hour like a square. *@
+        <ol class="pulse-days" data-testid="admin-pulse-days">
+            @foreach (var d in view.Days)
+            {
+                var n = view.DayPeople?.GetValueOrDefault(d) ?? 0;
+                var active = Enumerable.Range(0, 24).Select(h => view.Cells.GetValueOrDefault((d, h))).OfType<PulseCell>().ToList();
+                <li class="pd-day @(n == 0 ? "empty" : "")" data-testid="admin-pulse-day" data-day="@d.ToString("yyyy-MM-dd")">
+                    <span class="pd-head">
+                        <span class="pd-name">@d.ToString("ddd d MMM", System.Globalization.CultureInfo.InvariantCulture)</span>
+                        <span class="pd-total">@(n == 0 ? "nobody" : Count(n, "person", "people"))</span>
+                    </span>
+                    @if (active.Count > 0)
+                    {
+                        <span class="pd-hours">
+                            @foreach (var c in active)
+                            {
+                                var hour = c.Hour;
+                                var level = c.People >= 5 ? 4 : c.People >= 3 ? 3 : c.People;
+                                var chipCls = $"pd-hour l{level}" + (selected == (d, hour) ? " sel" : "");
+                                <button class="@chipCls" @onclick="() => Select(d, hour)"
+                                        title="@Tip(d, hour, c)" data-testid="admin-pulse-hourchip" data-hour="@hour">
+                                    <span class="pd-h">@($"{hour:00}h")</span><span class="pd-n">@c.People</span>
+                                </button>
+                            }
+                        </span>
+                    }
+                </li>
+            }
+        </ol>
+        <p class="muted pulse-legend"><span class="lg-grid">Each square is an hour; the number is how many people were active in it.</span><span class="lg-days">Each chip is an hour: when, and how many people were active. Tap one to see who.</span></p>
     </div>
-    <p class="muted pulse-legend">Each square is an hour; the number is how many people were active in it.</p>
 
     @if (selected is not null)
     {
