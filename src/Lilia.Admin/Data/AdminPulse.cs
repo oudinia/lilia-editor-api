@@ -46,7 +46,7 @@ public sealed class AdminPulse(IDbContextFactory<LiliaDbContext> factory, TimePr
         var today = DateOnly.FromDateTime(Fmt.ParisLocal(now));
         var firstDay = today.AddDays(1 - days);
         // A day early in UTC, then trimmed to Paris days: Paris is ahead of UTC.
-        var since = firstDay.ToDateTime(TimeOnly.MinValue).AddDays(-1);
+        var since = DateTime.SpecifyKind(firstDay.ToDateTime(TimeOnly.MinValue).AddDays(-1), DateTimeKind.Utc);
 
         var testIds = await _rule.TestIdsAsync(db, ct);
         var steps = await db.UserSteps.AsNoTracking().Where(s => s.At >= since)
