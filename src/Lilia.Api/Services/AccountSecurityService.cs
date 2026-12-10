@@ -118,6 +118,39 @@ public class AccountSecurityService
         return true;
     }
 
+    // ── Connected apps approved from Lilia's page (10 Dec 2026) ─────────────
+
+    public static string AppApprovalKey(string userId, string clientId) => $"app-approval:{userId}:{clientId}";
+
+    /// <summary>
+    /// Records that the author approved this app from Lilia's page, just before the page hands the consent
+    /// to the sign-in service. The request has been through the two-step check, so for an account with
+    /// two-step on this session has passed it: <c>TwoStepPassed</c> is true only then. An approval made
+    /// while two-step was off doesn't count once it's turned on: the app has to be approved again.
+    /// </summary>
+    public async Task ApproveAppAsync(string userId, ClaimsPrincipal user, string clientId, string? deviceToken, DateTime now, CancellationToken ct = default)
+    {
+        var passed = await IsEnabledAsync(userId, ct)
+            && (Session(user) is null || await PassedAsync(user, userId, deviceToken, now, ct));
+        var row = await _db.ConnectedAppApprovals.FirstOrDefaultAsync(a => a.UserId == userId && a.ClientId == clientId, ct);
+        if (row is null) _db.ConnectedAppApprovals.Add(row = new Lilia.Core.Entities.ConnectedAppApproval { UserId = userId, ClientId = clientId });
+        row.TwoStepPassed = passed;
+        row.ApprovedAt = now;
+        await _db.SaveChangesAsync(ct);
+        _cache.Remove(AppApprovalKey(userId, clientId));
+        _logger.LogInformation("[Security] {UserId} approved app {ClientId} (two-step passed: {Passed})", userId, clientId, passed);
+    }
+
+    /// <summary>Whether this app was approved from a session that had passed two-step (what a two-step account's app tokens need).</summary>
+    public async Task<bool> AppApprovedWithTwoStepAsync(string userId, string clientId, CancellationToken ct = default)
+    {
+        var key = AppApprovalKey(userId, clientId);
+        if (_cache.TryGetValue(key, out bool ok)) return ok;
+        ok = await _db.ConnectedAppApprovals.AsNoTracking().AnyAsync(a => a.UserId == userId && a.ClientId == clientId && a.TwoStepPassed, ct);
+        _cache.Set(key, ok, TimeSpan.FromSeconds(30));
+        return ok;
+    }
+
     // ── Sessions, through Stytch's server API ───────────────────────────────
 
     private HttpClient Client()
@@ -176,13 +209,19 @@ public class AccountSecurityService
 /// Two-step sign-in, enforced: once an author turns it on, a session that hasn't passed the second step
 /// gets 403 TWO_STEP_REQUIRED (the editor then asks for a code). It passes with an authenticator or
 /// recovery code, an email code (25 Oct), or a trusted device's cookie (25 Oct). The two email-code
-/// routes stay open so the code can be asked for. Apps connected over the connector are let through:
-/// their consent was given from a signed-in browser. Tokens without Stytch's session (development
-/// identities on a test stack) are let through too.
+/// routes stay open so the code can be asked for. Tokens without Stytch's session (development
+/// identities on a test stack) are let through.
+/// Apps connected over the connector (10 Dec 2026): the consent goes from the browser straight to the
+/// sign-in service, so it proves nothing about two-step. For an account with two-step on, an app's token
+/// is accepted only if Lilia's approval page recorded the app from a session that had passed two-step;
+/// otherwise 401, so the app asks the author to connect again (and the page asks for the code).
 /// </summary>
 public class TwoStepMiddleware
 {
     /// <summary>Reachable before the second step: asking for and entering an email code.</summary>
+    /// <summary>The 401 code for an app token of a two-step account without an approval made after two-step.</summary>
+    public const string AppNeedsTwoStepApproval = "APP_NEEDS_TWO_STEP_APPROVAL";
+
     public static readonly string[] OpenBeforeSecondStep = ["/api/me/two-step/email/send", "/api/me/two-step/email/verify"];
 
     private readonly RequestDelegate _next;
@@ -195,8 +234,26 @@ public class TwoStepMiddleware
         var path = context.Request.Path.Value ?? "";
         if (!string.IsNullOrEmpty(userId)
             && path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
+            && Lilia.Api.Mcp.McpOAuth.IsConnectedAppToken(user))
+        {
+            var clientId = user.FindFirst("client_id")?.Value ?? "";
+            if (await security.IsEnabledAsync(userId, context.RequestAborted)
+                && !await security.AppApprovedWithTwoStepAsync(userId, clientId, context.RequestAborted))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    code = AppNeedsTwoStepApproval,
+                    message = "This Lilia account uses two-step sign-in. Connect this app to Lilia again and enter your code to approve it.",
+                });
+                return;
+            }
+            await _next(context);
+            return;
+        }
+        if (!string.IsNullOrEmpty(userId)
+            && path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
             && !OpenBeforeSecondStep.Any(p => path.Equals(p, StringComparison.OrdinalIgnoreCase))
-            && !Lilia.Api.Mcp.McpOAuth.IsConnectedAppToken(user)
             && AccountSecurityService.Session(user) is not null
             && await security.IsEnabledAsync(userId, context.RequestAborted)
             && !await security.PassedAsync(user, userId, context.Request.Cookies[TwoStepService.DeviceCookie], DateTime.UtcNow, context.RequestAborted))

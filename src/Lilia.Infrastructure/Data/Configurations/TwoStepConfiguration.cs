@@ -57,3 +57,18 @@ public class TwoStepSessionPassConfiguration : IEntityTypeConfiguration<TwoStepS
         builder.HasOne<User>().WithMany().HasForeignKey(p => p.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }
+
+/// <summary>Apps approved from Lilia's own page, and whether that page's session had passed two-step (10 Dec 2026).</summary>
+public class ConnectedAppApprovalConfiguration : IEntityTypeConfiguration<ConnectedAppApproval>
+{
+    public void Configure(EntityTypeBuilder<ConnectedAppApproval> builder)
+    {
+        builder.ToTable("connected_app_approvals");
+        builder.HasKey(a => new { a.UserId, a.ClientId });
+        builder.Property(a => a.UserId).HasColumnName("user_id").HasMaxLength(255);
+        builder.Property(a => a.ClientId).HasColumnName("client_id").HasMaxLength(255);
+        builder.Property(a => a.TwoStepPassed).HasColumnName("two_step_passed");
+        builder.Property(a => a.ApprovedAt).HasColumnName("approved_at").HasDefaultValueSql("NOW()");
+        builder.HasOne<User>().WithMany().HasForeignKey(a => a.UserId).OnDelete(DeleteBehavior.Cascade);
+    }
+}

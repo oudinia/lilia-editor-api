@@ -1988,6 +1988,33 @@ namespace Lilia.Infrastructure.Migrations
                     b.ToTable("companion_app_waitlist", (string)null);
                 });
 
+            modelBuilder.Entity("Lilia.Core.Entities.ConnectedAppApproval", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("user_id");
+
+                    b.Property<string>("ClientId")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("client_id");
+
+                    b.Property<DateTime>("ApprovedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("approved_at")
+                        .HasDefaultValueSql("NOW()");
+
+                    b.Property<bool>("TwoStepPassed")
+                        .HasColumnType("boolean")
+                        .HasColumnName("two_step_passed");
+
+                    b.HasKey("UserId", "ClientId");
+
+                    b.ToTable("connected_app_approvals", (string)null);
+                });
+
             modelBuilder.Entity("Lilia.Core.Entities.ConversionAudit", b =>
                 {
                     b.Property<Guid>("Id")
@@ -9994,6 +10021,15 @@ namespace Lilia.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("Comment");
+                });
+
+            modelBuilder.Entity("Lilia.Core.Entities.ConnectedAppApproval", b =>
+                {
+                    b.HasOne("Lilia.Core.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Lilia.Core.Entities.ConversionAudit", b =>
