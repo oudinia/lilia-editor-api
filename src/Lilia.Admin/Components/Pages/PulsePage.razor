@@ -34,13 +34,13 @@ else
     <div class="pulse-grid-wrap">
         <table class="pulse-grid" data-testid="admin-pulse-grid">
             <thead>
-                <tr><th></th>@for (var h = 0; h < 24; h++) { <th scope="col">@(h % 3 == 0 ? h.ToString("00") : "")</th> }</tr>
+                <tr><th class="pg-day"></th>@for (var h = 0; h < 24; h++) { <th scope="col" class="@(h % 6 == 0 ? "h6" : h % 3 == 0 ? "h3" : "")">@(h % 3 == 0 ? h.ToString("00") : "")</th> }</tr>
             </thead>
             <tbody>
                 @foreach (var d in view.Days)
                 {
                     <tr>
-                        <th scope="row">@d.ToString("ddd d MMM", System.Globalization.CultureInfo.InvariantCulture)</th>
+                        <th scope="row" class="pg-day"><span class="d-long">@d.ToString("ddd d MMM", System.Globalization.CultureInfo.InvariantCulture)</span><span class="d-short">@d.ToString("ddd d", System.Globalization.CultureInfo.InvariantCulture)</span></th>
                         @for (var h = 0; h < 24; h++)
                         {
                             var hour = h;

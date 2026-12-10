@@ -291,14 +291,29 @@ label.check { display: inline-flex; align-items: center; gap: 8px; cursor: point
 .panel h2, .panel h3 { margin: 0 0 8px; font-size: 15px; }
 .panel h2 .muted, .panel h3 .muted { font-weight: 400; font-size: 13px; margin-left: 6px; }
 .pulse-now { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
-.pulse-grid-wrap { overflow-x: auto; margin: 6px 0 4px; }
-table.pulse-grid { display: table; border-collapse: separate; border-spacing: 3px; background: var(--surface); width: auto; font-size: 12px; }
+/* The grid fills its width at any size (10 Dec 2026, the owner on a phone: "more adaptive"): 24 fluid columns, numbers
+   while a square is wide enough, plain squares below; the day label shortens and the hour marks thin out. */
+.pulse-grid-wrap { container-type: inline-size; max-width: 980px; margin: 6px 0 4px; }
+table.pulse-grid { display: table; table-layout: fixed; width: 100%; border-collapse: separate; border-spacing: 3px; background: var(--surface); font-size: 12px; }
 .pulse-grid th, .pulse-grid td { padding: 0; background: none; border: 0; text-align: center; }
-.pulse-grid tbody th { text-align: right; padding-right: 8px; white-space: nowrap; font-weight: 500; }
-.pulse-grid thead th { font-weight: 500; height: 18px; }
+.pulse-grid th.pg-day { width: 84px; text-align: right; padding-right: 8px; white-space: nowrap; font-weight: 500; }
+.pulse-grid thead th { font-weight: 500; height: 18px; overflow: visible; white-space: nowrap; }
 .pulse-grid tbody tr:hover { background: none; }
-.pulse-cell { width: 28px; height: 24px; padding: 0; border-radius: 4px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
-              border: 1px solid transparent; color: var(--ink); background: var(--surface-2); }
+.pulse-grid .d-short { display: none; }
+.pulse-cell { display: block; width: 100%; aspect-ratio: 6 / 5; min-height: 0; padding: 0; border-radius: 4px; font-size: 11px; font-weight: 600;
+              font-variant-numeric: tabular-nums; line-height: 1; border: 1px solid transparent; color: var(--ink); background: var(--surface-2); }
+@container (max-width: 640px) {
+  table.pulse-grid { border-spacing: 2px; font-size: 11px; }
+  .pulse-grid th.pg-day { width: 50px; padding-right: 5px; }
+  .pulse-grid .d-long { display: none; }
+  .pulse-grid .d-short { display: inline; }
+  .pulse-grid thead th.h3 { color: transparent; }
+  .pulse-cell { font-size: 0; border-radius: 3px; aspect-ratio: 1; }
+}
+@container (max-width: 360px) {
+  table.pulse-grid { border-spacing: 1px; }
+  .pulse-cell { border-radius: 2px; }
+}
 .pulse-cell:disabled { cursor: default; color: transparent; }
 .pulse-cell.l1 { background: color-mix(in srgb, var(--accent) 22%, var(--surface)); }
 .pulse-cell.l2 { background: color-mix(in srgb, var(--accent) 42%, var(--surface)); }
