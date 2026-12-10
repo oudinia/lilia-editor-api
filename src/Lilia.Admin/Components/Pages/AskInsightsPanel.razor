@@ -14,9 +14,9 @@
     <div class="ask-ins-body @(open ? "open" : "")" data-testid="admin-ask-insights-body">
         <h2>Prompt insights <span class="muted">last @(I?.Days ?? 30) days</span></h2>
         <p class="ask-ins-note">Never the words of a question: only its topic, its length, the model, and what the answer did.</p>
-        @if (I?.Apps is { Calls: > 0 } || I?.Apps is { Prompts.Count: > 0 })
+        @if (I?.Apps is { Calls: > 0 } || I?.Apps is { Prompts.Count: > 0 } || I?.Apps is { Visits: > 0 })
         {
-            <p class="ask-ins-jump"><a href="#ask-ins-apps" data-testid="admin-ask-apps-jump">Through apps (@I!.Apps!.Calls tool calls) ↓</a></p>
+            <p class="ask-ins-jump"><a href="#ask-ins-apps" data-testid="admin-ask-apps-jump">Through apps (@I!.Apps!.Calls tool call@(I!.Apps!.Calls == 1 ? "" : "s")) ↓</a></p>
         }
         <h3 class="ask-ins-part">Ask Lilia</h3>
         @if (I is null)
@@ -165,6 +165,7 @@
         var parts = new List<string>();
         if (I.Questions > 0) parts.Add($"{I.Questions} question{(I.Questions == 1 ? "" : "s")}");
         if (I.Apps is { Calls: > 0 } a) parts.Add($"{a.Calls} app call{(a.Calls == 1 ? "" : "s")}");
+        else if (I.Apps is { Visits: > 0 } v) parts.Add($"{v.Visits} app visit{(v.Visits == 1 ? "" : "s")}, no tool call yet");
         return parts.Count == 0 ? "nothing yet" : string.Join(" · ", parts);
     }
 

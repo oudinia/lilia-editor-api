@@ -137,7 +137,8 @@ public sealed class AdminAskInsights(IDbContextFactory<LiliaDbContext> factory, 
         static List<AskCount> Count(IEnumerable<string> labels) => labels.GroupBy(l => l).Select(g => new AskCount(g.Key, g.Count()))
             .OrderByDescending(c => c.Count).ThenBy(c => c.Label).ToList();
         return new AppInsights(calls.Count, calls.Count(c => !c.Ok),
-            steps.Where(s => s.Kind is "connector.call" or "connector.prompt" && s.SessionId != null).Select(s => s.SessionId).Distinct().Count(),
+            // Every visit through an app, with or without a tool call (10 Dec 2026: "connected, loaded 36 tools, no call yet" read as "nothing yet").
+            steps.Where(s => s.SessionId != null).Select(s => s.SessionId).Distinct().Count(),
             calls.Where(c => c.DocumentId != null).Select(c => c.DocumentId).Distinct().Count(),
             ms.Count == 0 ? null : ms[(ms.Count - 1) / 2],
             Count(calls.Select(c => c.Tool)), Count(calls.Select(c => c.App)), prompts, calls.Take(AppCallsShown).ToList(),
