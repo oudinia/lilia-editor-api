@@ -138,5 +138,15 @@
     "slug": "tikz-looped-arrows-fix",
     "title": "Symmetric clockwise and counter-clockwise loop arrows",
     "post": "latex-tikz-looped-arrows"
+  },
+  {
+    "slug": "prism-export-main",
+    "title": "A complete article on heat diffusion: equations, a table, a figure and references",
+    "post": "prism-alternative-lilia-editor"
+  },
+  {
+    "slug": "overleaf-pendulum-main",
+    "title": "A small lab report on a pendulum: equations, a table, a TikZ plot and references",
+    "post": "overleaf-and-lilia-zip-round-trip"
   }
 ]

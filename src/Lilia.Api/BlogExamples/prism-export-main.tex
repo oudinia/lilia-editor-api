@@ -1,0 +1,87 @@
+\documentclass[11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usepackage{booktabs}
+\usepackage{hyperref}
+
+\title{Heat Diffusion in a Thin Rod: A Small Numerical Study}
+\author{A. Researcher\\Department of Physics}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We solve the one-dimensional heat equation on a thin rod with a finite-difference scheme and compare the numerical solution with the exact series. The scheme is stable for a time step below a simple bound, and the error falls with the grid spacing.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+Heat conduction in a thin rod is the standard first example of a parabolic equation \cite{carslaw1959,strang2007}. Finite-difference schemes for it are simple to write and cheap to run, so they make a good test of a new workflow. In Section~\ref{sec:methods} we state the model and the scheme, and in Section~\ref{sec:results} we compare the result with the exact solution.
+
+\section{Methods}
+\label{sec:methods}
+Let $u(x,t)$ be the temperature of a rod of length $L$ with both ends held at zero. It obeys
+\begin{equation}
+  \frac{\partial u}{\partial t} = \alpha \,\frac{\partial^2 u}{\partial x^2},
+  \label{eq:heat}
+\end{equation}
+where $\alpha > 0$ is the thermal diffusivity. With the initial profile $u(x,0)=\sin(\pi x / L)$ the exact solution is
+\begin{equation}
+  u(x,t) = \exp\!\left(-\frac{\alpha \pi^{2} t}{L^{2}}\right)\sin\frac{\pi x}{L}.
+  \label{eq:exact}
+\end{equation}
+We use the explicit scheme
+\begin{equation}
+  u_i^{n+1} = u_i^{n} + r\left(u_{i+1}^{n} - 2u_i^{n} + u_{i-1}^{n}\right),
+  \qquad r = \frac{\alpha\,\Delta t}{\Delta x^{2}},
+  \label{eq:scheme}
+\end{equation}
+which is stable for $r \le 1/2$.
+
+\section{Results}
+\label{sec:results}
+Table~\ref{tab:errors} lists the maximum error at $t=0.1$ for three grid spacings, with $\alpha = L = 1$ and $r = 0.4$. Halving $\Delta x$ cuts the error by about a factor of four, as the second-order spatial scheme predicts. Figure~\ref{fig:profile} shows the profile at $t = 0.1$.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Maximum error against the exact solution~\eqref{eq:exact}.}
+  \label{tab:errors}
+  \begin{tabular}{lcc}
+    \toprule
+    $\Delta x$ & $\Delta t$ & Max error \\
+    \midrule
+    0.10   & 0.0040   & $4.3\times 10^{-3}$ \\
+    0.05   & 0.0010   & $1.1\times 10^{-3}$ \\
+    0.025  & 0.00025  & $2.6\times 10^{-4}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  % In a real project this is \includegraphics{figures/profile.png}
+  \begin{tikzpicture}
+    \draw[->] (0,0) -- (4.4,0) node[right] {$x$};
+    \draw[->] (0,0) -- (0,0.8) node[above] {$u$};
+    \draw[thick,domain=0:4,samples=60,smooth,variable=\x]
+      plot ({\x},{0.45*sin(180*\x/4)});
+  \end{tikzpicture}
+  \caption{Exact temperature profile at $t=0.1$, drawn with TikZ as a stand-in for an exported figure.}
+  \label{fig:profile}
+\end{figure}
+
+The scheme in Eq.~\eqref{eq:scheme} is therefore both stable and accurate for this problem.
+
+
+\begin{thebibliography}{9}
+\bibitem{carslaw1959} H.~S. Carslaw and J.~C. Jaeger.
+  \textit{Conduction of Heat in Solids}. Oxford University Press, 2nd edition, 1959.
+\bibitem{strang2007} Gilbert Strang.
+  \textit{Computational Science and Engineering}. Wellesley-Cambridge Press, 2007.
+\end{thebibliography}
+
+\end{document}
