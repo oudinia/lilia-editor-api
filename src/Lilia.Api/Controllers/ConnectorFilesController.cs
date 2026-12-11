@@ -27,6 +27,9 @@ public class ConnectorFilesController(
     ILaTeXRenderService latexRender,
     Lilia.Api.Services.OperationLog operations,
     IEntitlementService entitlements,
+    IServiceScopeFactory scopes,
+    DocumentVersions documentVersions,
+    IConfiguration config,
     ILogger<ConnectorFilesController> logger) : ControllerBase
 {
     private string? UserId => User.FindFirst("sub")?.Value
@@ -46,7 +49,8 @@ public class ConnectorFilesController(
         if (doc is null) return Explain(404, "This document is no longer available.");
         var name = FileName(doc.Title);
         // Over a per-document cap (8 Dec 2026, #312): only the PDF, watermarked; a link made before the lock is refused too.
-        if (doc.CapLock is { } capLocked && t.Format != "pdf")
+        var accessible = t.Format == ConnectorTransfers.AccessiblePdf;
+        if (doc.CapLock is { } capLocked && t.Format != "pdf" && !accessible)
             return Explain(402, DocumentCapLock.ConnectorMessage(capLocked, DocumentCapLock.Refused.Export));
         // Word exports a month (the owner, 4 Dec 2026): counted when the file is taken, so a link made while some were
         // left is refused once they are used, the same rule as the export screens.
@@ -61,7 +65,7 @@ public class ConnectorFilesController(
         var result = await FileAsync(t, doc, name);
         // A file taken through the connector is an operation (paying per operation, 10 Nov 2026); a refusal isn't.
         if (result is FileResult)
-            await operations.RecordExportAsync(t.UserId, t.DocumentId, t.Format == "latex" ? "tex" : t.Format, "connector");
+            await operations.RecordExportAsync(t.UserId, t.DocumentId, accessible ? "pdf" : t.Format == "latex" ? "tex" : t.Format, "connector", accessible);
         return result;
     }
 
@@ -81,6 +85,8 @@ public class ConnectorFilesController(
                     if (pdf is null || pdf.Length < 100 || !pdf.AsSpan(0, 4).SequenceEqual("%PDF"u8))
                         return Explain(422, "Lilia could not make a PDF of this document: it does not compile. Open it in Lilia and run Validate, or ask the app to check it.");
                     return File(pdf, "application/pdf", $"{name}.pdf");
+                case ConnectorTransfers.AccessiblePdf:
+                    return await AccessiblePdfAsync(t, doc, name);
                 case "docx":
                     return File(await exports.ExportToDocxAsync(t.DocumentId),
                         "application/vnd.openxmlformats-officedocument.wordprocessingml.document", $"{name}.docx");
@@ -97,6 +103,12 @@ public class ConnectorFilesController(
                     return File(System.Text.Encoding.UTF8.GetBytes(tex), "application/x-tex", $"{name}.tex");
             }
         }
+        catch (Lilia.Engines.TaggedPdfUnavailableException notTaggable)
+        {
+            // Chinese, Japanese or Korean text, or a class LaTeX can't tag yet: about the document, not a server failure.
+            logger.LogInformation("[Connector] accessible PDF of {DocId} refused: {Reason}", t.DocumentId, notTaggable.Message);
+            return Explain(422, $"{notTaggable.Message} The usual PDF still exports: ask the app for the pdf without accessible.");
+        }
         catch (Lilia.Engines.TexSafety.UnsafeLatexException unsafeLatex)
         {
             // The sandbox's guard refusing what the document asks for (\write18 and the like) is an
@@ -109,6 +121,29 @@ public class ConnectorFilesController(
             logger.LogError(ex, "[Connector] {Format} export of {DocId} failed", t.Format, t.DocumentId);
             return Explain(500, "Lilia could not produce this file. Try again, or export it from the editor.");
         }
+    }
+
+    /// <summary>
+    /// The accessible PDF behind a link export_document gave once it was made (11 Dec 2026): from the compile cache, or, when
+    /// it was evicted or the document changed, from the Export dialog's compile (AccessiblePdfJobs), waited for at most
+    /// Export:AccessibleWaitSeconds; past that a sentence asking to reload, as the PDF is still being made.
+    /// </summary>
+    private async Task<IActionResult> AccessiblePdfAsync(ConnectorTransfers.ExportTicket t, Lilia.Core.DTOs.DocumentDto doc, string name)
+    {
+        if (await CompileErrorAsync(doc) is { } compileError)
+            return Explain(422, $"Lilia could not make a PDF of this document: it does not compile. {compileError} Open it in Lilia and run Validate, or ask the app to check it.");
+        var key = await AccessiblePdfJobs.KeyAsync(documentVersions, t.DocumentId, doc.CapLock is not null) ?? $"{t.DocumentId}|{AccessiblePdfJobs.Engine}";
+        var job = AccessiblePdfJobs.Start(scopes, key, t.DocumentId, keepFailure: TimeSpan.FromMinutes(2));
+        var wait = TimeSpan.FromSeconds(config.GetValue("Export:AccessibleWaitSeconds", 90d));
+        if (await Task.WhenAny(job, Task.Delay(wait, HttpContext.RequestAborted)) != job)
+        {
+            Response.Headers.RetryAfter = LiliaMcpTools.AccessibleRetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return Explain(202, $"Your accessible PDF is still being prepared: it takes longer than the usual PDF. Reload this page in {LiliaMcpTools.AccessibleRetryAfterSeconds} seconds; the link works for 15 minutes.");
+        }
+        var (pdf, _) = await job;
+        if (pdf is null || pdf.Length < 100 || !pdf.AsSpan(0, 4).SequenceEqual("%PDF"u8))
+            return Explain(422, "Lilia could not make an accessible PDF of this document. Open it in Lilia and run Validate, or ask the app to check it.");
+        return File(pdf, "application/pdf", $"{name}.pdf");
     }
 
     private async Task<string?> CompileErrorAsync(Lilia.Core.DTOs.DocumentDto doc)

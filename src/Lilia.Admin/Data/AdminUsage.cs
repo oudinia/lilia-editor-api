@@ -408,6 +408,8 @@ public sealed class AdminUsage(IDbContextFactory<LiliaDbContext> factory, TimePr
             var u = credits * UnitsPerCredit;
             if (credits >= 0 && u == decimal.Truncate(u)) return (int)u;
         }
+        // The accessible PDF a plan doesn't price costs its PDF export (ConnectorCredits.AccessiblePdfKey, 11 Dec 2026).
+        if (action == "export.pdf.accessible") return Price(slug, caps, "export.pdf");
         return (slug == "free" ? FreePrices : PaidPrices).GetValueOrDefault(action);
     }
 
@@ -415,7 +417,8 @@ public sealed class AdminUsage(IDbContextFactory<LiliaDbContext> factory, TimePr
     internal static string? PricedAction(string kind, string format) => kind switch
     {
         "check" => "check",
-        "export.pdf" or "export.accessible_pdf" => "export.pdf",
+        "export.pdf" => "export.pdf",
+        "export.accessible_pdf" => "export.pdf.accessible",
         "export.file" => format switch
         {
             "docx" => "export.docx", "tex" or "latex" => "export.tex", "zip" => "export.zip", "html" => "export.html",

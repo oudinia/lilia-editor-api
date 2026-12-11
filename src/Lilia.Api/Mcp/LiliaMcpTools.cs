@@ -35,6 +35,8 @@ public sealed class LiliaMcpTools(
     CheckMemoStore checks,
     IVersionService versions,
     IEntitlementService entitlements,
+    IServiceScopeFactory scopes,
+    DocumentVersions documentVersions,
     ILogger<LiliaMcpTools> logger)
 {
     // check_document's last verdict per document (checks), for export_document's lastCheck (MCP-82: the
@@ -295,11 +297,15 @@ public sealed class LiliaMcpTools(
         return needsUnicodeEngine ? "xelatex" : "pdflatex";
     }
 
+    /// <summary>The seconds an assistant is asked to wait before calling export_document again for an accessible PDF.</summary>
+    internal const int AccessibleRetryAfterSeconds = 20;
+
     [McpServerTool(Name = "export_document", Title = "Export a document", ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("A download link for the document as pdf, tex (one LaTeX file; alias latex), zip (an Overleaf-style LaTeX project) or docx (Word; alias word; Free has 3 Word exports a month, Pro unlimited). The file is not returned here: give the author the link (valid 15 minutes) to click. The reply also says whether the document last compiled (lastCheck); for a pdf, run check_document first if it never has; when that check found this version does not compile, no pdf link is given (tex and zip still are). Read access is enough.")]
+    [Description("A download link for the document as pdf, tex (one LaTeX file; alias latex), zip (an Overleaf-style LaTeX project) or docx (Word; alias word; Free has 3 Word exports a month, Pro unlimited). The file is not returned here: give the author the link (valid 15 minutes) to click. The reply also says whether the document last compiled (lastCheck); for a pdf, run check_document first if it never has; when that check found this version does not compile, no pdf link is given (tex and zip still are). Read access is enough. accessible true (pdf only) makes the accessible PDF, tagged for screen readers (PDF/UA): offer it when the author or a reader uses a screen reader, or a university, journal, funder or employer requires accessible documents. It costs what a PDF export costs. It can take a minute or more: when the reply has status \"preparing\", nothing was charged; call export_document again with the same arguments after retryAfterSeconds.")]
     public async Task<object> ExportDocument(
         [Description("The document id.")] string documentId,
-        [Description("pdf (default), tex, zip or docx.")] string? format = null)
+        [Description("pdf (default), tex, zip or docx.")] string? format = null,
+        [Description("true for the accessible PDF, tagged for screen readers (PDF/UA); pdf only. Default false.")] bool? accessible = null)
     {
         if (await OpenAsync(documentId) is not { } d) return NoDocument(documentId);
         var f = (format ?? "pdf").Trim().ToLowerInvariant().TrimStart('.');
@@ -307,6 +313,10 @@ public sealed class LiliaMcpTools(
         if (f is "word") f = "docx";
         if (!ConnectorTransfers.ExportFormats.Contains(f))
             return new { error = $"Unknown format '{format}'. Choose one of: {string.Join(", ", ConnectorTransfers.ExportFormats)}." };
+        // The accessible PDF (the owner, 11 Dec 2026): a PDF only, so said plainly for any other format.
+        var tagged = accessible == true;
+        if (tagged && f != "pdf")
+            return new { error = $"accessible applies to the pdf format only: the accessible PDF is a tagged PDF for screen readers. Ask for format pdf with accessible true, or {f} without accessible." };
         // Over its owner's per-document caps (8 Dec 2026, #312): the PDF only, watermarked.
         if (d.CapLock is { } capLocked && f != "pdf") return CapLocked(capLocked, DocumentCapLock.Refused.Export);
         // Word exports a month (the owner, 4 Dec 2026: Free 3, Pro unlimited): said now rather than on a link that
@@ -339,9 +349,65 @@ public sealed class LiliaMcpTools(
                 category = "does-not-compile",
                 url = EditorUrl(d.Id),
             };
+        // The accessible PDF is made before its link is given (11 Dec 2026): LaTeX's tagged PDF takes a minute or more,
+        // longer than a click on a link (Cloudflare, about 125 s) or this call may wait. It is the Export dialog's compile
+        // (AccessiblePdfJobs): within Connector:AccessibleWaitSeconds the link, else "preparing", and the next call finds
+        // the same compile, or its PDF in the compile cache. A preparing reply is not charged (ConnectorAllowance.Pending).
+        string? engine = null;
+        if (tagged)
+        {
+            var key = await AccessiblePdfJobs.KeyAsync(documentVersions, d.Id, d.CapLock is not null) ?? $"{d.Id}|{AccessiblePdfJobs.Engine}";
+            // A failure is kept two minutes: the assistant calls again only every so often, and must read the error.
+            var job = AccessiblePdfJobs.Start(scopes, key, d.Id, keepFailure: TimeSpan.FromMinutes(2));
+            var wait = TimeSpan.FromSeconds(config.GetValue("Connector:AccessibleWaitSeconds", 25d));
+            if (await Task.WhenAny(job, Task.Delay(wait)) != job)
+                return new
+                {
+                    status = "preparing",
+                    documentId = d.Id,
+                    message = $"The accessible PDF of \"{d.Title}\" is still being prepared: a tagged PDF takes longer than the usual one, often a minute or more. Nothing was charged yet. Call export_document again with the same documentId, format \"pdf\" and accessible true in {AccessibleRetryAfterSeconds} seconds; tell the author it is on its way.",
+                    retryAfterSeconds = AccessibleRetryAfterSeconds,
+                };
+            try
+            {
+                engine = (await job).Engine;
+            }
+            catch (Lilia.Engines.TaggedPdfUnavailableException notTaggable)
+            {
+                // Chinese, Japanese or Korean text, or a class LaTeX can't tag yet: the reason, as the Export dialog says it.
+                return new
+                {
+                    error = notTaggable.Message,
+                    category = "accessible-pdf-unavailable",
+                    note = "The usual PDF still exports: call export_document with format pdf, without accessible.",
+                };
+            }
+            catch (Lilia.Engines.TexSafety.UnsafeLatexException unsafeLatex)
+            {
+                return new { error = $"Lilia will not make a PDF of this document: {unsafeLatex.Message}", category = "unsafe-latex" };
+            }
+            catch (TimeoutException)
+            {
+                return new
+                {
+                    error = "The accessible PDF took too long to make and was stopped: LaTeX couldn't finish a document this long in time. Export the usual PDF, or tex or zip.",
+                    category = "too-long",
+                };
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "[Mcp] export_document's accessible PDF failed for {DocId}", d.Id);
+                return new
+                {
+                    error = $"Lilia could not make the accessible PDF: {ex.Message}",
+                    category = "does-not-compile",
+                    url = EditorUrl(d.Id),
+                };
+            }
+        }
         try
         {
-            var (token, expires) = transfers.IssueExport(UserId, d.Id, f);
+            var (token, expires) = transfers.IssueExport(UserId, d.Id, tagged ? ConnectorTransfers.AccessiblePdf : f);
             // MCP-72: say what is known about compiling, so a pdf link to a broken document isn't a surprise.
             var v = await db.Documents.AsNoTracking().Where(x => x.Id == d.Id)
                 .Select(x => new { x.ValidationCheckedAt, x.ValidationErrorCount, x.ValidationWarningCount })
@@ -357,6 +423,8 @@ public sealed class LiliaMcpTools(
             {
                 url = $"{McpOAuth.PublicOrigin(config)}/api/connector/files/{Uri.EscapeDataString(token)}",
                 format = f,
+                accessible = tagged ? true : (bool?)null,
+                standard = tagged ? engine == "typst" ? "PDF/UA-1" : "PDF/UA-2" : null,
                 title = d.Title,
                 expiresAt = expires,
                 lastCheck,

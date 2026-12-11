@@ -149,6 +149,8 @@ public sealed class LiliaMcpPrompts
             1. If "{document}" is not an id, list_documents once and pick it.
             2. export_document with format {f}. For a pdf, if the reply says the document was never checked or doesn't compile, run
                check_document, say what is wrong, and offer the tex or zip instead (they export even when the PDF can't be made).
+               For a reader who uses a screen reader, or a body that requires accessible documents, add accessible true (pdf only):
+               if the reply says status "preparing", call it again after retryAfterSeconds.
             3. Give the author the link (valid 15 minutes). Don't paste the file.
             """;
     }

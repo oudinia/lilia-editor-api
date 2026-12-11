@@ -351,7 +351,7 @@ public sealed class ConnectorAllowance(
         }
         // Credits used up: a PDF export still runs, free, a few times a day (the owner, 7 Dec 2026, #312: nobody is left
         // without their PDF). The plan's freePdfExportsPerDay, editable in the admin; 3 by default.
-        if (action == "export.pdf" && plan.FreePdfPerDay > 0)
+        if (ConnectorCredits.IsPdfExport(action) && plan.FreePdfPerDay > 0)
         {
             var pdfKey = FreePdfDayKey(userId, now);
             var pdfs = int.TryParse(await cache.GetStringAsync(pdfKey, ct), out var fp) ? fp : 0;
@@ -365,7 +365,7 @@ public sealed class ConnectorAllowance(
         if (dayKey is not null) await GiveBackAsync(dayKey);
         var refusal = MonthlyMessage(plan.Slug, plan.Cap, left, points, now);
         // Past the free PDFs too: say so, and when they're back (Grok's R7, 7 Dec 2026).
-        if (action == "export.pdf" && plan.FreePdfPerDay > 0)
+        if (ConnectorCredits.IsPdfExport(action) && plan.FreePdfPerDay > 0)
             refusal = refusal.Replace(" Reads stay free.",
                 $" Today's {plan.FreePdfPerDay} free PDF exports are used too; new ones at midnight UTC. Reads stay free.", StringComparison.Ordinal);
         return new Decision(refusal, null, Points: points, Monthly: true);
@@ -685,12 +685,16 @@ public sealed class ConnectorAllowance(
             throw;
         }
         var failed = Failed(result);
+        // Still preparing (export_document's accessible PDF, 11 Dec 2026): nothing was given yet, so nothing is charged; the
+        // call that gives the link pays. Not an error either: the assistant calls again.
+        var pending = !failed && Pending(result);
+        var notCharged = failed || pending;
         // A call that failed doesn't use the day's allowance (30 Nov 2026), and the pack operation it spent is given back.
-        if (failed && decision.Spend is { } spent && !decision.Monthly) await RefundAsync(request.Services, spent);
-        if (failed && decision.Monthly) await allowance!.GiveBackMonthlyAsync(decision, userId);
-        else if (failed && decision.CountedKey is { } counted) await allowance!.GiveBackAsync(counted);
+        if (notCharged && decision.Spend is { } spent && !decision.Monthly) await RefundAsync(request.Services, spent);
+        if (notCharged && decision.Monthly) await allowance!.GiveBackMonthlyAsync(decision, userId);
+        else if (notCharged && decision.CountedKey is { } counted) await allowance!.GiveBackAsync(counted);
         // Monthly credits: a write of several blocks, or an import, costs what it wrote (7 Dec 2026, #312).
-        if (!failed && decision.Monthly && decision.Settles && userId is not null && request.Params is { } done
+        if (!notCharged && decision.Monthly && decision.Settles && userId is not null && request.Params is { } done
             && request.Services?.GetService<Lilia.Infrastructure.Data.LiliaDbContext>() is { } db)
         {
             try
@@ -712,11 +716,11 @@ public sealed class ConnectorAllowance(
         }
         // The usage line: in monthly mode on every counted call (its cost and what is left); daily, on the last actions only.
         // Never on a failed call (it wasn't counted).
-        if (!failed && decision.UsageNote is { } usage) AddUsage(result, usage);
+        if (!notCharged && decision.UsageNote is { } usage) AddUsage(result, usage);
         // The credits counter, last, on every reply (8 Dec 2026): the assistant ends its answer with it.
         await AddCounterAsync(request.Services, allowance, userId, decision, result, ct);
         // Every connector action is an operation, weighted by its kind (11 Nov 2026); a refused or failed one isn't.
-        if (userId is not null && !Failed(result) && request.Params is { } call
+        if (userId is not null && !notCharged && !Failed(result) && request.Params is { } call
             && OperationLog.ConnectorCode(call.Name, WithBody(call)) is { } code
             && request.Services?.GetService<OperationLog>() is { } operations)
             await operations.RecordAsync(userId, DocumentIdOf(call), code, "connector");
@@ -781,6 +785,23 @@ public sealed class ConnectorAllowance(
             return json.RootElement.TryGetProperty("error", out _)
                 || json.RootElement.TryGetProperty("result", out var inner) && inner.ValueKind == JsonValueKind.Object
                    && inner.TryGetProperty("error", out _);
+        }
+        catch (JsonException) { return false; }
+    }
+
+    /// <summary>
+    /// A reply whose JSON says <c>"status": "preparing"</c> (export_document's accessible PDF still compiling, 11 Dec 2026):
+    /// the work isn't done, so the call isn't counted; the one that finds it done is.
+    /// </summary>
+    internal static bool Pending(CallToolResult result)
+    {
+        if (result.Content is not { Count: > 0 } || result.Content[0] is not TextContentBlock { Text: { } text }) return false;
+        try
+        {
+            using var json = JsonDocument.Parse(text);
+            return json.RootElement.ValueKind == JsonValueKind.Object
+                && json.RootElement.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String
+                && status.GetString() == "preparing";
         }
         catch (JsonException) { return false; }
     }
