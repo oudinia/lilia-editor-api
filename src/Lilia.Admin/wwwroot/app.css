@@ -344,6 +344,9 @@ table.pulse-grid { display: table; table-layout: fixed; width: 100%; border-coll
 .pulse-cell.l4 { background: var(--accent); color: var(--accent-ink); }
 .pulse-cell:not(:disabled):hover { border-color: var(--ink); }
 .pulse-cell.sel { outline: 2px solid var(--ink); outline-offset: 1px; }
+/* Only connector loads in that hour (11 Dec 2026): seen, not counted. */
+.pulse-cell.loaded, .pd-hour.loaded { border: 1px dashed var(--muted); background: transparent; }
+.tl-person.loaded .tl-row { opacity: .55; }
 .pulse-legend { font-size: 13px; margin: 0 0 14px; }
 /* The log under the grid (redrawn 10 Dec 2026): a timeline of hours; each person a row with a badge, the latest action in
    its colour, one square per step (the grid's squares, coloured by kind), and the documents. */

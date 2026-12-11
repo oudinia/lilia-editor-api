@@ -1,13 +1,14 @@
 @* One person in the Pulse (10 Dec 2026; redrawn the same day, the owner: "a better looking log … i like the diagram with
    squares"; then "I need the element to be clickable to go to details on his operations for each user"): the whole row
    opens the person's steps of that hour (time, action, where from, document), with links to their story and account. *@
-<li class="tl-person @(open ? "open" : "")" data-testid="admin-pulse-person" data-test="@Person.Test">
+<li class="tl-person @(open ? "open" : "") @(Person.LoadedOnly ? "loaded" : "")" data-testid="admin-pulse-person" data-test="@Person.Test" data-loaded="@Person.LoadedOnly">
     <button type="button" class="tl-row" aria-expanded="@(open ? "true" : "false")" @onclick="() => open = !open" data-testid="admin-pulse-person-toggle">
         <span class="tl-badge" style="--hue:@Hue" aria-hidden="true">@Initial</span>
         <span class="tl-main">
             <span class="tl-who-line">
                 <span class="tl-who" data-testid="admin-pulse-account">@Person.Who</span>
                 @if (Person.Test) { <span class="chip test">test</span> }
+                @if (Person.LoadedOnly) { <span class="chip" title="Claude or ChatGPT loaded the Lilia connector (a chat opened with it on); no action in Lilia" data-testid="admin-pulse-loaded-chip">loaded, not active</span> }
             </span>
             <span class="tl-what-line">
                 <span class="tl-at">@Fmt.Time(Person.LastAt)</span>
