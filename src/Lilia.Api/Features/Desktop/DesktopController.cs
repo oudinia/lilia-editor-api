@@ -1,3 +1,4 @@
+using Lilia.Api.Features.Desktop.Contracts;
 using Lilia.Api.Middleware;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -89,7 +90,7 @@ public class DesktopController : ControllerBase
     [Authorize]
     public async Task<IActionResult> SignOut(CancellationToken ct)
     {
-        if (UserId is not { Length: > 0 } userId || DesktopSessionMiddleware.SessionId(User) is not { } session)
+        if (UserId is not { Length: > 0 } userId || DesktopClaims.SessionId(User) is not { } session)
             return StatusCode(StatusCodes.Status403Forbidden, new { code = "DESKTOP_TOKEN_REQUIRED" });
         await _desktop.EndAsync(userId, session, "signed-out", DateTime.UtcNow, ct);
         return NoContent();

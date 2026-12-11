@@ -631,6 +631,7 @@ builder.Services.AddScoped<AccountDeletionService>();
 builder.Services.AddScoped<TwoStepService>();
 builder.Services.AddScoped<AccountSecurityService>();
 builder.Services.AddScoped<Lilia.Api.Features.Desktop.DesktopSignInService>();
+builder.Services.AddScoped<Lilia.Api.Features.Desktop.Contracts.IDesktopSessions>(sp => sp.GetRequiredService<Lilia.Api.Features.Desktop.DesktopSignInService>());
 builder.Services.AddHostedService<AccountErasureBackgroundService>();
 builder.Services.AddHostedService<ImportReviewPurgeBackgroundService>();
 // FT-SANDBOX-SCOPE: reap idle sandbox (is_playground) documents.

@@ -32,6 +32,7 @@ public class AnonymousWritesTests : IntegrationTestBase
         ["AuthEmailController.ResendVerification"] = "before sign-in by nature; the email goes to the account's own address",
         ["StytchWebhookController.Email"] = "Stytch's signed webhook (svix signature)",
         ["BillingController.Webhook"] = "the payment provider's signed webhook",
+        ["DesktopController.Token"] = "the desktop app's sign-in: a one-time code with its PKCE verifier and port, or a renewal token; its own rate limit, desktop-sign-in",
         ["TipsController.OneClick"] = "the random token from the tips email",
         ["TeamsController.TestWelcomeEmail"] = "the X-Lilia-Test-Key shared secret; refused when none is configured",
         ["DevToolsController.TriggerStytchVerification"] = "404 outside Development",

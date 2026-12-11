@@ -26,7 +26,7 @@ public static class AdminPolicy
     {
         if (user.Identity?.IsAuthenticated != true) return false;
         // The desktop app never acts as an admin, whoever is signed in (Dec 2026): admin work is done in the browser.
-        if (Lilia.Api.Features.Desktop.DesktopSessionMiddleware.IsDesktop(user)) return false;
+        if (Lilia.Api.Features.Desktop.Contracts.DesktopClaims.IsDesktop(user)) return false;
         if (user.IsInRole("admin")) return true;
         var admins = (configured ?? "").Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (admins.Length == 0) return false;

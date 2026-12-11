@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Lilia.Api.Features.Desktop.Contracts;
 using Lilia.Api.Services;
 
 namespace Lilia.Api.Features.Desktop;
@@ -17,19 +18,8 @@ namespace Lilia.Api.Features.Desktop;
 /// </summary>
 public class DesktopSessionMiddleware
 {
-    public const string ClientClaim = "lilia_client";
-    public const string ClientValue = "desktop";
-    public const string SessionClaim = "lilia_desktop_session";
-    public const string AuthenticationType = "LiliaDesktop";
-
     private readonly RequestDelegate _next;
     public DesktopSessionMiddleware(RequestDelegate next) => _next = next;
-
-    /// <summary>Whether this request was signed in with a desktop token.</summary>
-    public static bool IsDesktop(ClaimsPrincipal? user) => user?.FindFirst(ClientClaim)?.Value == ClientValue;
-
-    public static Guid? SessionId(ClaimsPrincipal? user) =>
-        IsDesktop(user) && Guid.TryParse(user!.FindFirst(SessionClaim)?.Value, out var id) ? id : null;
 
     /// <summary>The desktop access token of a request, if it has one.</summary>
     public static string? AccessToken(HttpRequest request)
@@ -77,8 +67,8 @@ public class DesktopSessionMiddleware
             new("sub", session.UserId),
             new(ClaimTypes.Email, session.Email),
             new("email", session.Email),
-            new(ClientClaim, ClientValue),
-            new(SessionClaim, session.Id.ToString()),
+            new(DesktopClaims.ClientClaim, DesktopClaims.ClientValue),
+            new(DesktopClaims.SessionClaim, session.Id.ToString()),
         };
         if (!string.IsNullOrEmpty(session.Name))
         {
@@ -86,7 +76,7 @@ public class DesktopSessionMiddleware
             claims.Add(new Claim("name", session.Name));
         }
         // Setting the user also clears the usual scheme's result, so authorization reads this one.
-        context.User = new ClaimsPrincipal(new ClaimsIdentity(claims, AuthenticationType, "name", "roles"));
+        context.User = new ClaimsPrincipal(new ClaimsIdentity(claims, DesktopClaims.AuthenticationType, "name", "roles"));
 
         if (!DesktopBoundary.Allowed(context.Request.Path))
         {
@@ -133,6 +123,8 @@ public static class DesktopBoundary
         "/api/billing/portal",
         "/api/billing/webhook",
         // Sign-in emails belong to the website's sign-in pages.
+        // The browser's sign-out sends its bearer token to the sign-in service: the app has /api/desktop/sign-out.
+        "/api/auth/sign-out",
         "/api/auth/send-magic-link",
         "/api/auth/send-password-reset",
         "/api/auth/resend-verification",

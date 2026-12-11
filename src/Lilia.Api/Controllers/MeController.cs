@@ -1,4 +1,4 @@
-using Lilia.Api.Features.Desktop;
+using Lilia.Api.Features.Desktop.Contracts;
 using Lilia.Api.Services;
 using Lilia.Infrastructure.Data;
 using Microsoft.AspNetCore.Authorization;
@@ -168,7 +168,7 @@ public class MeController : ControllerBase
     /// </summary>
     [HttpPost("delete")]
     public async Task<IActionResult> DeleteAccount([FromBody] DeleteAccountRequest req, [FromServices] AccountDeletionService accounts,
-        [FromServices] IConfiguration config, [FromServices] IWebHostEnvironment env, [FromServices] DesktopSignInService desktop, CancellationToken ct)
+        [FromServices] IConfiguration config, [FromServices] IWebHostEnvironment env, [FromServices] IDesktopSessions desktop, CancellationToken ct)
     {
         var userId = GetUserId();
         if (string.IsNullOrEmpty(userId)) return Unauthorized();
@@ -324,12 +324,12 @@ public class MeController : ControllerBase
     /// (kind "desktop", id "desktop:&lt;id&gt;"). 204 when there are none to show here.
     /// </summary>
     [HttpGet("sessions")]
-    public async Task<IActionResult> Sessions([FromServices] AccountSecurityService security, [FromServices] DesktopSignInService desktop, CancellationToken ct)
+    public async Task<IActionResult> Sessions([FromServices] AccountSecurityService security, [FromServices] IDesktopSessions desktop, CancellationToken ct)
     {
         var userId = GetUserId();
         if (string.IsNullOrEmpty(userId)) return Unauthorized();
         var browser = await security.SessionsAsync(userId, AccountSecurityService.SessionId(User), ct);
-        var current = DesktopSessionMiddleware.SessionId(User);
+        var current = DesktopClaims.SessionId(User);
         var apps = (await desktop.ListAsync(userId, DateTime.UtcNow, ct)).Select(d => new SignInSessionDto(
             DesktopSessionPrefix + d.Id, d.CreatedAt, d.LastUsedAt,
             $"Lilia for {(d.Platform == "mac" ? "Mac" : "Windows")} {d.AppVersion} · {d.DeviceName}", null, d.Id == current, "desktop")).ToList();
@@ -343,7 +343,7 @@ public class MeController : ControllerBase
     /// </summary>
     [HttpPost("sessions/revoke")]
     public async Task<IActionResult> RevokeSessions([FromQuery] string? id, [FromServices] AccountSecurityService security, [FromServices] TwoStepService twoStep,
-        [FromServices] DesktopSignInService desktop, CancellationToken ct)
+        [FromServices] IDesktopSessions desktop, CancellationToken ct)
     {
         var userId = GetUserId();
         if (string.IsNullOrEmpty(userId)) return Unauthorized();
@@ -369,7 +369,7 @@ public class MeController : ControllerBase
     /// sessions, so nothing is lost if anyone calls it; desktop tokens can't (DesktopBoundary).
     /// </summary>
     [HttpPost("password-changed")]
-    public async Task<IActionResult> PasswordChanged([FromServices] DesktopSignInService desktop, CancellationToken ct)
+    public async Task<IActionResult> PasswordChanged([FromServices] IDesktopSessions desktop, CancellationToken ct)
     {
         var userId = GetUserId();
         if (string.IsNullOrEmpty(userId)) return Unauthorized();

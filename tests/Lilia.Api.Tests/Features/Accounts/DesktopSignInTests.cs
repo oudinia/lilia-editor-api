@@ -134,11 +134,41 @@ public class DesktopSignInTests : IntegrationTestBase
     }
 
     [Fact]
-    public async Task An_unknown_token_is_refused()
+    public async Task An_unknown_token_is_refused_and_not_remembered()
     {
-        var res = await App("lda_" + new string('a', 43)).GetAsync("/api/documents");
+        var token = "lda_" + Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var res = await App(token).GetAsync("/api/documents");
         res.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         (await ErrorOf(res)).Should().Be("DESKTOP_TOKEN_INVALID");
+
+        var cache = Fixture.Factory.Services.GetRequiredService<Microsoft.Extensions.Caching.Memory.IMemoryCache>();
+        cache.TryGetValue(DesktopSignInService.CacheKey(DesktopSignInService.Hash(token)), out _)
+            .Should().BeFalse("made-up tokens arrive before the rate limiter, so a miss is not cached");
+
+        var (_, access, _) = await SignedInApp();
+        (await App(access).GetAsync("/api/documents")).StatusCode.Should().Be(HttpStatusCode.OK);
+        cache.TryGetValue(DesktopSignInService.CacheKey(DesktopSignInService.Hash(access)), out _).Should().BeTrue("a hit is");
+    }
+
+    [Fact]
+    public async Task Old_codes_go_whoever_they_were_for()
+    {
+        var gone = await Author();
+        var hash = DesktopSignInService.Hash("old-code-" + Guid.NewGuid());
+        await using (var db = CreateDbContext())
+        {
+            db.DesktopCodes.Add(new Lilia.Core.Entities.DesktopCode
+            {
+                CodeHash = hash, UserId = gone, CodeChallenge = Pkce().Challenge, RedirectPort = Port,
+                CreatedAt = DateTime.UtcNow.AddHours(-3), ExpiresAt = DateTime.UtcNow.AddHours(-2),
+            });
+            await db.SaveChangesAsync();
+        }
+        var someoneElse = await Author();
+        await CodeFrom(await AskForCode(Browser(someoneElse, Session(("password", DateTime.UtcNow))), Pkce().Challenge));
+
+        await using (var db = CreateDbContext())
+            (await db.DesktopCodes.AnyAsync(c => c.CodeHash == hash)).Should().BeFalse();
     }
 
     // ── The code ────────────────────────────────────────────────────────────
@@ -379,6 +409,7 @@ public class DesktopSignInTests : IntegrationTestBase
     [InlineData("POST", "/api/billing/portal")]
     [InlineData("POST", "/api/billing/ask-packs/checkout")]
     [InlineData("POST", "/api/auth/send-password-reset")]
+    [InlineData("POST", "/api/auth/sign-out")]
     [InlineData("GET", "/api/admin/storage-usage")]
     public async Task A_desktop_token_can_t_reach_the_account_s_own_routes(string method, string path)
     {
@@ -394,7 +425,7 @@ public class DesktopSignInTests : IntegrationTestBase
         System.Security.Claims.ClaimsPrincipal As(bool desktop)
         {
             var claims = new List<System.Security.Claims.Claim> { new("sub", "owner-1"), new("email", "owner@lilia.test") };
-            if (desktop) claims.Add(new(DesktopSessionMiddleware.ClientClaim, DesktopSessionMiddleware.ClientValue));
+            if (desktop) claims.Add(new(Lilia.Api.Features.Desktop.Contracts.DesktopClaims.ClientClaim, Lilia.Api.Features.Desktop.Contracts.DesktopClaims.ClientValue));
             return new(new System.Security.Claims.ClaimsIdentity(claims, "test"));
         }
         Lilia.Api.Security.AdminPolicy.IsAdmin(As(desktop: false), "owner-1").Should().BeTrue();
@@ -438,7 +469,6 @@ public class DesktopSignInTests : IntegrationTestBase
         "POST /api/desktop/token",
         "POST /api/desktop/sign-out",
         "GET /api/auth/me",
-        "POST /api/auth/sign-out",
     ];
 
     [Fact]

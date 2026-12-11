@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Lilia.Api.Features.Desktop.Contracts;
 using Lilia.Api.Services;
 using Lilia.Core.Entities;
 using Lilia.Infrastructure.Data;
@@ -20,8 +21,6 @@ public record DesktopTokenPair(string AccessToken, int ExpiresIn, string Refresh
 /// <summary>What a request's access token stands for (cached for <see cref="DesktopSignInService.CheckCache"/>).</summary>
 public record DesktopSessionInfo(Guid Id, string UserId, string Email, string? Name, bool TwoStepPassed, string AppVersion, DateTime AccessExpiresAt);
 
-public record DesktopSessionDto(Guid Id, string DeviceName, string Platform, string AppVersion, DateTime CreatedAt, DateTime LastUsedAt);
-
 /// <summary>
 /// Signing in to the desktop app (Dec 2026). The app opens the website in the person's browser; the website, signed
 /// in as usual, asks for a one-time code (<see cref="MintCodeAsync"/>) and hands it to the app's listener on
@@ -30,7 +29,7 @@ public record DesktopSessionDto(Guid Id, string DeviceName, string Platform, str
 /// only as SHA-256 hashes. A request's access token is looked up (<see cref="AuthenticateAsync"/>), so an ended
 /// session stops working within <see cref="CheckCache"/>.
 /// </summary>
-public class DesktopSignInService
+public class DesktopSignInService : IDesktopSessions
 {
     public const string AccessPrefix = "lda_";
     public const string RefreshPrefix = "ldr_";
@@ -74,7 +73,7 @@ public class DesktopSignInService
 
     public static bool IsVerifier(string? s) => s is not null && Verifier.IsMatch(s);
 
-    private static string CacheKey(string accessHash) => $"desktop-access:{accessHash}";
+    public static string CacheKey(string accessHash) => $"desktop-access:{accessHash}";
 
     /// <summary>
     /// Whether this app version may sign in and call the API: at least <c>Desktop:MinimumVersion</c> when set.
@@ -113,7 +112,7 @@ public class DesktopSignInService
     {
         if (!IsChallenge(codeChallenge) || redirectPort is < 1024 or > 65535) return (MintRefusal.BadRequest, null);
         var browserSession = AccountSecurityService.Session(user) is not null;
-        if (Lilia.Api.Mcp.McpOAuth.IsConnectedAppToken(user) || DesktopSessionMiddleware.IsDesktop(user)
+        if (Lilia.Api.Mcp.McpOAuth.IsConnectedAppToken(user) || DesktopClaims.IsDesktop(user)
             || (!browserSession && !developmentIdentity))
             return (MintRefusal.NotABrowserSession, null);
 
@@ -123,8 +122,8 @@ public class DesktopSignInService
             : AccountDeletionService.RecentlySignedIn(user, now, developmentIdentity);
         if (!recent) return (MintRefusal.ReauthRequired, null);
 
-        // Old codes of this account go as new ones come.
-        await _db.DesktopCodes.Where(c => c.UserId == userId && c.ExpiresAt < now.AddHours(-1)).ExecuteDeleteAsync(ct);
+        // Codes more than an hour past their minute go as new ones come, whoever they were for.
+        await _db.DesktopCodes.Where(c => c.ExpiresAt < now.AddHours(-1)).ExecuteDeleteAsync(ct);
 
         var code = NewToken("");
         _db.DesktopCodes.Add(new DesktopCode
@@ -252,7 +251,11 @@ public class DesktopSignInService
 
     // ── Each request ────────────────────────────────────────────────────────
 
-    /// <summary>The live session an access token belongs to, or null (unknown, ended or expired).</summary>
+    /// <summary>
+    /// The live session an access token belongs to, or null (unknown, ended or expired). Only tokens found are
+    /// cached: this runs before the rate limiter, so made-up tokens must not fill memory. A miss costs one read on
+    /// a unique index.
+    /// </summary>
     public async Task<DesktopSessionInfo?> AuthenticateAsync(string accessToken, DateTime now, CancellationToken ct = default)
     {
         var hash = Hash(accessToken);
@@ -263,7 +266,7 @@ public class DesktopSignInService
                           where s.AccessHash == hash && s.EndedAt == null
                           select new DesktopSessionInfo(s.Id, s.UserId, u.Email, u.Name, s.TwoStepPassed, s.AppVersion, s.AccessExpiresAt))
                 .FirstOrDefaultAsync(ct);
-            _cache.Set(CacheKey(hash), info, CheckCache);
+            if (info is not null) _cache.Set(CacheKey(hash), info, CheckCache);
         }
         return info is not null && now < info.AccessExpiresAt ? info : null;
     }
