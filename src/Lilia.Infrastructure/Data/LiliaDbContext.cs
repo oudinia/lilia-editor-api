@@ -135,6 +135,8 @@ public class LiliaDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<DocumentSubmission> DocumentSubmissions => Set<DocumentSubmission>();
     public DbSet<TwoStepSessionPass> TwoStepSessionPasses => Set<TwoStepSessionPass>();
     public DbSet<ConnectedAppApproval> ConnectedAppApprovals => Set<ConnectedAppApproval>();
+    public DbSet<DesktopSession> DesktopSessions => Set<DesktopSession>();
+    public DbSet<DesktopCode> DesktopCodes => Set<DesktopCode>();
     public DbSet<BlockShapeQueueItem> BlockShapeQueue => Set<BlockShapeQueueItem>();
     public DbSet<ChangelogEntry> ChangelogEntries => Set<ChangelogEntry>();
     public DbSet<AiRequest> AiRequests => Set<AiRequest>();
