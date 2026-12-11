@@ -7,13 +7,14 @@
 <aside class="ask-ins" data-testid="admin-ask-insights">
     <button type="button" class="ask-ins-toggle" @onclick="() => open = !open" aria-expanded="@(open ? "true" : "false")"
             data-testid="admin-ask-insights-toggle">
-        <span>Prompt insights</span>
+        @* Renamed 11 Dec 2026 (the owner): through apps Lilia sees operations, never prompts. *@
+        <span>Questions and app activity</span>
         <span class="muted">@Summary()</span>
         <span class="ask-ins-chev">@(open ? "▴" : "▾")</span>
     </button>
     <div class="ask-ins-body @(open ? "open" : "")" data-testid="admin-ask-insights-body">
-        <h2>Prompt insights <span class="muted">last @(I?.Days ?? 30) days</span></h2>
-        <p class="ask-ins-note">Never the words of a question: only its topic, its length, the model, and what the answer did.</p>
+        <h2>Questions and app activity <span class="muted">last @(I?.Days ?? 30) days</span></h2>
+        <p class="ask-ins-note">Never the words of a question: only its topic, its length, the model, and what the answer did. Through apps, only the operations (tool and prompt names), never what the person typed in their app.</p>
         @if (I?.Apps is { Calls: > 0 } || I?.Apps is { Prompts.Count: > 0 } || I?.Apps is { Visits: > 0 })
         {
             <p class="ask-ins-jump"><a href="#ask-ins-apps" data-testid="admin-ask-apps-jump">Through apps (@I!.Apps!.Calls tool call@(I!.Apps!.Calls == 1 ? "" : "s")) ↓</a></p>
