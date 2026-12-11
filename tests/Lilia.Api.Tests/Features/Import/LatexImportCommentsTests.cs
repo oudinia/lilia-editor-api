@@ -36,7 +36,7 @@ public class LatexImportCommentsTests
         var doc = await Parse("Visible text. % a hidden comment\nMore visible text.\nAs in Section~\\ref{sec:setup}.");
 
         doc.Elements.OfType<ImportParagraph>().Single().Text
-            .Should().Be("Visible text. More visible text. As in Section \\ref{sec:setup}.");
+            .Should().Be("Visible text. More visible text. As in Section~\\ref{sec:setup}.");
     }
 
     [Fact]

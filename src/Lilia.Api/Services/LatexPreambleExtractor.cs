@@ -194,7 +194,10 @@ public static class LatexPreambleExtractor
         // picture, which keeps it verbatim; lifted into the preamble it would redefine \r
         // (the ring accent) for the whole document.
         var pictures = Lilia.Core.Blocks.TikzFigure.FindEnvironments(rawLatex);
-        bool InPicture(int pos) => pictures.Any(p => pos >= p.Start && pos < p.Start + p.Length);
+        // A group of the body that opens with a definition keeps it, local to the group (LatexDefinitions.LocalGroups).
+        var localGroups = Lilia.Import.Services.LatexDefinitions.LocalGroups(rawLatex);
+        bool InPicture(int pos) => pictures.Any(p => pos >= p.Start && pos < p.Start + p.Length)
+            || localGroups.Any(g => pos >= g.Start && pos < g.Start + g.Length);
 
         var hits = new List<(int Pos, string Text)>();
         var seenDefinitions = new HashSet<string>(StringComparer.Ordinal);
