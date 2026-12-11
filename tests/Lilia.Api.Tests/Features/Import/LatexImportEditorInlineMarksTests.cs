@@ -39,9 +39,11 @@ public class LatexImportEditorInlineMarksTests
     }
 
     [Fact]
-    public async Task A_non_breaking_space_before_a_reference_is_a_space()
+    public async Task A_non_breaking_space_before_a_reference_stays_a_tie()
     {
-        (await Paragraph(@"Table~\ref{tab:soil} lists them.")).Should().Be(@"Table \ref{tab:soil} lists them.");
+        // A tie, as the editor and the export write it (TieSyntax): it was a plain space, and the PDF could break the line
+        // between "Table" and its number (11 Dec 2026, the blog's Prism example).
+        (await Paragraph(@"Table~\ref{tab:soil} lists them.")).Should().Be(@"Table~\ref{tab:soil} lists them.");
     }
 
     [Fact]
@@ -68,6 +70,7 @@ public class LatexImportEditorInlineMarksTests
         var table = LatexImportJobExecutor.MapElements(doc.Elements).Single(b => b.type == "table");
         JsonSerializer.SerializeToElement(table.content).GetProperty("caption").GetString()
             // A caption's reference stays a reference (launch-bot #233, 18 Nov 2026): it printed the key, "tab:a".
-            .Should().Be(@"Same as Table \ref{tab:a}");
+            // Its tie too (11 Dec 2026).
+            .Should().Be(@"Same as Table~\ref{tab:a}");
     }
 }

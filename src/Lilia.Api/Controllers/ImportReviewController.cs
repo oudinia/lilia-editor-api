@@ -535,6 +535,24 @@ public class ImportReviewController : ControllerBase
     }
 
     /// <summary>
+    /// The maths macros the review renders its equations with (11 Dec 2026): what the editor's
+    /// <c>/documents/{id}/preview/math-macros</c> gives a document (MathMacros.ForEditor), with the custom preamble the source
+    /// declares, as the finalized document will have it. The review had no such endpoint, so an equation using the paper's
+    /// own \newcommand showed it as an unknown command. <c>{ "macros": { "\\R": "\\mathbb{R}", … } }</c>.
+    /// </summary>
+    [HttpGet("{id:guid}/math-macros")]
+    public async Task<IActionResult> GetMathMacros(Guid id, CancellationToken ct)
+    {
+        var userId = GetUserId();
+        if (string.IsNullOrEmpty(userId)) return Unauthorized();
+        var db = HttpContext.RequestServices.GetRequiredService<LiliaDbContext>();
+        var session = await db.ImportReviewSessions.AsNoTracking().Include(s => s.Collaborators).FirstOrDefaultAsync(s => s.Id == id, ct);
+        if (session is null || (session.OwnerId != userId && session.Collaborators.All(c => c.UserId != userId))) return NotFound();
+        var preamble = session.SourceFormat == "tex" ? LatexPreambleExtractor.Extract(session.RawImportData).CustomPreamble : null;
+        return Ok(new { macros = Lilia.Engines.MathMacros.ForEditor(preamble) });
+    }
+
+    /// <summary>
     /// Aspect-filtered blocks — each aspect tab fetches the blocks it
     /// renders via this endpoint instead of pulling the whole session
     /// and filtering client-side. Also lets a CLI consumer do

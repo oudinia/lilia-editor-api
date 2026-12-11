@@ -666,6 +666,35 @@ public class LaTeXRenderController : ControllerBase
         public IActionResult Answer { get; } = answer;
     }
 
+    // \citep/\citet keys count too. This matched plain \cite only, so a document citing entirely through natbib commands got
+    // no missing-key warnings at all — the check silently passed on the citations most likely to be wrong.
+    private static readonly System.Text.RegularExpressions.Regex CiteKeysRe = new(
+        @"\\cite(?:p|t|author|year)?\*?\{([^}]+)\}", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// The cited keys no reference of the document holds, each with its block. The references are the stored bibliography
+    /// and those written in its bibliography blocks, which the PDF prints too: an imported thebibliography's \bibitem
+    /// entries, BibTeX pasted in a block, @cite[key] lines (BibliographyBlocks). Only the stored ones counted, so the check
+    /// warned "Missing bibliography entry" for every citation of an imported thebibliography (11 Dec 2026, the blog's Prism
+    /// and Overleaf examples) while the PDF printed [1, 2].
+    /// </summary>
+    internal static List<(string Key, Guid BlockId)> MissingCitations(Lilia.Core.Entities.Document doc)
+    {
+        var bibKeys = doc.BibliographyEntries.Select(e => e.CiteKey).ToHashSet(StringComparer.Ordinal);
+        bibKeys.UnionWith(Lilia.Engines.BibliographyBlocks.Unstored(doc.Id, doc.Blocks, bibKeys).Select(e => e.CiteKey));
+        var missing = new List<(string Key, Guid BlockId)>();
+        foreach (var block in doc.Blocks)
+        {
+            var content = block.Content.RootElement;
+            var text = content.ValueKind == System.Text.Json.JsonValueKind.Object && content.TryGetProperty("text", out var t)
+                && t.ValueKind == System.Text.Json.JsonValueKind.String ? t.GetString() ?? "" : "";
+            foreach (System.Text.RegularExpressions.Match match in CiteKeysRe.Matches(text))
+                foreach (var key in match.Groups[1].Value.Split(',').Select(k => k.Trim()))
+                    if (!bibKeys.Contains(key)) missing.Add((key, block.Id));
+        }
+        return missing;
+    }
+
     private async Task<IActionResult> ValidateDocumentUncached(Guid documentId)
     {
         try
@@ -686,30 +715,10 @@ public class LaTeXRenderController : ControllerBase
             var issues = new List<ValidationIssue>();
             if (doc != null)
             {
-                var bibKeys = doc.BibliographyEntries.Select(e => e.CiteKey).ToHashSet();
-                // \citep/\citet keys count too. This matched plain \cite only, so a
-                // document citing entirely through natbib commands got no
-                // missing-key warnings at all — the check silently passed on the
-                // citations most likely to be wrong.
-                var citeRegex = new System.Text.RegularExpressions.Regex(
-                    @"\\cite(?:p|t|author|year)?\*?\{([^}]+)\}");
-
-                foreach (var block in doc.Blocks)
+                foreach (var (key, blockId) in MissingCitations(doc))
                 {
-                    var content = block.Content.RootElement;
-                    var text = content.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "";
-                    foreach (System.Text.RegularExpressions.Match match in citeRegex.Matches(text))
-                    {
-                        var keys = match.Groups[1].Value.Split(',').Select(k => k.Trim());
-                        foreach (var key in keys)
-                        {
-                            if (!bibKeys.Contains(key))
-                            {
-                                bibWarnings.Add($"Missing bibliography entry: \\cite{{{key}}}");
-                                issues.Add(new ValidationIssue("warning", "citation", $"Missing bibliography entry: \\cite{{{key}}}", block.Id.ToString()));
-                            }
-                        }
-                    }
+                    bibWarnings.Add($"Missing bibliography entry: \\cite{{{key}}}");
+                    issues.Add(new ValidationIssue("warning", "citation", $"Missing bibliography entry: \\cite{{{key}}}", blockId.ToString()));
                 }
 
                 // Layout hints — fire only when the document is multi-column.

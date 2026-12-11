@@ -53,6 +53,9 @@ public class LatexCorpusTests
         // A printed backslash: a bare \ in the text is a command to the export, \textbackslash\texttt{multicolumn}
         // became \multicolumn (launch-bot #252, 19 Nov 2026).
         "textbackslash",
+        // A paragraph's boxes and spacing are kept as written (11 Dec 2026, the blog's \xRightarrow example): the editor
+        // shows the skips as its spacing mark, and the export writes all of them back. They were dropped without a word.
+        "fbox", "framebox", "smallskip", "medskip", "bigskip", "quad", "qquad",
     };
 
     // Generates (FixtureRelPath) tuples for the xUnit [Theory]. xUnit

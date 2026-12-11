@@ -719,6 +719,12 @@ public class LatexParser : ILatexParser
         // #204, 18 Nov 2026). \todo[…]{…}, \missingfigure[…]{…} and \listoftodos go, like comments.
         content = StripReviewNotes(content);
 
+        // A group of the body that opens with a definition, {\let\cancel\bcancel …}, is kept as written, braces and all, in
+        // the text it sits in (LatexDefinitions.LocalGroups): its definition was stripped here and lifted into the preamble,
+        // so it applied to the whole document (11 Dec 2026, the blog's bcancel example). Set aside like a \verb, before the
+        // definition strips below, and back in its text at the end.
+        content = StashLocalGroups(content, verbs);
+
         // Batch A coverage — normalise well-known environment variants to
         // their kernel equivalents so the rest of the parser doesn't need
         // special cases for each. Cheap regex rewrites; the catalog rows
@@ -753,7 +759,11 @@ public class LatexParser : ILatexParser
         var isHipster = !isModernCv && !isResume && !isAltaCv && !isSixty && !isTwenty && HipsterCv.Is(content);
         var hipsterHeader = isHipster ? HipsterCv.ReadHeader(content) : null;
         if (isHipster) content = HipsterCv.Mark(content);
-        content = NormaliseCvMacros(content);
+        // A CV's \smallskip, \medskip and \bigskip separate its entries and go with its other separators. In any other
+        // document they are the author's spacing, kept where they stand (11 Dec 2026): they were dropped from every document.
+        var cvLike = isModernCv || isResume || isAltaCv || isSixty || isTwenty || isHipster
+            || Regex.IsMatch(content, @"\\(?:cv[A-Za-z]+|divider|switchcolumn|sepspace)(?![A-Za-z@])");
+        content = NormaliseCvMacros(content, cvLike);
 
         // Collapse \verb<delim>...<delim> / \lstinline / \mintinline
         // early so the structural dispatcher below doesn't accidentally
@@ -806,7 +816,8 @@ public class LatexParser : ILatexParser
             // On one line, as the title editor writes it: "Ann Author \and Bob Author\\Example University" (launch-bot #143,
             // 17 Nov 2026). A source line break inside \author is a space; \\ and \and stay the separators.
             document.Metadata.Author = Regex.Replace(
-                Regex.Replace(StripInlineCommandsForPlainText(authorMatch.Value.Inner), @"\s+", " "),
+                // Not \s: a tie, kept as a no-break space (U+00A0, Ties), is one (11 Dec 2026).
+                Regex.Replace(StripInlineCommandsForPlainText(authorMatch.Value.Inner), @"[ \t\r\n]+", " "),
                 @"\s*\\\\\s*", @"\\");
         }
 
@@ -1296,10 +1307,11 @@ public class LatexParser : ILatexParser
     /// <summary>A title's text: no commands, marks, braces or line breaks.</summary>
     private string PlainTitle(string latex)
     {
-        var text = NormaliseInlineCommands(latex);
+        // A tie the normaliser kept (Ties) is a no-break space in a plain-text title.
+        var text = NormaliseInlineCommands(latex).Replace('~', '\u00A0');
         text = Regex.Replace(text, @"\*\*|__|\^\^|(?<![\\$])\*", "");
         text = Regex.Replace(text, @"(?<!\\)[{}]", "");
-        return UnescapeLatexSpecials(Regex.Replace(text, @"\s+", " ").Trim());
+        return UnescapeLatexSpecials(Regex.Replace(text, @"[ \t\r\n]+", " ").Trim());
     }
 
     // ── Lists ────────────────────────────────────────────────────────────
@@ -1366,7 +1378,7 @@ public class LatexParser : ILatexParser
             if (string.IsNullOrWhiteSpace(itemText) && children.Count == 0) continue;
             items.Add(new ImportListItem
             {
-                Text = NormaliseInlineCommands(itemText),
+                Text = NormaliseInlineCommands(itemText, paragraph: true),
                 IsNumbered = numbered,
                 ListMarker = marker,
                 Formatting = ParseLatexFormatting(itemText),
@@ -1427,7 +1439,7 @@ public class LatexParser : ILatexParser
             Label = label,
             AltText = description.HasValue
                 ? StripInlineCommandsForPlainText(Regex.Replace(description.Value.Inner, @"\s+", " "))
-                : caption is null ? null : CaptionText(caption),
+                : caption is null ? null : CaptionText(caption).Replace('~', '\u00A0'), // plain text: a tie is a no-break space
             Description = description.HasValue ? Regex.Replace(description.Value.Inner, @"\s+", " ").Trim() : null,
             Width = graphics.Success ? WidthOf(graphics.Groups[1].Value) : null,
             Subfigures = subfigures,
@@ -1728,6 +1740,36 @@ public class LatexParser : ILatexParser
         if (index <= 0 || lineStart > index) return "";
         var prefix = text[lineStart..index];
         return prefix.Trim(' ', '\t').Length == 0 ? prefix : "";
+    }
+
+    // What brings a figure's picture from elsewhere (a file, an input): such a figure stays an image figure, as before.
+    private static readonly Regex PictureFromElsewhere = new(
+        @"\\(?:includegraphics|includesvg|includestandalone|includepdf|pgfimage|epsfig|epsfbox|psfig|input|include|import|subimport|inputminted)(?![A-Za-z@])"
+        + @"|\\begin\{sub(?:figure|table)\}|\\sub(?:captionbox|float|figure)(?![A-Za-z@])",
+        RegexOptions.Compiled);
+
+    // What a figure's body holds besides its drawing: its caption, label, alignment, description, spacing and size switches.
+    private static readonly Regex FigureFrame = new(
+        @"\\(?:centering|raggedright|raggedleft|small|footnotesize|scriptsize|tiny|normalsize|large|Large|par|noindent|hfill|vfill|smallskip|medskip|bigskip)(?![A-Za-z@])"
+        + @"|\\[vh]space\*?\s*\{[^{}]*\}|\\label\s*\{[^{}]*\}|\\captionsetup\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}|\\(?:begin|end)\{center\}",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// A figure whose body draws its picture in LaTeX (a coloured \rule, a \fbox, a picture environment, a tabular): no
+    /// image brought in from elsewhere, and something left once its caption, label, alignment and spacing are taken out.
+    /// </summary>
+    private static bool IsDrawnFigure(string body)
+    {
+        if (PictureFromElsewhere.IsMatch(body)) return false;
+        var rest = body.Replace(@"\caption*", @"\caption", StringComparison.Ordinal);
+        foreach (var name in new[] { "caption", "Description" })
+            while (MatchBalanced(rest, name) is { } arg)
+            {
+                var start = arg.Start;
+                rest = rest.Remove(start, arg.End - start);
+            }
+        rest = FigureFrame.Replace(rest, "");
+        return !string.IsNullOrWhiteSpace(rest);
     }
 
     /// <summary>
@@ -2102,13 +2144,15 @@ public class LatexParser : ILatexParser
     {
         text = Regex.Replace(text, @"\\label\s*\{[^}]*\}\s*", "");
         var refs = new List<string>();
-        text = CrossReference.Replace(text, m => { refs.Add(m.Value); return $"\uE0F4{refs.Count - 1}\uE0F5"; });
+        // Not \uE0F4/\uE0F5, a body placeholder (BodyOpen) the caption may hold.
+        text = CrossReference.Replace(text, m => { refs.Add(m.Value); return $"\uE0FA{refs.Count - 1}\uE0FB"; });
         // A \texttt word is the caption's code span, which the export writes back as \texttt: flattened, REVTeX's
         // "\textbackslash\texttt{multicolumn}" became the unknown command \textbackslashmulticolumn and the PDF stopped
         // (launch-bot #252, 19 Nov 2026).
         text = Regex.Replace(text, @"\\texttt\{([^{}\\`\n]+)\}", "`$1`");
-        text = StripInlineCommandsForPlainText(text);
-        return Regex.Replace(text, "\uE0F4(\\d+)\uE0F5", m => refs[int.Parse(m.Groups[1].Value)]);
+        // A caption is written through the paragraph pipeline, which writes a tie back as one.
+        text = StripInlineCommandsForPlainText(text, "~");
+        return Regex.Replace(text, "\uE0FA(\\d+)\uE0FB", m => refs[int.Parse(m.Groups[1].Value)]);
     }
 
     // Size and series switches in a title are layout: "\LARGE \bf Residual-Guided…" and IEEE's
@@ -2156,7 +2200,35 @@ public class LatexParser : ILatexParser
     internal static string UnescapeLatexSpecials(string text) =>
         string.IsNullOrEmpty(text) ? text : Regex.Replace(text, @"(?<!\\)\\([#$%&_{}])", "$1");
 
-    private static string StripInlineCommandsForPlainText(string text)
+    // A tie as the block model writes it (TieSyntax in Lilia.Engines): a ~ between two characters, not next to another ~
+    // (~~ is strikethrough). \G: tested at one ~'s index.
+    private static readonly Regex TieAt = new(@"\G(?<=[^\s~])~(?=[^\s~])", RegexOptions.Compiled);
+    // Lilia's own reference shorthand, Figure~(fig:a) (CrossRefSyntax): a tie before "(" and a letter would be read as one.
+    private static readonly Regex TieBeforeShorthand = new(@"\G~\(\p{L}", RegexOptions.Compiled);
+
+    /// <summary>
+    /// LaTeX's ties (11 Dec 2026, the blog's Prism example): <c>Table~\ref{tab:errors}</c> imported as
+    /// "Table \ref{…}", the non-breaking space lost. A tie between two characters stays <c>~</c>, which the
+    /// editor keeps and the export writes back as a tie (TieSyntax); one that would read as Lilia's
+    /// <c>Kind~(label)</c> shorthand is a no-break space character (U+00A0, LaTeX's \nobreakspace). Any other
+    /// <c>~</c> (alone, after a space, two in a row) is a space, as before. <paramref name="tie"/> is what a tie
+    /// becomes: <c>~</c> for text the export writes through its paragraph pipeline, U+00A0 for plain-text fields
+    /// (the title, author and date), whose writer prints a <c>~</c> as a tilde.
+    /// </summary>
+    internal static string Ties(string text, string tie = "~")
+    {
+        if (string.IsNullOrEmpty(text) || text.IndexOf('~') < 0) return text;
+        // Not \~ (an accent). Every other ~ was a space before.
+        return Regex.Replace(text, @"(?<!\\)~", m =>
+            !TieAt.IsMatch(text, m.Index) ? " "
+            : tie == "~" && TieBeforeShorthand.IsMatch(text, m.Index) ? "\u00A0"
+            : tie);
+    }
+
+    private static string StripInlineCommandsForPlainText(string text) => StripInlineCommandsForPlainText(text, "\u00A0");
+
+    /// <param name="tie">What a tie becomes (<see cref="Ties"/>): a caption keeps <c>~</c>; a title, author or date U+00A0.</param>
+    private static string StripInlineCommandsForPlainText(string text, string tie)
     {
         text = CrossReference.Replace(text, "$1");
         text = Regex.Replace(text, @"\\(?:textbf|textit|emph|texttt|textsc|textrm|textsf|underline)\{([^{}]*)\}", "$1");
@@ -2164,7 +2236,9 @@ public class LatexParser : ILatexParser
         // (the document sweep's chunk 7, a TeX Stack Exchange answer, 16 Nov 2026).
         text = Regex.Replace(text, @"\\LaTeX(?:\{\})?", "LaTeX");
         text = Regex.Replace(text, @"\\TeX(?:\{\})?", "TeX");
-        text = text.Replace("~", " ").Replace("\\,", " ");
+        text = Ties(text, tie).Replace("\\,", " ");
+        // Vertical spacing has no place in one line of text (NormaliseCvMacros keeps it outside CVs).
+        text = Regex.Replace(text, @"\\(?:smallskip|medskip|bigskip)(?![A-Za-z@])\s*", " ");
         text = ControlSpaces(text);
         return text.Trim();
     }
@@ -2214,7 +2288,13 @@ public class LatexParser : ILatexParser
     ///   - Any OTHER \cmd{arg} (unknown user macros) → just the arg.
     /// Runs iteratively so nested wrappers collapse (\textbf{\textit{X}} → ***X***).
     /// </summary>
-    private string NormaliseInlineCommands(string text)
+    /// <param name="paragraph">
+    /// Running text (a paragraph, list item, abstract or quotation), which the export writes through its paragraph pipeline:
+    /// <c>\fbox</c> / <c>\framebox</c> stay as written and the spacing commands <c>\smallskip</c>, <c>\medskip</c>,
+    /// <c>\bigskip</c>, <c>\quad</c> and <c>\qquad</c> stay (KeptInParagraphs). A heading, caption or title is one line of
+    /// text: they go there, as before.
+    /// </param>
+    private string NormaliseInlineCommands(string text, bool paragraph = false)
     {
         if (string.IsNullOrEmpty(text)) return text;
 
@@ -2239,6 +2319,12 @@ public class LatexParser : ILatexParser
             mathSpans.Add(written);
             return $"\uE000{callId}:{mathSpans.Count - 1}\uE001";
         });
+        if (paragraph)
+            text = KeptInParagraphs(text, written =>
+            {
+                mathSpans.Add(written);
+                return $"\uE000{callId}:{mathSpans.Count - 1}\uE001";
+            });
         // Text accents and \char as their characters, before the flattener takes \r{a} for an unknown command ("Umea") and
         // the backticks of \char`\{ for a code span; one pdflatex can't print as a character (\d{o}) is set aside as written
         // (18 Nov 2026, launch-bot #169).
@@ -2254,6 +2340,20 @@ public class LatexParser : ILatexParser
         text = DeclarationGroups(text);
         text = NormaliseInlineCommandsOutsideMath(text);
         return mathSpans.Count == 0 ? text : RestoreSetAside(text, callId, mathSpans);
+    }
+
+    // The boxes and spacing a paragraph keeps (11 Dec 2026, the blog's \xRightarrow example): the flattener printed
+    // \fbox{$x \xRightarrow{…} y$} as its maths, unframed, and \medskip and \qquad were dropped as layout, with no word in
+    // the import's report. The editor shows \medskip as its spacing mark and the export writes all of them back as LaTeX.
+    private static readonly HashSet<string> BoxesKeptInParagraphs = new(StringComparer.Ordinal) { "fbox", "framebox" };
+    private static readonly Regex SpacingKeptInParagraphs = new(@"\\(?:smallskip|medskip|bigskip|qquad|quad)(?![A-Za-z@])(?:\{\})?", RegexOptions.Compiled);
+
+    /// <summary>Each <c>\fbox{…}</c> / <c>\framebox[…]{…}</c> and each spacing command <see cref="SpacingKeptInParagraphs"/> set aside as written.</summary>
+    private static string KeptInParagraphs(string text, Func<string, string> stash)
+    {
+        if (text.IndexOf('\\') < 0) return text;
+        text = StashCommandsWithArguments(text, BoxesKeptInParagraphs.Contains, stash);
+        return SpacingKeptInParagraphs.Replace(text, m => stash(m.Value));
     }
 
     /// <summary>
@@ -2564,8 +2664,8 @@ public class LatexParser : ILatexParser
         // braces are part of the reference syntax downstream
         // components depend on (citation harvest, ref extraction).
 
-        // Common LaTeX typography artefacts.
-        text = text.Replace("~", " ").Replace("\\,", " ").Replace("\\ ", " ");
+        // Common LaTeX typography artefacts. A tie between two characters stays a tie (Ties).
+        text = Ties(text).Replace("\\,", " ").Replace("\\ ", " ");
         // Literal-character escapes: \&, \%, \#, \_, \$ render as the bare
         // char. Without this, imported text shows "R\&D" instead of "R&D".
         text = Regex.Replace(text, @"\\([&%#_$])", "$1");
@@ -3229,6 +3329,17 @@ public class LatexParser : ILatexParser
                             });
                             break;
                         }
+                        // A figure drawn in LaTeX itself, no image in it (\textcolor{gray!35}{\rule{0.6\textwidth}{4cm}}, a \fbox, a
+                        // picture environment): a figure whose drawing is its source, as a TikZ figure's is, caption and label in
+                        // their fields. It was an image figure with no image, the drawing dropped, and the check said nothing
+                        // (11 Dec 2026).
+                        if (IsDrawnFigure(figContent))
+                        {
+                            var drawn = TikzFigureFrom(firstMatch.match.Value, figContent, firstMatch.type is "figure*" or "teaser", tikz, elementOrder++);
+                            drawn.Description = "Figure drawn in LaTeX";
+                            document.Elements.Add(drawn);
+                            break;
+                        }
                         var figure = ReadImageFigure(figContent, firstMatch.type is "figure*" or "teaser", elementOrder++);
                         if (firstMatch.type == "teaser") figure.Span = "teaser";
                         document.Elements.Add(figure);
@@ -3417,7 +3528,7 @@ public class LatexParser : ILatexParser
                         document.Elements.Add(new ImportAbstract
                         {
                             Order = elementOrder++,
-                            Text = NormaliseInlineCommands(abstractBody),
+                            Text = NormaliseInlineCommands(abstractBody, paragraph: true),
                             Formatting = ParseLatexFormatting(abstractBody),
                         });
                     }
@@ -3506,7 +3617,7 @@ public class LatexParser : ILatexParser
                             ? string.Join("\n", Regex.Split(quoteBody, @"\\\\(?:\[[^\]]*\])?")
                                 .Select(l => NormaliseInlineCommands(l.Trim()))
                                 .Where(l => l.Length > 0))
-                            : NormaliseInlineCommands(quoteBody);
+                            : NormaliseInlineCommands(quoteBody, paragraph: true);
                         document.Elements.Add(new ImportBlockquote
                         {
                             Order = elementOrder++,
@@ -3600,7 +3711,7 @@ public class LatexParser : ILatexParser
             // AND unknown custom macros (\inlinecode{X} → X, \customMacro{X} → X).
             // Without this, user-defined \newcommand wrappers leak into the
             // block text as literal "\inlinecode{foo}" strings.
-            var normalised = NormaliseInlineCommands(para);
+            var normalised = NormaliseInlineCommands(para, paragraph: true);
             // A line break inside a LaTeX paragraph is a space. Kept, it reached the block text,
             // and the export (where a newline is a new paragraph) split the paragraph in two
             // (LaTeX coverage text.comments and refs.section-ref, 15 Oct).
@@ -3789,7 +3900,7 @@ public class LatexParser : ILatexParser
     /// resulting markdown lands in regular block.text so every downstream
     /// surface (preview, export, round-trip) gets it for free.
     /// </summary>
-    private static string NormaliseCvMacros(string content)
+    private static string NormaliseCvMacros(string content, bool cvLike = true)
     {
         // 4-arg CV macros: typically {date}{title}{org}{location-or-detail}.
         // Format as `**title** — *org* — date — detail` (title-first reads
@@ -3823,7 +3934,9 @@ public class LatexParser : ILatexParser
 
         // Standalone layout separators — strip with surrounding whitespace.
         content = Regex.Replace(content,
-            @"\\(divider|switchcolumn|columnbreak|sepspace|smallskip|medskip|bigskip|hbadness)\s*(\d+)?\s*",
+            cvLike
+                ? @"\\(divider|switchcolumn|columnbreak|sepspace|smallskip|medskip|bigskip|hbadness)\s*(\d+)?\s*"
+                : @"\\(divider|switchcolumn|columnbreak|sepspace|hbadness)\s*(\d+)?\s*",
             "\n", RegexOptions.IgnoreCase);
 
         return content;
@@ -4331,6 +4444,8 @@ public class LatexParser : ILatexParser
 
         // 2. Standalone font-size commands.
         s = Regex.Replace(s, @"\\(LARGE|Large|large|normalsize|small|footnotesize|scriptsize|tiny|huge|Huge)\b\s*", "");
+        // Vertical spacing in a cell (NormaliseCvMacros keeps it outside CVs, 11 Dec 2026): none in a cell's text.
+        s = Regex.Replace(s, @"\\(?:smallskip|medskip|bigskip)(?![A-Za-z@])\s*", "");
 
         // 3. Spacing commands with brace arg: \hspace{X} / \vspace{X}.
         foreach (var name in new[] { "hspace*", "hspace", "vspace*", "vspace", "hphantom", "vphantom", "phantom" })
@@ -4451,6 +4566,24 @@ public class LatexParser : ILatexParser
         + @"|\\(?<word>ldots|dots|textbackslash|textasciitilde|textasciicircum|textunderscore|textbar|textless|textgreater)\b(?:\{\})?\s?"
         + @"|\\(?<sym>[{}$%&#_ ,;:!~^])(?:\{\})?",
         RegexOptions.Compiled);
+
+    /// <summary>Each local group of the body (<see cref="LatexDefinitions.LocalGroups"/>) as a placeholder; the group, as written, in <paramref name="stash"/>.</summary>
+    internal static string StashLocalGroups(string content, List<string> stash)
+    {
+        var groups = LatexDefinitions.LocalGroups(content);
+        if (groups.Count == 0) return content;
+        var sb = new System.Text.StringBuilder(content.Length);
+        var last = 0;
+        foreach (var (start, length) in groups)
+        {
+            sb.Append(content, last, start - last);
+            stash.Add(content.Substring(start, length));
+            sb.Append(BodyOpen).Append(stash.Count - 1).Append(BodyClose);
+            last = start + length;
+        }
+        sb.Append(content, last, content.Length - last);
+        return sb.ToString();
+    }
 
     /// <summary>
     /// Every <c>\texttt{…}</c> whose argument is only text and printable escapes (\char codes, \ldots, \textbackslash,

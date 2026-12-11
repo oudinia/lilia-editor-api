@@ -83,6 +83,8 @@ public static class LatexDefinitions
             .Select(m => (Start: m.Index, Length: m.Length))
             .Concat(Lilia.Core.Blocks.TikzFigure.FindEnvironments(source).Select(p => (p.Start, p.Length)))
             .ToList();
+        // And a group of the body that opens with a definition (LocalGroups): local to the group, which keeps it.
+        verbatim.AddRange(LocalGroups(source));
         bool Kept(int pos) => verbatim.Any(v => pos >= v.Start && pos < v.Start + v.Length);
 
         // Blocks first: what they hold is theirs (a \newcommand inside \makeatletter is the block's).
@@ -325,6 +327,62 @@ public static class LatexDefinitions
             else if (!AfterNewif(s, m.Index) && IsTexIf(m.Groups[1].Value, s, limit)) depth++;
         }
         return null;
+    }
+
+    // A definition that opens a group: what makes the group a local one.
+    private static readonly Regex LocalDefinitionStart = new(
+        @"\G\{\s*\\(?:let|def|edef|gdef|xdef|(?:re)?newcommand|providecommand|renewenvironment|setlength|addtolength)(?![A-Za-z@])",
+        RegexOptions.Compiled);
+
+    // What makes a group more than a run of text: an environment (Lilia's own longtable is written inside
+    // {\renewcommand{\arraystretch}{1.3} … }), a paragraph break, a heading. Such a group is read as before.
+    private static readonly Regex BlockInside = new(
+        @"\\begin\s*\{|\n[ \t]*\n|\\(?:part|chapter|section|subsection|subsubsection|paragraph)\*?\s*[\[{]", RegexOptions.Compiled);
+
+    /// <summary>
+    /// The brace groups of the body that open with a definition, <c>{\let\cancel\bcancel \qty{2}{\cancel\metre}}</c>: TeX
+    /// grouping, the definition local to the group (11 Dec 2026, the blog's bcancel example). The definition was lifted into
+    /// the preamble and the group's braces dropped, so it applied to the whole document, an earlier \cancel included. The
+    /// group is the text's, kept as written: its definitions are neither statements of the document (<see cref="Find"/>) nor
+    /// stripped from the body. Only at the body's own brace level (a group inside an argument belongs to that command), and
+    /// only a group of running text (<see cref="BlockInside"/>).
+    /// </summary>
+    public static List<(int Start, int Length)> LocalGroups(string source)
+    {
+        var groups = new List<(int Start, int Length)>();
+        var body = DocumentStart(source);
+        if (body < 0 || source.IndexOf('{', body) < 0) return groups;
+        var depth = 0;
+        for (var i = body + @"\begin{document}".Length; i < source.Length; i++)
+        {
+            var ch = source[i];
+            if (ch == '\\') { i++; continue; }
+            if (ch == '%') { var nl = source.IndexOf('\n', i); if (nl < 0) break; i = nl; continue; }
+            if (ch == '}') { if (depth > 0) depth--; continue; }
+            if (ch != '{') continue;
+            if (depth == 0 && LocalDefinitionStart.IsMatch(source, i) && ClosingBrace(source, i) is var close and > 0
+                && !BlockInside.Match(source, i, close - i).Success)
+            {
+                groups.Add((i, close + 1 - i));
+                i = close;
+                continue;
+            }
+            depth++;
+        }
+        return groups;
+    }
+
+    private static int ClosingBrace(string s, int open)
+    {
+        var depth = 0;
+        for (var i = open; i < s.Length; i++)
+        {
+            if (s[i] == '\\') { i++; continue; }
+            if (s[i] == '%') { var nl = s.IndexOf('\n', i); if (nl < 0) return -1; i = nl; continue; }
+            if (s[i] == '{') depth++;
+            else if (s[i] == '}' && --depth == 0) return i;
+        }
+        return -1;
     }
 
     /// <summary>
