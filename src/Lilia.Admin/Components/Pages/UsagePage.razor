@@ -1,0 +1,195 @@
+@page "/usage"
+@inject AdminUsage Usage
+
+@* 11 Dec 2026 (the owner: "a usage like claude's by percentage and points or credits for each user… i still don't know how
+   many actually use the software, and if allowance is too loose"). Three answers, top to bottom: how many accounts really
+   use Lilia; per allowance and plan, how much of it the active accounts use; each account's meters with a bar. Counts and
+   ids only; addresses masked. Data/AdminUsage.cs says where each number comes from. *@
+<PageTitle>Usage · Lilia admin</PageTitle>
+<h1>Usage</h1>
+<p class="lede" data-testid="admin-usage-note">Who really uses Lilia, and how much of their plan's allowances. <strong>Real use</strong> is a saved version, a compile, an export, an import, an Ask Lilia request or a connector tool call. Claude or ChatGPT only loading the connector (a chat opened with it on) is not. Months and days are UTC, as the limits are. Staff have no limits.</p>
+
+<div class="filters" data-testid="admin-usage-filter">
+    <button class="@(includeTest ? "on" : "")" @onclick="ToggleTest" data-testid="admin-usage-test">Include test accounts</button>
+    <button class="@(everyone ? "" : "on")" @onclick="() => everyone = false" data-testid="admin-usage-show-active">Active this month</button>
+    <button class="@(everyone ? "on" : "")" @onclick="() => everyone = true" data-testid="admin-usage-show-all">Every account</button>
+    <select value="@plan" @onchange="SetPlan" aria-label="Plan" data-testid="admin-usage-plan">
+        <option value="" data-testid="admin-usage-plan-all">Every plan</option>
+        @if (view is not null)
+        {
+            @foreach (var p in view.Plans) { <option value="@p.Slug" data-testid="admin-usage-plan-option">@p.Name</option> }
+        }
+    </select>
+</div>
+
+@if (view is null) { <p class="muted" data-testid="admin-loading">Loading…</p> }
+else
+{
+    @foreach (var w in new[] { view.Month, view.Week })
+    {
+        var id = w == view.Month ? "month" : "week";
+        <h2 data-testid="admin-usage-window-title" data-window="@id">@w.Name <span class="muted">(since @w.From.ToString("d MMM", System.Globalization.CultureInfo.InvariantCulture))</span></h2>
+        <div class="tiles" data-testid="admin-usage-window" data-window="@id">
+            <Tile Id="@($"{id}-active")" Label="Accounts with real use" Value="@w.Active" Note="@($"of {Fmt.Number(view.RealAccounts)} real accounts")" />
+            <Tile Id="@($"{id}-signed-up")" Label="Signed up, no real use" Value="@w.SignedUpOnly" Note="@($"of {Fmt.Number(w.SignedUp)} who signed up")" />
+            <Tile Id="@($"{id}-loaded")" Label="Only loaded the connector" Value="@w.LoadedOnly" Note="their app opened it; nothing done" />
+            <Tile Id="@($"{id}-visited")" Label="Came by, no real use" Value="@w.VisitedOnly" Note="signed in or opened a document" />
+        </div>
+    }
+    <p class="muted" data-testid="admin-usage-counted">@(includeTest ? "Test accounts included." : $"Real accounts only: {Fmt.Number(view.TestAccounts)} test accounts left out.")</p>
+
+    <h2>Allowances this month</h2>
+    <p class="muted">Of each plan's accounts with real use this month: how much of each allowance they used. Many at 100% says an allowance is tight; most at 0% or 1–24% says it is loose, or not the limit that matters.</p>
+    <table class="cards" data-testid="admin-usage-bands">
+        <thead>
+            <tr>
+                <th>Allowance</th><th>Plan</th><th class="num">Accounts</th>
+                @foreach (var b in AdminUsage.BandNames) { <th class="num">@b</th> }
+                <th class="num">Median</th><th class="num">90th pct</th><th class="num">Refused</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var b in view.Bands.Where(b => plan == "" || b.Plan == plan))
+            {
+                var meter = AdminUsage.Meters.First(m => m.Key == b.Meter);
+                <tr data-testid="admin-usage-band" data-meter="@b.Meter" data-plan="@b.Plan">
+                    <td data-label="Allowance"><strong>@meter.Short</strong>@if (b.Allowance is { } a) { <span class="muted"> · @AdminUsage.Number(a) @meter.Unit</span> }@if (!meter.Exact) { <span class="chip warn" title="@meter.Source">estimate</span> }</td>
+                    <td data-label="Plan">@b.PlanName</td>
+                    @if (b.Accounts == 0)
+                    {
+                        <td data-label="Accounts" class="num" data-testid="admin-usage-band-accounts">0</td>
+                        <td data-label="" colspan="@(AdminUsage.BandNames.Length + 3)" class="muted" data-testid="admin-usage-band-none">@NoBands(b)</td>
+                    }
+                    else
+                    {
+                        <td data-label="Accounts" class="num" data-testid="admin-usage-band-accounts">@b.Accounts@if (b.NoLimit + b.NotOnPlan > 0) { <span class="muted" title="no limit or none on the plan"> (+@(b.NoLimit + b.NotOnPlan))</span> }</td>
+                        @for (var i = 0; i < AdminUsage.BandNames.Length; i++)
+                        {
+                            var n = b.Bands[i];
+                            <td data-label="@AdminUsage.BandNames[i]" class="num @(i == 5 && n > 0 ? "hot" : "")" data-testid="admin-usage-band-count" data-band="@i">@(n == 0 ? "·" : n.ToString())</td>
+                        }
+                        <td data-label="Median" class="num" data-testid="admin-usage-band-median">@AdminUsage.Percent(b.Median)</td>
+                        <td data-label="90th pct" class="num" data-testid="admin-usage-band-p90">@AdminUsage.Percent(b.P90)</td>
+                    }
+                    @if (b.Accounts > 0)
+                    {
+                        <td data-label="Refused" class="num" data-testid="admin-usage-band-refused">@(b.RefusedAccounts is { } r ? r == 0 ? "·" : $"{r} ({b.Refusals}×)" : "not recorded")</td>
+                    }
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    <h2>Accounts</h2>
+    var rows = Rows(view);
+    <p class="muted" data-testid="admin-usage-rows">@rows.Count @(rows.Count == 1 ? "account" : "accounts"), highest % used first@(rows.Count > AdminUsage.MaxRows ? $" (the first {AdminUsage.MaxRows} shown)" : "").</p>
+    @if (rows.Count == 0) { <p class="muted" data-testid="admin-usage-empty">No account to show.</p> }
+    else
+    {
+        <div class="usage-accounts"><table class="cards" data-testid="admin-usage-accounts">
+            <thead>
+                <tr>
+                    <th>Account</th><th>Plan</th>
+                    @foreach (var m in AdminUsage.Meters) { <th>@m.Short@(m.Exact ? "" : " ≈")</th> }
+                    <th class="num">Compiles</th><th class="num">Exports</th><th>Packs left</th><th>Last real action</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var a in rows.Take(AdminUsage.MaxRows))
+                {
+                    <tr data-testid="admin-usage-account" data-user-id="@a.UserId" class="@(a.ActiveMonth ? "" : "dim")">
+                        <td data-label="Account">
+                            <a href="users/@Uri.EscapeDataString(a.UserId)" data-testid="admin-usage-open">@a.Who</a>
+                            @if (a.Test) { <span class="chip test">test</span> }
+                            <br /><a class="muted" href="users/@Uri.EscapeDataString(a.UserId)/story" data-testid="admin-usage-story">story</a>
+                        </td>
+                        <td data-label="Plan" data-testid="admin-usage-plan-name">@a.PlanName</td>
+                        @foreach (var m in a.Meters)
+                        {
+                            var info = AdminUsage.Meters.First(x => x.Key == m.Key);
+                            <td data-label="@info.Short" data-testid="admin-usage-meter" data-meter="@m.Key" data-percent="@(m.Percent is { } pc ? Math.Round(pc, 1).ToString(System.Globalization.CultureInfo.InvariantCulture) : "")">
+                                @if (a.Staff || m.NoLimit)
+                                {
+                                    <span class="meter" data-testid="admin-usage-meter-value"><span>@AdminUsage.Number(m.Used) <span class="muted">· no limit</span></span></span>
+                                }
+                                else
+                                {
+                                    var pct = m.Percent;
+                                    var cls = pct is >= 100 || m.NotOnPlan && m.Used > 0 ? "full" : pct is >= 75 ? "hot" : "";
+                                    <span class="meter @cls" data-testid="admin-usage-meter-value">
+                                        <span>@AdminUsage.Show(m) <strong>@AdminUsage.Percent(pct)</strong></span>
+                                        <span class="track" aria-hidden="true"><span style="width:@(Math.Min(100, pct ?? 0).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))%"></span></span>
+                                    </span>
+                                }
+                                @if (m.Note is { } note) { <span class="muted meter-note">@note</span> }
+                            </td>
+                        }
+                        <td data-label="Compiles" class="num" data-testid="admin-usage-compiles">@a.Compiles</td>
+                        <td data-label="Exports" class="num" data-testid="admin-usage-exports">@a.Exports</td>
+                        <td data-label="Packs left" data-testid="admin-usage-packs">@Packs(a)</td>
+                        <td data-label="Last real action" data-testid="admin-usage-last">@(a.LastReal is { } at ? $"{a.LastWhat}, {Fmt.When(at)}" : $"none in {AdminUsage.LookBackDays} days")</td>
+                    </tr>
+                }
+            </tbody>
+        </table></div>
+    }
+
+    <h2>Where the numbers come from</h2>
+    <p class="muted" data-testid="admin-usage-monthly-switch">
+        Connector monthly credits (Connector:MonthlyCredits):
+        @(view.MonthlyCredits switch
+        {
+            true => "switched on: connector actions are refused when the month's credits are used.",
+            false => "switched off: the month's connector credits are shown but refuse nothing; the daily allowance applies.",
+            _ => "not told to this console (set Connector__MonthlyCredits for the admin as on the API). With it off the API refuses on the daily allowance only.",
+        })
+    </p>
+    <table class="cards" data-testid="admin-usage-sources">
+        <thead><tr><th>Allowance</th><th>Plan cap</th><th>Source</th><th>Exact?</th></tr></thead>
+        <tbody>
+            @foreach (var m in AdminUsage.Meters)
+            {
+                <tr data-testid="admin-usage-source" data-meter="@m.Key">
+                    <td data-label="Allowance">@m.Label</td>
+                    <td data-label="Plan cap"><code>@m.CapKey</code></td>
+                    <td data-label="Source" class="msg">@m.Source</td>
+                    <td data-label="Exact?">@if (m.Exact) { <span class="chip ok">as enforced</span> } else { <span class="chip warn">estimate</span> }</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    <p class="muted">Refusals are the 402s (and Ask Lilia's 403 lock) recorded in the steps, at most one per minute per visit and kind, so read them as "at least". The connector's refusals are tool errors, not told apart from other errors, so they show as not recorded.</p>
+}
+
+@code {
+    private UsageView? view;
+    private bool includeTest;
+    private bool everyone;
+    private string plan = "";
+
+    protected override async Task OnInitializedAsync() => view = await Usage.LoadAsync(includeTest);
+
+    private List<UsageAccount> Rows(UsageView v) =>
+        v.Accounts.Where(a => (everyone || a.ActiveMonth) && (plan == "" || a.Plan == plan)).ToList();
+
+    private void SetPlan(ChangeEventArgs e) => plan = e.Value?.ToString() ?? "";
+
+    private async Task ToggleTest()
+    {
+        includeTest = !includeTest;
+        view = await Usage.LoadAsync(includeTest);
+    }
+
+    private static string NoBands(UsageBands b) =>
+        b.NoLimit > 0 && b.NotOnPlan == 0 ? $"No limit on this plan ({b.NoLimit} active)"
+        : b.NotOnPlan > 0 && b.NoLimit == 0 ? $"None on this plan ({b.NotOnPlan} active)"
+        : $"{b.NoLimit} with no limit, {b.NotOnPlan} with none on the plan";
+
+    private static string Packs(UsageAccount a)
+    {
+        var parts = new List<string>();
+        if (a.AskPack > 0) parts.Add($"Ask {a.AskPack}");
+        if (a.ConnectorPack > 0) parts.Add($"connector {a.ConnectorPack}");
+        return parts.Count == 0 ? "–" : string.Join(" · ", parts);
+    }
+}

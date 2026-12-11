@@ -25,7 +25,7 @@ public class AdminMobileTests(AdminFixture fx)
         users.Should().MatchRegex("<button[^>]*aria-expanded=\"false\"[^>]*aria-controls=\"admin-menu\"[^>]*data-testid=\"admin-nav-toggle\"");
         users.Should().MatchRegex("<div id=\"admin-menu\" class=\"menu ?\"", "closed until the button opens it");
         users.Should().MatchRegex("data-testid=\"admin-nav-current\"[^>]*>Users<");
-        foreach (var link in new[] { "overview", "stats", "users", "journeys", "watchlist", "errors", "compiles", "import-reviews", "emails", "feedback", "operations", "credits", "actions" })
+        foreach (var link in new[] { "overview", "stats", "users", "journeys", "watchlist", "errors", "compiles", "import-reviews", "emails", "feedback", "operations", "usage", "credits", "actions" })
             users.Should().Contain($"data-testid=\"admin-nav-{link}\"");
         users.Should().Contain("data-testid=\"admin-nav\"").And.Contain("data-testid=\"admin-who\"");
 
@@ -46,6 +46,7 @@ public class AdminMobileTests(AdminFixture fx)
     [InlineData("documents/0b0c/structure", "Structure")]
     [InlineData("Operations", "Operations")]
     [InlineData("credits", "Credits")]
+    [InlineData("usage", "Usage")]
     [InlineData("not-found", "")]
     public void The_page_s_name_comes_from_the_address(string path, string name) =>
         MainLayout.PageName(path).Should().Be(name);
@@ -97,6 +98,7 @@ public class AdminMobileTests(AdminFixture fx)
             ["/compiles"] = ["admin-compiles-failed"],
             ["/operations?days=7"] = ["admin-operation-kinds", "admin-operations-per-day", "admin-operations-accounts"],
             ["/credits"] = ["admin-credits"],
+            ["/usage"] = ["admin-usage-bands", "admin-usage-accounts", "admin-usage-sources"],
         };
         foreach (var (path, tables) in expected)
         {
