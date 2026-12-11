@@ -478,6 +478,8 @@ table.pulse-grid { display: table; table-layout: fixed; width: 100%; border-coll
 .meter.full strong { color: var(--danger); }
 .meter-note { display: block; font-size: 12px; }
 td.hot { color: var(--danger); font-weight: 600; }
+/* Eleven columns: on a computer narrower than them the table scrolls in its own panel, not the page. */
+.usage-accounts { overflow-x: auto; }
 .usage-accounts td { vertical-align: middle; }
 @media (max-width: 640px) {
   .usage-accounts table.cards td .meter { align-items: flex-end; min-width: 0; }
