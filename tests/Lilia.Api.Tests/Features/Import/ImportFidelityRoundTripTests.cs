@@ -218,6 +218,27 @@ public class ImportFidelityRoundTripTests : IntegrationTestBase
             .Should().Be(System.Net.HttpStatusCode.NotFound, "another account's review is not found");
     }
 
+    [Fact]
+    public async Task The_reviews_coverage_does_not_call_a_kept_drawings_commands_unsupported()
+    {
+        // 11 Dec 2026, Grok: "\rule (3) and \textcolor (2) as Unsupported even though the figure is kept and drawn".
+        var (_, blocks, render, _) = await ImportAsync(ImportReviewDrawnFigureTests.Bars);
+
+        using var client = CreateClientAs(_user);
+        var res = await client.GetAsync($"/api/lilia/import-review/sessions/{_session}/coverage");
+        res.IsSuccessStatusCode.Should().BeTrue(await res.Content.ReadAsStringAsync());
+        var tokens = JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("tokens").EnumerateArray()
+            .ToDictionary(t => t.GetProperty("name").GetString()!, t => (Level: t.GetProperty("coverageLevel").GetString(), Count: t.GetProperty("count").GetInt32()));
+        _out.WriteLine(string.Join(", ", tokens.Select(t => $"{t.Key}:{t.Value.Level}:{t.Value.Count}")));
+
+        tokens.Should().NotContainKey("rule");
+        if (tokens.TryGetValue("textcolor", out var textcolor) && textcolor.Level is "unsupported" or "none")
+            textcolor.Count.Should().Be(1, "only the paragraph's own \\textcolor is outside the drawing");
+        // The drawing itself is untouched: its source and label reach the LaTeX.
+        Lilia.Core.Blocks.TikzFigure.IsTikz(blocks.Single(b => b.Type == "figure").Content.RootElement).Should().BeTrue();
+        render.Should().Contain(@"\rule{1cm}{3cm}").And.Contain(@"\label{fig:bars}");
+    }
+
     public static TheoryData<string> Compiled => new() { "prism", "drawn", "xrightarrow", "bcancel" };
 
     [Theory]
