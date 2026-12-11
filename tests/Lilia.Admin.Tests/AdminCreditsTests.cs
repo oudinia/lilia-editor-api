@@ -53,6 +53,20 @@ public class AdminCreditsTests(AdminFixture fx)
         finally { await SetCaps("pro", original); }
     }
 
+    // The connector's accessible PDF (11 Dec 2026): a key of its own on the page; empty, it costs the plan's PDF export.
+    [Fact]
+    public void The_accessible_PDF_is_listed_and_unset_costs_the_plans_PDF_export()
+    {
+        AdminCredits.Fields.Should().Contain(f => f.Key == "export.pdf.accessible" && f.Nested && f.Quarters);
+        AdminUsage.Price("pro", JsonDocument.Parse("""{"creditPoints":{"export.pdf":5}}""").RootElement, "export.pdf.accessible")
+            .Should().Be(20, "5 credits in quarter units");
+        AdminUsage.Price("free", JsonDocument.Parse("{}").RootElement, "export.pdf.accessible").Should().Be(40, "the built-in PDF price");
+        AdminUsage.Price("pro", JsonDocument.Parse("""{"creditPoints":{"export.pdf":5,"export.pdf.accessible":2}}""").RootElement,
+            "export.pdf.accessible").Should().Be(8);
+        AdminUsage.PricedAction("export.accessible_pdf", "pdf").Should().Be("export.pdf.accessible");
+        AdminUsage.PricedAction("export.pdf", "pdf").Should().Be("export.pdf");
+    }
+
     [Fact]
     public async Task A_save_changes_only_its_keys_and_is_logged()
     {

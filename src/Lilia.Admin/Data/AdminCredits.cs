@@ -58,6 +58,8 @@ public sealed class AdminCredits(IDbContextFactory<LiliaDbContext> factory, Time
         new("otherEdit", "Other change (removal, reorder, settings, comment, reference)", "Points per action", true, NotOnPlan, Quarters: true),
         new("check", "Compile or check", "Points per action", true, NotOnPlan, Quarters: true),
         new("export.pdf", "PDF export", "Points per action", true, NotOnPlan, Quarters: true),
+        // The connector's accessible (tagged) PDF (11 Dec 2026): empty, it costs the plan's PDF export price.
+        new("export.pdf.accessible", "Accessible PDF export (empty: the PDF export's price)", "Points per action", true, NotOnPlan, Quarters: true),
         new("export.docx", "Word export", "Points per action", true, NotOnPlan, Quarters: true),
         new("export.tex", "LaTeX export", "Points per action", true, NotOnPlan, Quarters: true),
         new("export.zip", "Zip export", "Points per action", true, NotOnPlan, Quarters: true),

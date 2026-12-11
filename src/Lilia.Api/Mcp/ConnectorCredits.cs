@@ -46,6 +46,12 @@ public static class ConnectorCredits
     /// <summary>Units in one credit: prices and counts are kept in quarter credits (8 Dec 2026).</summary>
     public const int UnitsPerCredit = 4;
 
+    /// <summary>
+    /// The accessible (tagged) PDF's price (export_document with accessible, the owner's go of 11 Dec 2026). A plan that
+    /// doesn't set it pays the PDF export's price (its own <c>export.pdf</c>), so no stored value changes.
+    /// </summary>
+    public const string AccessiblePdfKey = "export.pdf.accessible";
+
     /// <summary>A count of blocks, not a price: kept as it is, never in units.</summary>
     public const string UnitBlocksKey = "import.unitBlocks";
 
@@ -89,6 +95,7 @@ public static class ConnectorCredits
         ["otherEdit"] = "a removal, reorder, setting or comment",
         ["check"] = "a compile or check",
         ["export.pdf"] = "a PDF export",
+        [AccessiblePdfKey] = "an accessible PDF export",
         ["export.docx"] = "a Word export",
         ["export.tex"] = "a LaTeX export",
         ["export.zip"] = "a zip export",
@@ -157,6 +164,8 @@ public static class ConnectorCredits
                         points[key] = both;
         }
         if (points[UnitBlocksKey] < 1) points[UnitBlocksKey] = 25;
+        // The accessible PDF costs what the plan's PDF export costs, unless the plan prices it (11 Dec 2026).
+        if (!points.ContainsKey(AccessiblePdfKey)) points[AccessiblePdfKey] = points["export.pdf"];
         int Cap(string key, int fallback) =>
             caps.ValueKind == JsonValueKind.Object && caps.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)
                 ? n : fallback;
@@ -215,6 +224,13 @@ public static class ConnectorCredits
             case "export_document":
                 var format = (Text(args, "format") ?? "pdf").Trim().ToLowerInvariant();
                 var exportAction = format switch { "docx" or "word" => "export.docx", "tex" or "latex" => "export.tex", "zip" => "export.zip", "html" => "export.html", "md" or "markdown" => "export.md", _ => "export.pdf" };
+                if (Flag(args, "accessible"))
+                {
+                    // The accessible PDF (11 Dec 2026). With another format the tool refuses it plainly: priced 0 here, so a
+                    // plan without that format ("part of Lilia Pro") or without credits never answers in its place.
+                    if (exportAction != "export.pdf") return (AccessiblePdfKey, 0);
+                    exportAction = AccessiblePdfKey;
+                }
                 return (exportAction, rules[exportAction]);
             case "check_document":
                 return ("check", rules["check"]);
@@ -343,6 +359,14 @@ public static class ConnectorCredits
 
     private static string? Text(IReadOnlyDictionary<string, JsonElement>? args, string name) =>
         args is not null && args.TryGetValue(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    /// <summary>A true argument: JSON true, or the string "true" an assistant may send.</summary>
+    private static bool Flag(IReadOnlyDictionary<string, JsonElement>? args, string name) =>
+        args is not null && args.TryGetValue(name, out var v)
+        && (v.ValueKind == JsonValueKind.True || v.ValueKind == JsonValueKind.String && bool.TryParse(v.GetString(), out var b) && b);
+
+    /// <summary>Whether an action is a PDF export, the usual or the accessible one (both run free once the credits are used).</summary>
+    public static bool IsPdfExport(string? action) => action is "export.pdf" or AccessiblePdfKey;
 
     private static bool HasText(IReadOnlyDictionary<string, JsonElement>? args, string name) => !string.IsNullOrWhiteSpace(Text(args, name));
 

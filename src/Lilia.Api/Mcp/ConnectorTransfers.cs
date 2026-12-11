@@ -33,6 +33,15 @@ public sealed class ConnectorTransfers
 
     public static readonly string[] ExportFormats = ["pdf", "tex", "zip", "docx"];
 
+    /// <summary>
+    /// The accessible (tagged) PDF's link (export_document with accessible, 11 Dec 2026): a format of the link only, not one
+    /// an assistant names; it asks for pdf with accessible true.
+    /// </summary>
+    public const string AccessiblePdf = "pdf-accessible";
+
+    /// <summary>What a link may carry: every export format, and the accessible PDF.</summary>
+    private static readonly string[] LinkFormats = [.. ExportFormats, AccessiblePdf];
+
     public sealed record ExportTicket(string UserId, Guid DocumentId, string Format, DateTime ExpiresAt);
 
     public sealed class ImportTicket
@@ -111,7 +120,7 @@ public sealed class ConnectorTransfers
         try
         {
             var parts = _export.Unprotect(token!, out var expires).Split('|', 3);
-            return parts.Length == 3 && Guid.TryParseExact(parts[0], "N", out var doc) && ExportFormats.Contains(parts[1])
+            return parts.Length == 3 && Guid.TryParseExact(parts[0], "N", out var doc) && LinkFormats.Contains(parts[1])
                 ? new ExportTicket(parts[2], doc, parts[1], expires.UtcDateTime)
                 : null;
         }

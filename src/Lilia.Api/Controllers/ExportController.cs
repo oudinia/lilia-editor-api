@@ -18,13 +18,10 @@ namespace Lilia.Api.Controllers;
 [Authorize]
 public class ExportController : ControllerBase
 {
-    /// <summary>
-    /// Accessible PDFs being compiled, by document version and options (10 Nov 2026): a 20-page paper takes about
-    /// 150 s, and Cloudflare cuts a response at about 125 s, so the browser saw an error and the compile, tied to the
-    /// request, was stopped and never kept. The compile now runs apart from the request; the endpoint answers 202
-    /// while it runs, and every ask for the same PDF waits on the same compile.
-    /// </summary>
-    private static readonly ConcurrentDictionary<string, Task<(byte[] Pdf, string Engine)>> AccessibleRunning = new();
+    // Accessible PDFs being compiled (10 Nov 2026): a 20-page paper takes about 150 s, and Cloudflare cuts a response at
+    // about 125 s, so the compile runs apart from the request; the endpoint answers 202 while it runs, and every ask for
+    // the same PDF waits on the same compile. The running set is AccessiblePdfJobs since 11 Dec 2026, shared with the
+    // connector's export_document.
 
     /// <summary>The seconds the browser is asked to wait before asking again for an accessible PDF still compiling.</summary>
     internal const int AccessibleRetryAfterSeconds = 15;
@@ -324,7 +321,7 @@ public class ExportController : ControllerBase
             IReadOnlyList<string> problems = [];
             if (accessible)
             {
-                var job = AccessibleJob(outputKey ?? $"{docId}|{engine}|{look}|{printSafe}", docId, engine, look, printSafe);
+                var job = AccessibleJob(outputKey ?? $"{docId}|{engine}|{look}|{printSafe}", docId, look, printSafe);
                 var wait = TimeSpan.FromSeconds(HttpContext.RequestServices.GetService<IConfiguration>()?
                     .GetValue("Export:AccessibleWaitSeconds", 90d) ?? 90d);
                 if (await Task.WhenAny(job, Task.Delay(wait, HttpContext.RequestAborted)) != job)
@@ -705,20 +702,7 @@ public class ExportController : ControllerBase
         return job;
     }
 
-    /// <summary>The accessible PDF's compile for this key, started once in a scope of its own, detached from the request.</summary>
-    private Task<(byte[] Pdf, string Engine)> AccessibleJob(string key, Guid docId, string engine, string? look, bool printSafe)
-    {
-        var scopes = HttpContext.RequestServices.GetRequiredService<IServiceScopeFactory>();
-        var job = AccessibleRunning.GetOrAdd(key, _ => Task.Run(async () =>
-        {
-            Lilia.Engines.CompileSlots.Detach();
-            using var scope = scopes.CreateScope();
-            return await scope.ServiceProvider.GetRequiredService<IDocumentExportService>()
-                .ExportToPdfWithEngineAsync(docId, engine, look, printSafe);
-        }));
-        // Gone once done: the PDF is then in the compile cache, and a failure may be retried.
-        _ = job.ContinueWith(_ => AccessibleRunning.TryRemove(new KeyValuePair<string, Task<(byte[] Pdf, string Engine)>>(key, job)),
-            TaskScheduler.Default);
-        return job;
-    }
+    /// <summary>The accessible PDF's compile for this key, shared with the connector (AccessiblePdfJobs).</summary>
+    private Task<(byte[] Pdf, string Engine)> AccessibleJob(string key, Guid docId, string? look, bool printSafe) =>
+        AccessiblePdfJobs.Start(HttpContext.RequestServices.GetRequiredService<IServiceScopeFactory>(), key, docId, look, printSafe);
 }
