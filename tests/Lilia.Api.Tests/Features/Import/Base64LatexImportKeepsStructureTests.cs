@@ -38,7 +38,8 @@ public class Base64LatexImportKeepsStructureTests : IntegrationTestBase
         heading.GetProperty("label").GetString().Should().Be("sec:setup");
 
         blocks.Single(b => b.Type == "paragraph").Content.RootElement.GetProperty("text").GetString()
-            .Should().Be("Text. As in Section \\ref{sec:setup}.", "a line break inside a paragraph is a space");
+            // The tie stays a tie since API #804 (11 Dec 2026, TieSyntax): this test still expected the old space.
+            .Should().Be("Text. As in Section~\\ref{sec:setup}.", "a line break inside a paragraph is a space, and a tie stays a tie");
 
         var list = blocks.Single(b => b.Type == "list").Content.RootElement;
         list.GetProperty("items").GetArrayLength().Should().Be(2);
