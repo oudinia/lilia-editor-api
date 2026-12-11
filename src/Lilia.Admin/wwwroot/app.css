@@ -466,3 +466,23 @@ table.pulse-grid { display: table; table-layout: fixed; width: 100%; border-coll
 .ask-ins-figs > div.bad strong { color: var(--danger); }
 .ask-ins code { font: 12.5px var(--mono); overflow-wrap: anywhere; }
 .ask-ins-list .bad { color: var(--danger); font-weight: 600; }
+
+/* Usage (11 Dec 2026, the owner: "a usage like claude's by percentage"): each meter as "used / allowance", its % and a
+   bar; amber from 75%, red at the limit. */
+.meter { display: inline-flex; flex-direction: column; gap: 3px; min-width: 104px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.meter .track { display: block; height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+.meter .track span { display: block; height: 100%; border-radius: 99px; background: var(--accent); }
+.meter.hot .track span { background: var(--warn-edge); }
+.meter.hot strong { color: var(--warn); }
+.meter.full .track span { background: var(--danger); }
+.meter.full strong { color: var(--danger); }
+.meter-note { display: block; font-size: 12px; }
+td.hot { color: var(--danger); font-weight: 600; }
+/* Eleven columns: on a computer narrower than them the table scrolls in its own panel, not the page. */
+.usage-accounts { overflow-x: auto; }
+.usage-accounts td { vertical-align: middle; }
+@media (max-width: 640px) {
+  .usage-accounts table.cards td .meter { align-items: flex-end; min-width: 0; }
+  .usage-accounts table.cards td .meter .track { width: 120px; }
+  .meter-note { width: 100%; text-align: right; }
+}

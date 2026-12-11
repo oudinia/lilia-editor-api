@@ -46,6 +46,8 @@ builder.Services.AddScoped<ImportReviews>();
 builder.Services.AddScoped<AdminEmails>();
 builder.Services.AddScoped<AdminActivity>();
 builder.Services.AddScoped<AdminPulse>();
+// Usage (11 Dec 2026): how many accounts really use Lilia, and how much of each allowance they use.
+builder.Services.AddScoped<AdminUsage>();
 builder.Services.AddScoped<AdminAskInsights>();
 // Document structure (3 Dec 2026): each document's block types, counts, settings and red flags; never its text or title.
 builder.Services.AddScoped<AdminDocumentStructure>();
