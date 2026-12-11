@@ -25,6 +25,8 @@ public static class AdminPolicy
     public static bool IsAdmin(ClaimsPrincipal user, string? configured)
     {
         if (user.Identity?.IsAuthenticated != true) return false;
+        // The desktop app never acts as an admin, whoever is signed in (Dec 2026): admin work is done in the browser.
+        if (Lilia.Api.Features.Desktop.Contracts.DesktopClaims.IsDesktop(user)) return false;
         if (user.IsInRole("admin")) return true;
         var admins = (configured ?? "").Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (admins.Length == 0) return false;

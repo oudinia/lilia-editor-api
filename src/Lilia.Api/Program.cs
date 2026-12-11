@@ -630,6 +630,8 @@ if (!builder.Environment.IsEnvironment("Testing"))
 builder.Services.AddScoped<AccountDeletionService>();
 builder.Services.AddScoped<TwoStepService>();
 builder.Services.AddScoped<AccountSecurityService>();
+builder.Services.AddScoped<Lilia.Api.Features.Desktop.DesktopSignInService>();
+builder.Services.AddScoped<Lilia.Api.Features.Desktop.Contracts.IDesktopSessions>(sp => sp.GetRequiredService<Lilia.Api.Features.Desktop.DesktopSignInService>());
 builder.Services.AddHostedService<AccountErasureBackgroundService>();
 builder.Services.AddHostedService<ImportReviewPurgeBackgroundService>();
 // FT-SANDBOX-SCOPE: reap idle sandbox (is_playground) documents.
@@ -810,6 +812,16 @@ builder.Services.AddRateLimiter(options =>
         config.PermitLimit = 100;
         config.Window = TimeSpan.FromMinutes(1);
     });
+    // The desktop app's sign-in (codes and tokens, Dec 2026), per address. An app renews every 10 minutes, so an
+    // office behind one address stays far below it. Off in tests, like the global limit.
+    var desktopSignInPerMinute = builder.Configuration.GetValue("RateLimit:DesktopSignInPerMinute", 30);
+    var desktopSignInLimited = !builder.Environment.IsEnvironment("Testing");
+    options.AddPolicy(Lilia.Api.Features.Desktop.DesktopController.RateLimitPolicy, httpContext =>
+        desktopSignInLimited
+            ? RateLimitPartition.GetFixedWindowLimiter(
+                httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = desktopSignInPerMinute, Window = TimeSpan.FromMinutes(1) })
+            : RateLimitPartition.GetNoLimiter("testing"));
     options.AddPolicy("strict", httpContext =>
     {
         var partitionKey = httpContext.Connection.RemoteIpAddress?.ToString()
@@ -1291,6 +1303,8 @@ app.UseCors();
 
 app.UseMcpChallenge();
 app.UseAuthentication();
+// The desktop app's tokens (lda_…): sign the request in, or refuse it; and keep them off the account's routes (Dec 2026).
+app.UseMiddleware<Lilia.Api.Features.Desktop.DesktopSessionMiddleware>();
 
 // Development auth - create a fake user when no auth token is provided.
 // Must run AFTER UseAuthentication so the Bearer handler doesn't overwrite the user.

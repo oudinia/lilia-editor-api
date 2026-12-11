@@ -9,7 +9,8 @@ using Microsoft.Extensions.Caching.Memory;
 
 namespace Lilia.Api.Services;
 
-public record SignInSessionDto(string Id, DateTime? StartedAt, DateTime? LastActiveAt, string? Device, string? Ip, bool Current);
+/// <summary>A signed-in session: kind "browser" (Stytch's) or "desktop" (the desktop app's, Dec 2026).</summary>
+public record SignInSessionDto(string Id, DateTime? StartedAt, DateTime? LastActiveAt, string? Device, string? Ip, bool Current, string Kind = "browser");
 public record SecurityStatusDto(bool TwoStepEnabled, bool SessionsAvailable);
 
 /// <summary>

@@ -72,7 +72,8 @@ public class DevelopmentAuthMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
-        if (_enabled && !context.Request.Headers.ContainsKey("Authorization"))
+        // Not over a desktop sign-in that came in the address (/hubs?access_token=lda_…).
+        if (_enabled && !context.Request.Headers.ContainsKey("Authorization") && !Lilia.Api.Features.Desktop.Contracts.DesktopClaims.IsDesktop(context.User))
         {
             _logger.LogDebug("Using development auth for request {Path}", context.Request.Path);
 

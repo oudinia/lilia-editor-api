@@ -1,3 +1,4 @@
+using Lilia.Api.Features.Desktop.Contracts;
 using Lilia.Api.Services;
 using Lilia.Infrastructure.Data;
 using Microsoft.AspNetCore.Authorization;
@@ -167,13 +168,15 @@ public class MeController : ControllerBase
     /// </summary>
     [HttpPost("delete")]
     public async Task<IActionResult> DeleteAccount([FromBody] DeleteAccountRequest req, [FromServices] AccountDeletionService accounts,
-        [FromServices] IConfiguration config, [FromServices] IWebHostEnvironment env, CancellationToken ct)
+        [FromServices] IConfiguration config, [FromServices] IWebHostEnvironment env, [FromServices] IDesktopSessions desktop, CancellationToken ct)
     {
         var userId = GetUserId();
         if (string.IsNullOrEmpty(userId)) return Unauthorized();
         var recent = AccountDeletionService.RecentlySignedIn(User, DateTime.UtcNow,
             Lilia.Api.Middleware.DevelopmentAuthMiddleware.IsEnabled(config, env.IsDevelopment()));
         var (refusal, erasedOn) = await accounts.RequestAsync(userId, req.ConfirmEmail, recent, ct);
+        // A closed account's desktop app is signed out (Dec 2026).
+        if (refusal == DeletionRefusal.None) await desktop.EndAsync(userId, null, "account-deleted", DateTime.UtcNow, ct);
         return refusal switch
         {
             DeletionRefusal.None or DeletionRefusal.AlreadyRequested => Ok(new { erasedOn }),
@@ -313,14 +316,25 @@ public class MeController : ControllerBase
             MaxAge = TwoStepService.TrustLife, IsEssential = true,
         });
 
-    /// <summary>The author's signed-in sessions, this one first. 204 when sessions aren't available here.</summary>
+    /// <summary>The prefix of a desktop session's id in the sessions list (Dec 2026).</summary>
+    public const string DesktopSessionPrefix = "desktop:";
+
+    /// <summary>
+    /// The author's signed-in sessions, this one first: the browser ones (from Stytch) and the desktop app's
+    /// (kind "desktop", id "desktop:&lt;id&gt;"). 204 when there are none to show here.
+    /// </summary>
     [HttpGet("sessions")]
-    public async Task<IActionResult> Sessions([FromServices] AccountSecurityService security, CancellationToken ct)
+    public async Task<IActionResult> Sessions([FromServices] AccountSecurityService security, [FromServices] IDesktopSessions desktop, CancellationToken ct)
     {
         var userId = GetUserId();
         if (string.IsNullOrEmpty(userId)) return Unauthorized();
-        var list = await security.SessionsAsync(userId, AccountSecurityService.SessionId(User), ct);
-        return list is null ? NoContent() : Ok(list);
+        var browser = await security.SessionsAsync(userId, AccountSecurityService.SessionId(User), ct);
+        var current = DesktopClaims.SessionId(User);
+        var apps = (await desktop.ListAsync(userId, DateTime.UtcNow, ct)).Select(d => new SignInSessionDto(
+            DesktopSessionPrefix + d.Id, d.CreatedAt, d.LastUsedAt,
+            $"Lilia for {(d.Platform == "mac" ? "Mac" : "Windows")} {d.AppVersion} · {d.DeviceName}", null, d.Id == current, "desktop")).ToList();
+        if (browser is null && apps.Count == 0) return NoContent();
+        return Ok(apps.Where(a => a.Current).Concat(browser ?? []).Concat(apps.Where(a => !a.Current)).ToList());
     }
 
     /// <summary>
@@ -328,12 +342,37 @@ public class MeController : ControllerBase
     /// every other trusted device (25 Oct), so a lost laptop is cut off from here.
     /// </summary>
     [HttpPost("sessions/revoke")]
-    public async Task<IActionResult> RevokeSessions([FromQuery] string? id, [FromServices] AccountSecurityService security, [FromServices] TwoStepService twoStep, CancellationToken ct)
+    public async Task<IActionResult> RevokeSessions([FromQuery] string? id, [FromServices] AccountSecurityService security, [FromServices] TwoStepService twoStep,
+        [FromServices] IDesktopSessions desktop, CancellationToken ct)
     {
         var userId = GetUserId();
         if (string.IsNullOrEmpty(userId)) return Unauthorized();
-        if (id is null) await twoStep.ForgetAsync(userId, null, Request.Cookies[TwoStepService.DeviceCookie], DateTime.UtcNow, ct);
-        if (!security.SessionsAvailable) return NotFound();
-        return Ok(new { signedOut = await security.RevokeAsync(userId, AccountSecurityService.SessionId(User), id, ct) });
+        var now = DateTime.UtcNow;
+        if (id is not null && id.StartsWith(DesktopSessionPrefix, StringComparison.Ordinal))
+            return Guid.TryParse(id[DesktopSessionPrefix.Length..], out var one)
+                ? Ok(new { signedOut = await desktop.EndAsync(userId, one, "revoked", now, ct) })
+                : NotFound();
+        var apps = 0;
+        if (id is null)
+        {
+            await twoStep.ForgetAsync(userId, null, Request.Cookies[TwoStepService.DeviceCookie], now, ct);
+            // Signing out everywhere else signs out the desktop app too (Dec 2026).
+            apps = await desktop.EndAsync(userId, null, "revoked", now, ct);
+        }
+        if (!security.SessionsAvailable) return apps > 0 ? Ok(new { signedOut = apps }) : NotFound();
+        return Ok(new { signedOut = apps + await security.RevokeAsync(userId, AccountSecurityService.SessionId(User), id, ct) });
+    }
+
+    /// <summary>
+    /// The website calls this after a password change succeeds (passwords change in the browser, with the sign-in
+    /// service, which doesn't tell the API). It ends every desktop session of the account. It can only end
+    /// sessions, so nothing is lost if anyone calls it; desktop tokens can't (DesktopBoundary).
+    /// </summary>
+    [HttpPost("password-changed")]
+    public async Task<IActionResult> PasswordChanged([FromServices] IDesktopSessions desktop, CancellationToken ct)
+    {
+        var userId = GetUserId();
+        if (string.IsNullOrEmpty(userId)) return Unauthorized();
+        return Ok(new { signedOut = await desktop.EndAsync(userId, null, "password-changed", DateTime.UtcNow, ct) });
     }
 }
