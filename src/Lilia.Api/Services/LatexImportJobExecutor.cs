@@ -199,7 +199,7 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
             // catalog DB side trips.
             try
             {
-                await RecordCatalogUsageAsync(sessionId, loaded.RawImportData, ct);
+                await RecordCatalogUsageAsync(sessionId, loaded.RawImportData, KeptSources(parsed), ct);
             }
             catch (Exception ex)
             {
@@ -749,9 +749,14 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
     // the in-memory catalog, auto-insert unknowns as unsupported, and bulk-
     // upsert per-session usage counts. Populates latex_token_usage —
     // the fuel for the coverage dashboard + weekly triage.
-    private async Task RecordCatalogUsageAsync(Guid sessionId, string rawSource, CancellationToken ct)
+    // A token inside a source the import keeps verbatim (a drawn or TikZ figure's) is not unsupported: nothing converts it,
+    // LaTeX gets it as written (11 Dec 2026, LatexCatalogTokenScanner.SubtractKept). Only the catalog's covered tokens keep
+    // those uses in their counts.
+    private async Task RecordCatalogUsageAsync(Guid sessionId, string rawSource, IEnumerable<string> keptSources, CancellationToken ct)
     {
         var counts = LatexCatalogTokenScanner.Scan(rawSource);
+        LatexCatalogTokenScanner.SubtractKept(counts, keptSources, key =>
+            _catalog.LookupToken(key.Name, key.Kind) is not { CoverageLevel: "full" or "partial" or "shimmed" });
         _logger.LogInformation("[LatexImport] Scanner found {Distinct} distinct tokens in {Len} bytes for session {Session}",
             counts.Count, rawSource?.Length ?? 0, sessionId);
         if (counts.Count == 0) return;
@@ -780,6 +785,10 @@ public class LatexImportJobExecutor : ILatexImportJobExecutor
         await _catalog.RecordUsageAsync(sessionId, usages, ct);
         _logger.LogInformation("[LatexImport] Recorded {DistinctTokens} distinct tokens for session {Session}", usages.Count, sessionId);
     }
+
+    /// <summary>The sources the import keeps as written: each drawn or TikZ figure's picture.</summary>
+    internal static IEnumerable<string> KeptSources(ImportDocument parsed) =>
+        parsed.Elements.OfType<ImportTikzFigure>().Select(f => f.Source);
 }
 
 /// <summary>An import that can't go on, with the reason to show the author (4 Dec 2026).</summary>

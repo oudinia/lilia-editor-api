@@ -1779,7 +1779,7 @@ public class LatexParser : ILatexParser
     /// </summary>
     private static ImportTikzFigure TikzFigureFrom(string figureLatex, string body, bool starred, IReadOnlyList<string> tikz, int order)
     {
-        string? caption = null, label = null, position = null;
+        string? caption = null, label = null, position = null, captionLabel = null;
         var rest = new System.Text.StringBuilder(body.Length);
         var depth = 0;
         var i = 0;
@@ -1808,7 +1808,16 @@ public class LatexParser : ILatexParser
                 var arg = MatchBalanced(body, name, i);
                 if (arg is { } a && a.Start == i)
                 {
-                    if (name == "caption") caption ??= CaptionText(a.Inner).Trim();
+                    if (name == "caption")
+                    {
+                        caption ??= CaptionText(a.Inner).Trim();
+                        // \caption{… \label{fig:bars}}: the label written inside the caption is the figure's (11 Dec
+                        // 2026). CaptionText takes it out of the caption, and it was lost: the figure had no label, so
+                        // the review's source didn't show it and a \ref to it printed ??. An image figure kept it
+                        // (CaptionAndLabel). A \label of its own, beside the caption, still wins.
+                        captionLabel ??= Regex.Match(a.Inner, @"\\label\s*\{([^{}]*)\}") is { Success: true } inner
+                            ? inner.Groups[1].Value.Trim() : null;
+                    }
                     else label ??= a.Inner.Trim();
                     i = a.End;
                     continue;
@@ -1817,6 +1826,8 @@ public class LatexParser : ILatexParser
             rest.Append(body, i, j - i);
             i = j;
         }
+
+        label ??= captionLabel is { Length: > 0 } ? captionLabel : null;
 
         // A picture written with no alignment command sits at the left, as in the original.
         var hadCentering = System.Text.RegularExpressions.Regex.IsMatch(body, @"\\centering\b");

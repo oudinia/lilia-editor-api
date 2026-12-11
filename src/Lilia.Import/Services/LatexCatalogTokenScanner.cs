@@ -46,4 +46,30 @@ public static class LatexCatalogTokenScanner
 
         return counts;
     }
+
+    /// <summary>
+    /// <paramref name="counts"/> less the tokens of the sources the import keeps verbatim (11 Dec 2026, Grok on the test
+    /// copy: a figure drawn with <c>\textcolor{blue}{\rule{1cm}{2cm}}</c> is kept and drawn as a drawn figure, its source
+    /// passed to LaTeX as written, yet the review listed <c>\rule</c> (3) and <c>\textcolor</c> (2) as "Unsupported").
+    /// Nothing in a kept source is converted, so nothing in it can be unsupported: a token <paramref name="wouldBeUnsupported"/>
+    /// counts only its uses outside those sources, and goes from the list when it has none. A token the catalog covers keeps
+    /// its count, so the coverage figures still see what the drawings use.
+    /// </summary>
+    public static void SubtractKept(
+        Dictionary<(string Name, string Kind), int> counts,
+        IEnumerable<string> keptSources,
+        Func<(string Name, string Kind), bool> wouldBeUnsupported)
+    {
+        foreach (var source in keptSources)
+        {
+            if (string.IsNullOrEmpty(source)) continue;
+            foreach (var (key, inSource) in Scan(source))
+            {
+                if (!counts.TryGetValue(key, out var total) || !wouldBeUnsupported(key)) continue;
+                var left = total - inSource;
+                if (left > 0) counts[key] = left;
+                else counts.Remove(key);
+            }
+        }
+    }
 }
