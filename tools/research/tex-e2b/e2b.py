@@ -30,7 +30,12 @@ _env = e2c.patched_env
 
 def patched_env(*a, **k):
     e = _env(*a, **k)
-    e["LILIA_CKPT_E2B"] = "1"
+    e["LILIA_CKPT_E2B"] = os.environ.get("E2B_MODE", "1")   # 2: the address-free digest
+    if os.environ.get("E2B_DIG_EVERY"):                     # mode 2: a state file every this many lines
+        e["LILIA_CKPT_DIG_EVERY"] = os.environ["E2B_DIG_EVERY"]
+    for v in ("LILIA_CKPT_TRACE", "LILIA_CKPT_UNCLAIMED", "LILIA_CKPT_PIECES"):
+        if os.environ.get(v):
+            e[v] = os.environ[v]
     return e
 
 
@@ -48,6 +53,9 @@ class Checkpoints(e2c.Checkpoints):
                 if os.path.exists(f"{self.dir}/{n}{ext}"):
                     os.remove(f"{self.dir}/{n}{ext}")
             del self.live[n]
+        for f in os.listdir(self.dir):          # mode 2: state files of lines that are not checkpoints
+            if f.endswith(".dig") and f[:-4].isdigit() and int(f[:-4]) > line:
+                os.remove(f"{self.dir}/{f}")
 
     def _ask(self, line, msg):
         ack = self.dir + f"/ack-{os.getpid()}"

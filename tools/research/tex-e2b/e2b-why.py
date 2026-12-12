@@ -17,7 +17,11 @@ syms.sort()
 keys = [s[0] for s in syms]
 
 
-def names(addr, n=64):
+PIECE = int(os.environ.get("LILIA_CKPT_PIECES", "64") or 64)
+PIECE = PIECE if PIECE >= 4 else 64
+
+
+def names(addr, n=PIECE):
     out = set()
     i = bisect.bisect_right(keys, addr + n) - 1
     while i >= 0 and syms[i][0] + max(syms[i][1], 1) > addr:

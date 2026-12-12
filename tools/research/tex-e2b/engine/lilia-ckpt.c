@@ -28,6 +28,9 @@
      LILIA_CKPT_EVERY   a checkpoint every this many lines after LILIA_CKPT_FROM (default 0: forced lines only)
      LILIA_CKPT_FORCE   comma-separated line numbers that are always checkpoints (e.g. the \begin{document} line)
      LILIA_CKPT_MAX     at most this many checkpoints per process (default 64)
+     LILIA_CKPT_E2B     pdfTeX: 1 = state digests of raw bytes (E2b), 2 = the address-free digest (see "mode 2" below)
+     LILIA_CKPT_DIG_EVERY  mode 2: a state file every this many lines, checkpoint or not
+     LILIA_CKPT_TRIES   mode 2: full digests an answering run computes at most (default 40)
      LILIA_CKPT_PRELOAD pdfTeX: read the default font map (pdftex.map, 5.6 MB) before the first checkpoint instead of
                         at the first page, so no resume pays for it (default 1). The map is the same either way, as
                         long as no unprefixed \pdfmapfile or \pdfmapline comes later (it would have replaced the
@@ -69,7 +72,9 @@ static int lck_nfds LCK_S;
 static long lck_main_off LCK_S;
 static char lck_cwd[LCK_PATH] LCK_S;
 static int lck_e2b LCK_S;          /* LILIA_CKPT_E2B: canonical free lists and a state digest at every checkpoint line */
-static long lck_try_from LCK_S;    /* an answering resumer: from this line on, hand off when the state matches */
+static long lck_dig_every LCK_S;   /* mode 2: a state file every this many lines, checkpoint or not */
+static long lck_try_from LCK_S;
+static long lck_tries LCK_S = 40, lck_tried LCK_S;  /* LILIA_CKPT_TRIES: full digests an answer computes at most */    /* an answering resumer: from this line on, hand off when the state matches */
 
 static void lck_init(void)
 {
@@ -89,6 +94,10 @@ static void lck_init(void)
         lck_preload = atoi(v);
     if ((v = getenv("LILIA_CKPT_E2B")))
         lck_e2b = atoi(v);
+    if ((v = getenv("LILIA_CKPT_TRIES")))
+        lck_tries = atol(v);
+    if ((v = getenv("LILIA_CKPT_DIG_EVERY")))
+        lck_dig_every = atol(v);
     if ((v = getenv("LILIA_CKPT_MAX")))
         lck_max = atol(v);
     if ((v = getenv("LILIA_CKPT_FORCE"))) {
@@ -247,6 +256,7 @@ static int lck_cmp_ex(const void *a, const void *b)
 }
 
 /* Hash [a, b) without the excluded ranges; with <log>, one line per 4 KB piece (for finding what differs). */
+static uintptr_t lck_piece LCK_S = 64;   /* LILIA_CKPT_PIECES=<bytes>: the size of a debugging piece */
 static lck_u64 lck_h_ex(lck_u64 h, char *a, char *b, struct lck_ex *ex, int nex, FILE *log, const char *name)
 {
     int i;
@@ -256,12 +266,19 @@ static lck_u64 lck_h_ex(lck_u64 h, char *a, char *b, struct lck_ex *ex, int nex,
         if (stop > b)
             stop = b;
         while (c < stop) {
-            uintptr_t g = log ? 64 : 4096;
+            uintptr_t g = 4096;
             char *e = c + g - ((uintptr_t) c & (g - 1));
             if (e > stop)
                 e = stop;
-            if (log) {
-                fprintf(log, "piece %s %lx %llx\n", name, (unsigned long) (c - a), lck_h(0, c, (size_t) (e - c)));
+            if (log) {                  /* debugging lines only: the hash itself never depends on the piece size */
+                char *q = c;
+                while (q < e) {
+                    char *r = q + lck_piece - ((uintptr_t) q & (lck_piece - 1));
+                    if (r > e)
+                        r = e;
+                    fprintf(log, "piece %s %lx %llx\n", name, (unsigned long) (q - a), lck_h(0, q, (size_t) (r - q)));
+                    q = r;
+                }
             }
             h = lck_h(h, c, (size_t) (e - c));
             c = e;
@@ -272,22 +289,918 @@ static lck_u64 lck_h_ex(lck_u64 h, char *a, char *b, struct lck_ex *ex, int nex,
     return h;
 }
 
+/* ---- E2b, mode 2 (LILIA_CKPT_E2B=2): a digest that does not depend on where things sit in mem. ----
+
+   After an ordinary edit the new run holds the same data as the old run at other addresses, so raw bytes never match.
+   Mode 2 walks mem from its roots (the sparse arrays, eqtb, the save stack, the page and contribution lists, the
+   marks, the conditional stack, the fonts' glue, the PDF objects waiting to be written) by node type, and hashes
+   what it finds in the order it finds it. A pointer is hashed as the ordinal of its target's first visit, so two
+   states that differ only by a renaming of addresses hash alike. Three guards keep it honest:
+   - accounting: the words the walk claimed must be exactly the allocator's in-use words (the variable-size region
+     without the free ring, the one-word region without the avail list). A word nobody claimed, a word claimed
+     twice, an unknown node type or eq_type: the line is "blocked" and never hands off;
+   - quiet lines only: vertical mode, no open list, no macro or token list being read, no scanning in progress, and
+     the C stack is main_control -> get_x_token -> get_next -> input_line (the return addresses are hashed, so the
+     place in main_control counts too). Then everything TeX knows is in mem and the globals, not in C locals;
+   - the globals (.data, .bss) are still compared raw, without the pointers hashed by the walk and the allocator's
+     own variables. A global that differs and is not listed keeps the line from matching.
+   The byte check against a cold compile remains the judge. */
+#include <execinfo.h>
+#include <elf.h>
+#include <sys/mman.h>
+
+static int *lck_map LCK_S;          /* per mem word: 0 not visited, > 0 ordinal of the node starting here, -1 inside */
+static long lck_nid LCK_S, lck_cl_lo LCK_S, lck_cl_hi LCK_S;
+static const char *lck_block LCK_S; /* why this line cannot hand off (NULL: it can) */
+static long lck_block_at LCK_S;
+static lck_u64 lck_th LCK_S;
+static halfword lck_lostat LCK_S;   /* lo_mem_stat_max */
+static int lck_trace_eq LCK_S;
+static FILE *lck_tr LCK_S;          /* LILIA_CKPT_TRACE: one line per step of the walk */
+
+#define LCK_TH(x) do { lck_th = (lck_th ^ (lck_u64) (long long) (x)) * 0x9E3779B97F4A7C15ULL; lck_th ^= lck_th >> 29; } while (0)
+#define LCK_BLOCK(why, at) do { if (!lck_block) { lck_block = (why); lck_block_at = (long) (at); } } while (0)
+#define LCK_LH(p) (zmem[p].hh.v.LH)
+#define LCK_RH(p) (zmem[p].hh.v.RH)
+#define LCK_CI(p) (zmem[p].cint)
+#define LCK_TYPE(p) (zmem[p].hh.u.B0)
+#define LCK_SUB(p) (zmem[p].hh.u.B1)
+#define LCK_HISTAT(p) ((p) >= memtop - 14 && (p) <= memtop)
+
+static int lck_claim(halfword p, int n, int lo)
+{
+    int i;
+    if (lo ? (p <= lck_lostat || p + n > lomemmax) : (p < himemmin || p > memend || LCK_HISTAT(p))) {
+        LCK_BLOCK(lo ? "node outside the variable-size region" : "word outside the one-word region", p);
+        return 0;
+    }
+    for (i = 0; i < n; i++)
+        if (lck_map[p + i - membot]) {
+            LCK_BLOCK("word claimed twice", p + i);
+            return 0;
+        }
+    lck_map[p - membot] = (int) ++lck_nid;
+    for (i = 1; i < n; i++)
+        lck_map[p + i - membot] = -1;
+    if (lo)
+        lck_cl_lo += n;
+    else
+        lck_cl_hi++;
+    return 1;
+}
+
+/* 1: p is a node not seen yet (the caller claims and walks it). 0: null, static or seen; it is hashed already. */
+static int lck_new(halfword p, int tag)
+{
+    LCK_TH(tag);
+    if (p == LCK_NULL) {
+        LCK_TH(1);
+        return 0;
+    }
+    if (p < membot || p > memmax) {
+        LCK_BLOCK("pointer outside mem", p);
+        return 0;
+    }
+    if (p <= lck_lostat || LCK_HISTAT(p)) {
+        LCK_TH(2);
+        LCK_TH(p);
+        return 0;
+    }
+    if (lck_map[p - membot] > 0) {
+        LCK_TH(3);
+        LCK_TH(lck_map[p - membot]);
+        return 0;
+    }
+    if (lck_map[p - membot] < 0) {
+        LCK_BLOCK("pointer into the middle of a node", p);
+        return 0;
+    }
+    LCK_TH(4);
+    return 1;
+}
+
+/* A pointer to something the walk has met already (or null, or static). */
+static void lck_ref(halfword p, int tag)
+{
+    if (lck_new(p, tag))
+        LCK_BLOCK("pointer to a node the walk has not met", p);
+}
+
+/* A pointer that is only read while it still points into a list the walk has met; anything else is one value. */
+static void lck_soft(halfword p)
+{
+    LCK_TH('?');
+    if (p == LCK_NULL)
+        LCK_TH(1);
+    else if (p > lck_lostat && p <= memmax && !LCK_HISTAT(p) && lck_map[p - membot] > 0)
+        LCK_TH(lck_map[p - membot]);
+    else
+        LCK_TH(0);
+}
+
+static void lck_tok(halfword p)     /* a token list with its reference count */
+{
+    if (!lck_new(p, 'T') || !lck_claim(p, 1, 0))
+        return;
+    LCK_TH(LCK_LH(p));
+    for (p = LCK_RH(p); p != LCK_NULL; p = LCK_RH(p)) {
+        if (!lck_claim(p, 1, 0))
+            return;
+        LCK_TH(LCK_LH(p));
+    }
+    LCK_TH('t');
+}
+
+static void lck_list1(halfword p)   /* a list of one-word nodes without a head */
+{
+    LCK_TH('1');
+    for (; p != LCK_NULL; p = LCK_RH(p)) {
+        if (!lck_claim(p, 1, 0))
+            return;
+        LCK_TH(LCK_LH(p));
+    }
+}
+
+static void lck_glue(halfword p)
+{
+    if (!lck_new(p, 'G') || !lck_claim(p, 4, 1))
+        return;
+    LCK_TH(LCK_LH(p));
+    LCK_TH(LCK_RH(p));
+    LCK_TH(LCK_CI(p + 1));
+    LCK_TH(LCK_CI(p + 2));
+    LCK_TH(LCK_CI(p + 3));
+}
+
+static void lck_shape(halfword p)   /* \parshape, or one of e-TeX's penalty arrays: info = n, 2n+1 words */
+{
+    halfword n, j;
+    if (!lck_new(p, 'P'))
+        return;
+    n = LCK_LH(p);
+    if (n < 0 || n > 100000 || !lck_claim(p, 2 * n + 1, 1)) {
+        LCK_BLOCK("shape node", p);
+        return;
+    }
+    LCK_TH(n);
+    for (j = 1; j <= 2 * n; j++)
+        LCK_TH(LCK_CI(p + j));
+}
+
+static void lck_action(halfword p)  /* a PDF action (pdf_action_size = 4, reference count in link(p+2)) */
+{
+    int t, named;
+    if (!lck_new(p, 'A') || !lck_claim(p, 4, 1))
+        return;
+    t = LCK_TYPE(p);
+    named = LCK_SUB(p);
+    LCK_TH(LCK_LH(p));
+    LCK_TH(LCK_RH(p + 2));
+    if (t == 3) {                   /* user */
+        lck_tok(LCK_LH(p + 2));
+        return;
+    }
+    lck_tok(LCK_LH(p + 1));         /* file */
+    LCK_TH(LCK_RH(p + 1));          /* new window */
+    if (t == 0)
+        lck_tok(LCK_LH(p + 2));     /* page tokens */
+    if (t != 0 && (named & 1))
+        lck_tok(LCK_RH(p));
+    else
+        LCK_TH(LCK_RH(p));
+    if (named & 2)
+        lck_tok(LCK_RH(p + 3));
+    else
+        LCK_TH(LCK_RH(p + 3));
+}
+
+static void lck_nodes(halfword p);
+
+static void lck_whatsit(halfword p)
+{
+    int s = LCK_SUB(p), k;
+    LCK_TH(LCK_LH(p));
+    switch (s) {
+    case 0:                         /* open */
+        if (!lck_claim(p, 3, 1))
+            return;
+        LCK_TH(LCK_LH(p + 1)); LCK_TH(LCK_RH(p + 1)); LCK_TH(LCK_LH(p + 2)); LCK_TH(LCK_RH(p + 2));
+        break;
+    case 1: case 3: case 4:         /* write, special, late special */
+    case 7: case 8:                 /* pdf literal, late literal */
+        if (!lck_claim(p, 2, 1))
+            return;
+        LCK_TH(LCK_LH(p + 1));
+        lck_tok(LCK_RH(p + 1));
+        break;
+    case 2: case 5:                 /* close, language */
+        if (!lck_claim(p, 2, 1))
+            return;
+        LCK_TH(LCK_LH(p + 1)); LCK_TH(LCK_RH(p + 1));
+        break;
+    case 10:                        /* refobj */
+        if (!lck_claim(p, 2, 1))
+            return;
+        LCK_TH(LCK_LH(p + 1));
+        break;
+    case 12: case 14:               /* refxform, refximage */
+        if (!lck_claim(p, 5, 1))
+            return;
+        for (k = 1; k <= 3; k++)
+            LCK_TH(LCK_CI(p + k));
+        LCK_TH(LCK_LH(p + 4));
+        break;
+    case 15:                        /* annot */
+        if (!lck_claim(p, 7, 1))
+            return;
+        for (k = 1; k <= 3; k++)
+            LCK_TH(LCK_CI(p + k));
+        lck_tok(LCK_LH(p + 5));
+        LCK_TH(LCK_CI(p + 6));
+        break;
+    case 16:                        /* start link */
+        if (!lck_claim(p, 7, 1))
+            return;
+        for (k = 1; k <= 3; k++)
+            LCK_TH(LCK_CI(p + k));
+        lck_tok(LCK_LH(p + 5));
+        lck_action(LCK_RH(p + 5));
+        LCK_TH(LCK_CI(p + 6));
+        break;
+    case 19:                        /* dest: the rule only for fitr, the zoom only for xyz */
+        if (!lck_claim(p, 7, 1))
+            return;
+        if (LCK_TYPE(p + 5) == 7)
+            for (k = 1; k <= 3; k++)
+                LCK_TH(LCK_CI(p + k));
+        LCK_TH(LCK_LH(p + 5));
+        if (LCK_SUB(p + 5) > 0)
+            lck_tok(LCK_RH(p + 5));
+        else
+            LCK_TH(LCK_RH(p + 5));
+        if (LCK_TYPE(p + 5) == 0)
+            LCK_TH(LCK_LH(p + 6));
+        LCK_TH(LCK_RH(p + 6));
+        break;
+    case 17: case 23: case 42: case 43: /* end link, save pos, pdf save, pdf restore: no data */
+        lck_claim(p, 2, 1);
+        break;
+    case 40:                        /* colorstack */
+        if (LCK_LH(p + 1) <= 1) {
+            if (!lck_claim(p, 3, 1))
+                return;
+            LCK_TH(LCK_LH(p + 1)); LCK_TH(LCK_RH(p + 1));
+            lck_tok(LCK_RH(p + 2));
+        } else {
+            if (!lck_claim(p, 2, 1))
+                return;
+            LCK_TH(LCK_LH(p + 1)); LCK_TH(LCK_RH(p + 1));
+        }
+        break;
+    case 41:                        /* setmatrix */
+        if (!lck_claim(p, 2, 1))
+            return;
+        lck_tok(LCK_RH(p + 1));
+        break;
+    default:
+        LCK_BLOCK("whatsit subtype the walk does not know", s);
+    }
+}
+
+static void lck_nodes(halfword p)   /* a node list */
+{
+    LCK_TH('L');
+    while (p != LCK_NULL && !lck_block) {
+        int t;
+        lck_u64 g;
+        if (!lck_new(p, 'N'))
+            return;
+        if (p >= himemmin) {        /* a character */
+            if (!lck_claim(p, 1, 0))
+                return;
+            LCK_TH(LCK_LH(p));
+            p = LCK_RH(p);
+            continue;
+        }
+        t = LCK_TYPE(p);
+        if (lck_tr)
+            fprintf(lck_tr, "nd %d %d %llx\n", t, LCK_SUB(p), lck_th);
+        switch (t) {
+        case 0: case 1:             /* hlist, vlist */
+            if (!lck_claim(p, 9, 1))
+                return;
+            LCK_TH(LCK_LH(p));
+            LCK_TH(LCK_CI(p + 1)); LCK_TH(LCK_CI(p + 2)); LCK_TH(LCK_CI(p + 3)); LCK_TH(LCK_CI(p + 4));
+            LCK_TH(LCK_LH(p + 5));
+            memcpy(&g, &zmem[p + 6], 8);
+            LCK_TH(g);
+            LCK_TH(LCK_CI(p + 7)); LCK_TH(LCK_CI(p + 8));
+            lck_nodes(LCK_RH(p + 5));
+            break;
+        case 2:                     /* rule */
+            if (!lck_claim(p, 6, 1))
+                return;
+            LCK_TH(LCK_LH(p));
+            LCK_TH(LCK_CI(p + 1)); LCK_TH(LCK_CI(p + 2)); LCK_TH(LCK_CI(p + 3));
+            LCK_TH(LCK_CI(p + 4)); LCK_TH(LCK_CI(p + 5));
+            break;
+        case 3:                     /* insertion */
+            if (!lck_claim(p, 5, 1))
+                return;
+            LCK_TH(LCK_LH(p));
+            LCK_TH(LCK_CI(p + 1)); LCK_TH(LCK_CI(p + 2)); LCK_TH(LCK_CI(p + 3));
+            lck_glue(LCK_RH(p + 4));
+            lck_nodes(LCK_LH(p + 4));
+            break;
+        case 4:                     /* mark */
+            if (!lck_claim(p, 2, 1))
+                return;
+            LCK_TH(LCK_LH(p));
+            LCK_TH(LCK_LH(p + 1));
+            lck_tok(LCK_RH(p + 1));
+            break;
+        case 5:                     /* adjust */
+            if (!lck_claim(p, 2, 1))
+                return;
+            LCK_TH(LCK_LH(p));
+            lck_nodes(LCK_CI(p + 1));
+            break;
+        case 6:                     /* ligature */
+            if (!lck_claim(p, 2, 1))
+                return;
+            LCK_TH(LCK_LH(p));
+            LCK_TH(LCK_LH(p + 1));
+            lck_nodes(LCK_RH(p + 1));
+            break;
+        case 7:                     /* discretionary */
+            if (!lck_claim(p, 2, 1))
+                return;
+            LCK_TH(LCK_LH(p));
+            lck_nodes(LCK_LH(p + 1));
+            lck_nodes(LCK_RH(p + 1));
+            break;
+        case 8:
+            lck_whatsit(p);
+            break;
+        case 9: case 11: case 12:   /* math, kern, penalty */
+            if (!lck_claim(p, 4, 1))
+                return;
+            LCK_TH(LCK_LH(p));
+            LCK_TH(LCK_CI(p + 1)); LCK_TH(LCK_CI(p + 2)); LCK_TH(LCK_CI(p + 3));
+            break;
+        case 10:                    /* glue */
+            if (!lck_claim(p, 4, 1))
+                return;
+            LCK_TH(LCK_LH(p));
+            LCK_TH(LCK_CI(p + 2)); LCK_TH(LCK_CI(p + 3));
+            lck_glue(LCK_LH(p + 1));
+            lck_nodes(LCK_RH(p + 1));
+            break;
+        case 40:                    /* margin kern */
+            if (!lck_claim(p, 3, 1))
+                return;
+            LCK_TH(LCK_LH(p));
+            LCK_TH(LCK_CI(p + 1));
+            if (lck_new(LCK_LH(p + 2), 'm') && lck_claim(LCK_LH(p + 2), 1, 0))
+                LCK_TH(LCK_LH(LCK_LH(p + 2)));
+            break;
+        default:
+            LCK_BLOCK("node type the walk does not know", t);
+            return;
+        }
+        p = LCK_RH(p);
+    }
+    LCK_TH('l');
+}
+
+/* e-TeX's sparse arrays: four levels of index nodes (9 words, 16 pointers), then the elements. */
+static void lck_sa(halfword p, int depth, int root)
+{
+    int k;
+    if (!lck_new(p, 'I'))
+        return;
+    if (depth < 4) {
+        if (!lck_claim(p, 9, 1))
+            return;
+        LCK_TH(LCK_LH(p));
+        lck_ref(LCK_RH(p), 'u');
+        for (k = 1; k <= 8 && !lck_block; k++) {
+            lck_sa(LCK_LH(p + k), depth + 1, root);
+            lck_sa(LCK_RH(p + k), depth + 1, root);
+        }
+        return;
+    }
+    if (root == 6) {                /* a mark class: five token lists */
+        if (!lck_claim(p, 4, 1))
+            return;
+        LCK_TH(LCK_LH(p));
+        lck_ref(LCK_RH(p), 'u');
+        for (k = 1; k <= 3; k++) {
+            lck_tok(LCK_LH(p + k));
+            lck_tok(LCK_RH(p + k));
+        }
+    } else if (root <= 1) {         /* count, dimen */
+        if (!lck_claim(p, 3, 1))
+            return;
+        LCK_TH(LCK_LH(p));
+        lck_ref(LCK_RH(p), 'u');
+        LCK_TH(LCK_LH(p + 1)); LCK_TH(LCK_RH(p + 1));
+        LCK_TH(LCK_CI(p + 2));
+    } else {
+        if (!lck_claim(p, 2, 1))
+            return;
+        LCK_TH(LCK_LH(p));
+        lck_ref(LCK_RH(p), 'u');
+        LCK_TH(LCK_LH(p + 1));
+        if (root <= 3)
+            lck_glue(LCK_RH(p + 1));
+        else if (root == 4)
+            lck_nodes(LCK_RH(p + 1));
+        else
+            lck_tok(LCK_RH(p + 1));
+    }
+}
+
+static void lck_sa_chain(halfword p)    /* saved sparse array values */
+{
+    LCK_TH('S');
+    while (p != LCK_NULL && !lck_block) {
+        int i;
+        if (!lck_new(p, 's'))
+            return;
+        i = LCK_TYPE(p);
+        if (!lck_claim(p, i < 32 ? 3 : 2, 1))
+            return;
+        LCK_TH(LCK_LH(p));
+        lck_ref(LCK_LH(p + 1), 'e');
+        if (i < 32) {
+            LCK_TH(LCK_RH(p + 1));
+            LCK_TH(LCK_CI(p + 2));
+        } else if (i < 64)
+            lck_glue(LCK_RH(p + 1));
+        else if (i < 80)
+            lck_nodes(LCK_RH(p + 1));
+        else if (i < 96)
+            lck_tok(LCK_RH(p + 1));
+        else
+            LCK_TH(LCK_RH(p + 1));
+        p = LCK_RH(p);
+    }
+}
+
+/* One eqtb word of regions 1 to 4 (or its copy on the save stack). */
+static void lck_eq(memoryword *w, long loc)
+{
+    int t = w->hh.u.B0;
+    halfword e = w->hh.v.RH;
+    LCK_TH(w->hh.v.LH);
+    if (t >= 114 && t <= 117)       /* call, long_call, outer_call, long_outer_call */
+        lck_tok(e);
+    else if (t == 120)              /* glue_ref */
+        lck_glue(e);
+    else if (t == 121)              /* shape_ref */
+        lck_shape(e);
+    else if (t == 122)              /* box_ref */
+        lck_nodes(e);
+    else if (t == 89) {             /* register: a sparse array element unless it is one of the five type codes */
+        if (e < membot || e > lck_lostat)
+            lck_ref(e, 'r');
+        else
+            LCK_TH(e);
+    } else if (t == 71) {           /* toks_register */
+        if (e != membot)
+            lck_ref(e, 'r');
+        else
+            LCK_TH(e);
+    } else if (t <= 123)
+        LCK_TH(e);
+    else
+        LCK_BLOCK("eq_type the walk does not know", t);
+    if (lck_tr && lck_trace_eq)
+        fprintf(lck_tr, "eq %ld %llx\n", loc, lck_th);
+}
+
+/* The functions main_control, get_x_token and get_next, from the binary's own symbol table. */
+static uintptr_t lck_fn[3][2] LCK_S;
+static int lck_fn_ok LCK_S;
+
+static void lck_symbols(void)
+{
+    static const char *want[3] = { "maincontrol", "getxtoken", "getnext" };
+    int fd = open("/proc/self/exe", O_RDONLY), i, k;
+    struct stat st;
+    char *m;
+    Elf64_Ehdr *eh;
+    Elf64_Shdr *sh;
+    uintptr_t bias = 0;
+    lck_fn_ok = -1;
+    if (fd < 0 || fstat(fd, &st) != 0)
+        return;
+    m = mmap(NULL, (size_t) st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED)
+        return;
+    eh = (Elf64_Ehdr *) m;
+    sh = (Elf64_Shdr *) (m + eh->e_shoff);
+    for (i = 0; i < eh->e_shnum; i++) {
+        Elf64_Sym *s;
+        char *str;
+        long n, j;
+        if (sh[i].sh_type != SHT_SYMTAB)
+            continue;
+        s = (Elf64_Sym *) (m + sh[i].sh_offset);
+        str = m + sh[sh[i].sh_link].sh_offset;
+        n = (long) (sh[i].sh_size / sizeof *s);
+        for (j = 0; j < n; j++)
+            for (k = 0; k < 3; k++)
+                if (ELF64_ST_TYPE(s[j].st_info) == STT_FUNC && !strcmp(str + s[j].st_name, want[k])) {
+                    lck_fn[k][0] = s[j].st_value;
+                    lck_fn[k][1] = s[j].st_value + s[j].st_size;
+                }
+    }
+    munmap(m, (size_t) st.st_size);
+    if (!lck_fn[0][0] || !lck_fn[1][0] || !lck_fn[2][0])
+        return;
+    bias = (uintptr_t) (void *) maincontrol - lck_fn[0][0];
+    for (k = 0; k < 3; k++) {
+        lck_fn[k][0] += bias;
+        lck_fn[k][1] += bias;
+    }
+    lck_fn_ok = 1;
+}
+
+/* Quiet: nothing of TeX's state is in C locals or half-read input. Hashes where in main_control we are. */
+static void lck_quiet(void)
+{
+    void *bt[12];
+    int n, i, k;
+    if (curlist.modefield != 1 || nestptr != 0)
+        LCK_BLOCK("not in vertical mode at the outer level", curlist.modefield);
+    if (scannerstatus != 0)
+        LCK_BLOCK("scanner busy", scannerstatus);
+    if (expanddepthcount != 0)
+        LCK_BLOCK("inside an expansion", expanddepthcount);
+    if (paramptr != 0)
+        LCK_BLOCK("macro parameters on the stack", paramptr);
+    if (pseudofiles != LCK_NULL)
+        LCK_BLOCK("a pseudo file is open", pseudofiles);
+    if (curinput.statefield == 0)
+        LCK_BLOCK("reading a token list", 0);
+    for (i = 0; i < inputptr; i++)
+        if (inputstack[i].statefield == 0)
+            LCK_BLOCK("a token list on the input stack", i);
+    if (pdflinkstackptr != 0)
+        LCK_BLOCK("an open PDF link", pdflinkstackptr);
+    if (zipwritestate != 0)
+        LCK_BLOCK("the PDF writer is inside a stream", zipwritestate);
+    if (lck_fn_ok == 0)
+        lck_symbols();
+    if (lck_fn_ok < 0) {
+        LCK_BLOCK("no symbol table in the binary", 0);
+        return;
+    }
+    n = backtrace(bt, 12);
+    for (i = 0; i < n && i < 6; i++)
+        if ((uintptr_t) bt[i] >= lck_fn[2][0] && (uintptr_t) bt[i] < lck_fn[2][1])
+            break;
+    if (i + 2 >= n || i >= 6 || (uintptr_t) bt[i + 1] < lck_fn[1][0] || (uintptr_t) bt[i + 1] >= lck_fn[1][1]
+        || (uintptr_t) bt[i + 2] < lck_fn[0][0] || (uintptr_t) bt[i + 2] >= lck_fn[0][1]) {
+        LCK_BLOCK("not called from main_control's get_x_token", i);
+        return;
+    }
+    for (k = 0; k < 3; k++)
+        LCK_TH((uintptr_t) bt[i + k]);
+}
+
+static void lck_who(long k, FILE *out)   /* debugging: who points at mem word k? */
+{
+    long q;
+    int *g;
+    for (q = membot; q <= memend; q++)
+        if ((LCK_LH(q) == k || LCK_RH(q) == k) && (q <= lomemmax || q >= himemmin))
+            fprintf(out, "  from mem %ld (map %d) %s\n", q, lck_map[q - membot], LCK_LH(q) == k ? "info" : "link");
+    for (q = 1; q <= eqtbtop; q++)
+        if (zeqtb[q].hh.v.RH == k)
+            fprintf(out, "  from eqtb %ld type %d\n", q, zeqtb[q].hh.u.B0);
+    for (q = 0; q < saveptr; q++)
+        if (savestack[q].hh.v.RH == k)
+            fprintf(out, "  from save %ld\n", q);
+    for (q = 0; q < pdfmemptr; q++)
+        if (pdfmem[q] == k)
+            fprintf(out, "  from pdfmem %ld\n", q);
+    for (q = 0; q <= objptr; q++)
+        if (objtab[q].int4 == k)
+            fprintf(out, "  from objtab %ld aux\n", q);
+    for (g = (int *) __bss_start; (char *) (g + 1) <= _end; g++)
+        if (*g == k)
+            fprintf(out, "  from bss +%lx\n", (unsigned long) ((char *) g - __bss_start));
+    for (g = (int *) __data_start; (char *) (g + 1) <= _edata; g++)
+        if (*g == k)
+            fprintf(out, "  from data +%lx\n", (unsigned long) ((char *) g - __data_start));
+}
+
+static void lck_mark(const char *name, FILE *out)
+{
+    if (out)
+        fprintf(out, "region w:%s %llx\n", name, lck_th);
+}
+
+/* The walk. Returns its hash; lck_block says whether the line may hand off. */
+static lck_u64 lck_walk(FILE *out)
+{
+    long k, free_lo = 0, free_hi = 0, guard, want_lo, want_hi;
+    size_t words = (size_t) (memmax - membot + 2);
+    halfword p;
+    int *otype = NULL;
+    integer *pm = NULL;
+    lck_block = NULL;
+    lck_block_at = 0;
+    lck_th = 0xABCDEF12345ULL;
+    lck_nid = lck_cl_lo = lck_cl_hi = 0;
+    lck_lostat = membot + 19;
+    lck_tr = out && getenv("LILIA_CKPT_TRACE") ? out : NULL;
+    lck_trace_eq = lck_tr && atoi(getenv("LILIA_CKPT_TRACE")) >= 2;
+    lck_quiet();
+    lck_mark("quiet", out);
+    if (lck_block)
+        return 0;
+    lck_map = mmap(NULL, words * sizeof(int), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (lck_map == MAP_FAILED) {
+        LCK_BLOCK("no memory for the map", 0);
+        return 0;
+    }
+    for (k = 0; k <= 6 && !lck_block; k++)
+        lck_sa(saroot[k], 0, (int) k);
+    lck_mark("sa", out);
+    for (k = membot; k <= lck_lostat; k++) {    /* the five static glue specifications */
+        LCK_TH(LCK_LH(k)); LCK_TH(LCK_RH(k)); LCK_TH(LCK_CI(k));
+    }
+    LCK_TH(LCK_LH(memtop)); LCK_TH(LCK_LH(memtop - 2));
+    LCK_TH(LCK_LH(memtop - 9)); LCK_TH(LCK_RH(memtop - 9));
+    LCK_TH(LCK_LH(memtop - 10)); LCK_TH(LCK_RH(memtop - 10));
+    LCK_TH(LCK_LH(memtop - 11)); LCK_TH(LCK_RH(memtop - 11));
+    for (k = 1; k < 29277 && !lck_block; k++)   /* eqtb regions 1 to 4 */
+        lck_eq(&zeqtb[k], k);
+    for (k = 29277; k <= 30192; k++)            /* regions 5 and 6: integers and dimensions */
+        LCK_TH(zeqtb[k].cint);
+    for (k = 30193; k <= eqtbtop && !lck_block; k++)
+        lck_eq(&zeqtb[k], k);
+    lck_mark("eqtb", out);
+    lck_sa_chain(sachain);
+    if (curgroup != 0 && curgroup != 1 && curgroup != 14)
+        LCK_BLOCK("a group that keeps more on the save stack", curgroup);
+    for (k = saveptr - 1; k >= 0 && !lck_block; k--) {
+        memoryword *w = &savestack[k];
+        int t = w->hh.u.B0, lev = w->hh.u.B1;
+        halfword idx = w->hh.v.RH;
+        LCK_TH(w->hh.v.LH);
+        switch (t) {
+        case 0:                     /* restore_old_value: the saved word is below */
+            LCK_TH(idx);
+            if (--k < 0) {
+                LCK_BLOCK("save stack", k);
+                break;
+            }
+            if (idx < 29277 || idx > 30192)
+                lck_eq(&savestack[k], idx);
+            else
+                LCK_TH(savestack[k].cint);
+            break;
+        case 1: case 2:             /* restore_zero, insert_token */
+            LCK_TH(idx);
+            break;
+        case 3:                     /* level_boundary */
+            LCK_TH(idx);
+            if (lev != 0 && lev != 1 && lev != 14)
+                LCK_BLOCK("a group that keeps more on the save stack", lev);
+            if (eTeXmode == 1 && --k >= 0)
+                LCK_TH(savestack[k].cint);
+            break;
+        case 4:                     /* restore_sa */
+            lck_sa_chain(idx);
+            break;
+        default:
+            LCK_BLOCK("save stack entry", t);
+        }
+    }
+    lck_mark("save", out);
+    lck_nodes(LCK_RH(memtop - 1));  /* the contribution list */
+    lck_mark("contrib", out);
+    lck_nodes(LCK_RH(memtop - 2));  /* the current page */
+    lck_mark("page", out);
+    for (guard = 0, p = LCK_RH(memtop); p != memtop && !lck_block && guard < 1000; guard++, p = LCK_RH(p)) {
+        if (!lck_new(p, 'i') || !lck_claim(p, 4, 1))
+            break;
+        LCK_TH(LCK_LH(p));
+        LCK_TH(LCK_CI(p + 3));
+        if (LCK_TYPE(p) == 1) {     /* split_up */
+            lck_ref(LCK_RH(p + 1), 'b');
+            lck_ref(LCK_LH(p + 1), 'b');
+        }
+        lck_ref(LCK_RH(p + 2), 'b');
+        lck_ref(LCK_LH(p + 2), 'b');
+    }
+    lck_ref(pagetail, 'p');
+    lck_ref(curlist.tailfield, 'p');
+    LCK_TH(curlist.modefield); LCK_TH(curlist.headfield); LCK_TH(curlist.eTeXauxfield);
+    LCK_TH(curlist.pgfield); LCK_TH(curlist.mlfield); LCK_TH(curlist.auxfield.cint);
+    if (LCK_RH(memtop - 2) != LCK_NULL)         /* stale while the page is empty */
+        lck_ref(bestpagebreak, 'p');
+    if (lastglue != 268435455L)
+        lck_glue(lastglue);
+    else
+        LCK_TH(7);
+    lck_nodes(discptr[2]);
+    lck_nodes(discptr[3]);
+    if (discptr[2] != LCK_NULL)
+        lck_ref(discptr[1], 'p');
+    for (k = 0; k < 5; k++)
+        lck_tok(curmark[k]);
+    lck_mark("lists", out);
+    for (p = condptr; p != LCK_NULL && !lck_block; p = LCK_RH(p)) {
+        if (!lck_new(p, 'c') || !lck_claim(p, 2, 1))
+            break;
+        LCK_TH(LCK_LH(p));
+        LCK_TH(LCK_CI(p + 1));
+    }
+    for (k = 1; k <= inopen; k++)
+        lck_ref(ifstack[k], 'c');
+    lck_mark("cond", out);
+    for (k = 0; k <= fontptr && !lck_block; k++)
+        lck_glue(fontglue[k]);
+    for (k = 0; k <= hyphsize && !lck_block; k++)
+        if (hyphlist[k] != LCK_NULL) {
+            LCK_TH(k);
+            lck_list1(hyphlist[k]);
+        }
+    lck_mark("fontglue", out);
+    lck_tok(pdfinfotoks); lck_tok(pdfcatalogtoks); lck_tok(pdfnamestoks); lck_tok(pdftrailertoks);
+    lck_tok(pdftraileridtoks);
+    lck_nodes(altrule);
+    lck_soft(prevtail);
+    lck_soft(savetail);
+    /* The PDF object table: byte offsets are left out; the pointers into mem of objects not written yet are walked. */
+    if (headtab[10] != 0)
+        LCK_BLOCK("article threads", headtab[10]);
+    otype = calloc((size_t) objptr + 2, sizeof *otype);
+    pm = malloc(((size_t) pdfmemptr + 1) * sizeof *pm);
+    if (!otype || !pm)
+        LCK_BLOCK("no memory for the object table", 0);
+    else {
+        int t;
+        memcpy(pm, pdfmem, (size_t) pdfmemptr * sizeof *pm);
+        for (t = 1; t <= 10; t++)
+            for (guard = 0, k = headtab[t]; k > 0 && k <= objptr && guard <= objptr; guard++, k = objtab[k].int1)
+                otype[k] = t;
+#define LCK_SLOT(i, walk) do { if ((i) < pdfmemptr) { walk(pdfmem[i]); pm[i] = 0; } } while (0)
+        for (k = 0; k <= objptr && !lck_block; k++) {
+            objentry e = objtab[k];
+            if (e.int3 == -1 && e.int2 > -1)
+                e.int2 = -7;
+            LCK_TH(e.int0); LCK_TH(e.int2); LCK_TH(e.int3);
+            if (otype[k] != 0)          /* obj_link is never set for an object outside the lists */
+                LCK_TH(e.int1);
+            if (lck_tr)
+                fprintf(lck_tr, "obj %ld t%d %d %d %lld %d %d\n", k, otype[k], e.int0, e.int1, (long long) e.int2, e.int3,
+                        otype[k] == 0 ? 0 : e.int4);
+            switch (otype[k]) {
+            case 0:                 /* not in a list: an annotation's whatsit (used only while its page ships) */
+                break;
+            case 5: case 6:         /* destinations: only "is it defined" is read after its page */
+                LCK_TH(e.int4 != LCK_NULL);
+                break;
+            case 4:                 /* outline */
+                LCK_TH(e.int4);
+                if (e.int4 > 0 && pdfmem[e.int4 + 7] != 0)
+                    LCK_SLOT(e.int4 + 7, lck_tok);
+                break;
+            case 7:                 /* raw object */
+                LCK_TH(e.int4);
+                if (e.int4 > 0) {
+                    LCK_SLOT(e.int4, lck_tok);
+                    LCK_SLOT(e.int4 + 2, lck_tok);
+                }
+                break;
+            case 8:                 /* form */
+                LCK_TH(e.int4);
+                if (e.int4 > 0) {
+                    LCK_SLOT(e.int4 + 3, lck_nodes);
+                    LCK_SLOT(e.int4 + 4, lck_tok);
+                    LCK_SLOT(e.int4 + 5, lck_tok);
+                }
+                break;
+            case 9:                 /* image */
+                LCK_TH(e.int4);
+                if (e.int4 > 0)
+                    LCK_SLOT(e.int4 + 3, lck_tok);
+                break;
+            default:
+                LCK_TH(e.int4);
+            }
+        }
+#undef LCK_SLOT
+        if (lck_tr)
+            for (k = 0; k < pdfmemptr; k++)
+                fprintf(lck_tr, "pdfmem %ld %d\n", k, pm[k]);
+        lck_th = lck_h(lck_th, pm, (size_t) pdfmemptr * sizeof *pm);
+    }
+    free(otype);
+    free(pm);
+    lck_mark("pdfobjects", out);
+    /* Accounting. Words in use that the walk did not reach (TeX loses a list now and then, and a root may be
+       missing from the walk) are hashed with their addresses, their raw contents and the ordinals of whatever they
+       may point to: they only match a run that has the very same words at the very same places. */
+    guard = 0;
+    p = rover;
+    do {
+        free_lo += LCK_LH(p);
+        if (!lck_block)
+            for (k = 0; k < LCK_LH(p) && p + k < lomemmax; k++)
+                lck_map[p + k - membot] = -2;
+        p = LCK_RH(p + 1);
+    } while (p != rover && ++guard < 100000000L && p > lck_lostat && p < lomemmax);
+    for (guard = 0, p = avail; p != LCK_NULL && guard < 100000000L; guard++, p = LCK_RH(p)) {
+        free_hi++;
+        if (!lck_block)
+            lck_map[p - membot] = -2;
+    }
+    want_lo = (long) lomemmax - lck_lostat - 1 - free_lo;
+    want_hi = (long) memend - himemmin + 1 - 15 - free_hi;
+    if (out)
+        fprintf(out, "walk nodes %ld lo %ld of %ld hi %ld of %ld\n", lck_nid, lck_cl_lo, want_lo, lck_cl_hi, want_hi);
+    if (!lck_block && (lck_cl_lo != want_lo || lck_cl_hi != want_hi)) {
+        long seen = 0;
+        for (k = lck_lostat + 1; k <= memend; k++) {
+            halfword a, b;
+            if (k == lomemmax)
+                k = himemmin;
+            if (lck_map[k - membot] || LCK_HISTAT(k))
+                continue;
+            a = LCK_LH(k);
+            b = LCK_RH(k);
+            LCK_TH(k); LCK_TH(a); LCK_TH(b);
+            if (a > lck_lostat && a <= memend && lck_map[a - membot] > 0)
+                LCK_TH(lck_map[a - membot]);
+            if (b > lck_lostat && b <= memend && lck_map[b - membot] > 0)
+                LCK_TH(lck_map[b - membot]);
+            seen++;
+        }
+        if (seen != (want_lo - lck_cl_lo) + (want_hi - lck_cl_hi))
+            LCK_BLOCK("the allocator's count and the walk disagree", seen);
+        lck_mark("unreached", out);
+    }
+    if (out && getenv("LILIA_CKPT_UNCLAIMED") && (lck_cl_lo != want_lo || lck_cl_hi != want_hi)) {
+        long shown = 0;
+        for (k = lck_lostat + 1; k < lomemmax && shown < 60; k++)
+            if (!lck_map[k - membot]) {
+                long e = k;
+                while (e < lomemmax && !lck_map[e - membot])
+                    e++;
+                fprintf(out, "unclaimed lo %ld len %ld type %d sub %d link %d w1 %d %d\n", k, e - k, LCK_TYPE(k),
+                        LCK_SUB(k), LCK_RH(k), LCK_LH(k + 1), LCK_RH(k + 1));
+                shown++;
+                if (shown <= 8)
+                    lck_who(k, out);
+                k = e;
+            }
+        for (k = himemmin, shown = 0; k <= memend && shown < 60; k++)
+            if (!lck_map[k - membot] && !LCK_HISTAT(k)) {
+                fprintf(out, "unclaimed hi %ld info %d link %d\n", k, LCK_LH(k), LCK_RH(k));
+                if (++shown <= 4)
+                    lck_who(k, out);
+            }
+    }
+    munmap(lck_map, words * sizeof(int));
+    lck_map = NULL;
+    return lck_th;
+}
+
 /* The digest, with one line per region into <out> (and 4 KB pieces of .data/.bss if LILIA_CKPT_PIECES is set). */
 static lck_u64 lck_digest(FILE *out)
 {
     lck_u64 tot = 0, h;
     long k;
-    static struct lck_ex ex[32] LCK_S;
+    static struct lck_ex ex[96] LCK_S;
     int nex = 0;
     FILE *pieces = getenv("LILIA_CKPT_PIECES") ? out : NULL;
+    if (pieces && atoi(getenv("LILIA_CKPT_PIECES")) >= 4)
+        lck_piece = (uintptr_t) atoi(getenv("LILIA_CKPT_PIECES"));
 #define LCK_R(name, ptr, count) do { h = lck_h(0x1234567ULL, (const void *) (ptr), (size_t) (count) * sizeof(*(ptr))); \
         if (out) fprintf(out, "region %s %llx\n", name, h); tot = lck_h(tot, &h, 8); } while (0)
 #define LCK_X(var) do { ex[nex].a = (char *) &(var); ex[nex].n = sizeof(var); nex++; } while (0)
-    LCK_R("mem_lo", zmem + membot, lomemmax - membot + 1);
-    LCK_R("mem_hi", zmem + himemmin, memend - himemmin + 1);
-    LCK_R("eqtb", zeqtb, eqtbtop);
+    int walk = lck_e2b == 2;
+    if (walk) {                     /* mem, eqtb, the save stack and the PDF objects by the walk */
+        h = lck_walk(out);
+        if (out)
+            fprintf(out, "region walk %llx\n", h);
+        tot = lck_h(tot, &h, 8);
+    } else {
+        LCK_R("mem_lo", zmem + membot, lomemmax - membot + 1);
+        LCK_R("mem_hi", zmem + himemmin, memend - himemmin + 1);
+        LCK_R("eqtb", zeqtb, eqtbtop);
+        LCK_R("save", savestack, saveptr);
+    }
     LCK_R("hash", hash + 514, hashtop - 514 + 1);
-    LCK_R("save", savestack, saveptr);
     LCK_R("nest", nest, nestptr);
     LCK_R("input", inputstack, inputptr);
     LCK_R("param", paramstack, paramptr);
@@ -297,16 +1210,19 @@ static lck_u64 lck_digest(FILE *out)
     LCK_R("fullsrcname", fullsourcefilenamestack, inopen + 1);
     LCK_R("eofseen", eofseen, inopen + 1);
     LCK_R("grpstack", grpstack, inopen + 1);
-    LCK_R("ifstack", ifstack, inopen + 1);
+    if (!walk)
+        LCK_R("ifstack", ifstack, inopen + 1);
     LCK_R("strpool", strpool, poolptr);
     LCK_R("strstart", strstart, strptr + 1);
     LCK_R("fontinfo", fontinfo, fmemptr);
 #define LCK_F(a) LCK_R(#a, a, fontptr + 1)
     LCK_F(fontcheck); LCK_F(fontsize); LCK_F(fontdsize); LCK_F(fontparams); LCK_F(fontname); LCK_F(fontarea);
-    LCK_F(fontbc); LCK_F(fontec); LCK_F(fontglue); LCK_F(fontused); LCK_F(hyphenchar); LCK_F(skewchar);
+    LCK_F(fontbc); LCK_F(fontec); if (!walk) LCK_F(fontglue); LCK_F(fontused); LCK_F(hyphenchar); LCK_F(skewchar);
     LCK_F(bcharlabel); LCK_F(fontbchar); LCK_F(fontfalsebchar); LCK_F(charbase); LCK_F(widthbase);
     LCK_F(heightbase); LCK_F(depthbase); LCK_F(italicbase); LCK_F(ligkernbase); LCK_F(kernbase); LCK_F(extenbase);
-    LCK_F(parambase); LCK_F(pdffonttype); LCK_F(pdffontattr); LCK_F(pdffontnobuiltintounicode); LCK_F(pdfcharused);
+    LCK_F(parambase); LCK_F(pdffonttype); LCK_F(pdffontattr); LCK_F(pdffontnobuiltintounicode);
+    if (!walk)
+        LCK_F(pdfcharused);
     LCK_F(pdffontsize); LCK_F(pdffontnum); LCK_F(pdffontmap); LCK_F(vfpacketbase); LCK_F(vfdefaultfont);
     LCK_F(vflocalfontnum); LCK_F(vfefnts); LCK_F(vfifnts); LCK_F(pdffontblink); LCK_F(pdffontelink);
     LCK_F(pdffonthasspacechar); LCK_F(pdffontstretch); LCK_F(pdffontshrink); LCK_F(pdffontstep);
@@ -315,7 +1231,7 @@ static lck_u64 lck_digest(FILE *out)
     LCK_F(pdffontknbcbase); LCK_F(pdffontknacbase);
 #undef LCK_F
     h = 0x7654321ULL;               /* the object table, without the byte offsets of written objects */
-    for (k = 0; k <= objptr; k++) {
+    for (k = 0; k <= objptr && !walk; k++) {
         objentry e = objtab[k];
         if (e.int3 == -1 && e.int2 > -1)
             e.int2 = -7;
@@ -328,7 +1244,8 @@ static lck_u64 lck_digest(FILE *out)
     if (out)
         fprintf(out, "region objtab %llx\n", h);
     tot = lck_h(tot, &h, 8);
-    LCK_R("pdfmem", pdfmem, pdfmemptr);
+    if (!walk)
+        LCK_R("pdfmem", pdfmem, pdfmemptr);
     if (pdfosmode) {
         LCK_R("pdfosbuf", pdfosbuf, pdfptr);
         LCK_R("pdfopbuf", pdfopbuf, pdfopptr);
@@ -342,7 +1259,8 @@ static lck_u64 lck_digest(FILE *out)
     }
     LCK_R("destnames", destnames, pdfdestnamesptr);
     LCK_R("hyphword", hyphword, hyphsize + 1);
-    LCK_R("hyphlist", hyphlist, hyphsize + 1);
+    if (!walk)
+        LCK_R("hyphlist", hyphlist, hyphsize + 1);
     LCK_R("hyphlink", hyphlink, hyphsize + 1);
 #undef LCK_R
     /* .data and .bss, without: the PDF byte offsets, the pointers of arrays that grow by realloc (their contents are
@@ -350,6 +1268,25 @@ static lck_u64 lck_digest(FILE *out)
     LCK_X(pdfgone); LCK_X(pdfsaveoffset); LCK_X(pdfstreamlengthoffset);
     LCK_X(objtab); LCK_X(pdfmem); LCK_X(destnames); LCK_X(pdfosbuf); LCK_X(pdfopbuf); LCK_X(pdfbuf);
     LCK_X(pdfosobjnum); LCK_X(pdfosobjoff); LCK_X(nameoffile);
+    if (walk) {                     /* hashed by the walk, or the allocator's own */
+        LCK_X(curlist); LCK_X(saroot); LCK_X(sachain); LCK_X(curmark); LCK_X(discptr); LCK_X(condptr);
+        LCK_X(pagetail); LCK_X(bestpagebreak); LCK_X(lastglue); LCK_X(pdfinfotoks); LCK_X(pdfcatalogtoks);
+        LCK_X(pdfnamestoks); LCK_X(pdftrailertoks); LCK_X(pdftraileridtoks); LCK_X(altrule);
+        LCK_X(avail); LCK_X(rover); LCK_X(memend); LCK_X(lomemmax); LCK_X(himemmin); LCK_X(varused); LCK_X(dynused);
+        LCK_X(prevtail); LCK_X(savetail);
+        /* Pointers left over by a finished job, set again before they are next read: macro arguments, the token
+           list just scanned, the sparse array lookup, the line breaker's and the hyphenator's places in a paragraph
+           that is gone, the main loop's ligature work, and the lists of the page that has shipped. */
+        LCK_X(pstack); LCK_X(defref); LCK_X(curptr); LCK_X(tempptr);
+        LCK_X(lastleftmostchar); LCK_X(lastrightmostchar); LCK_X(hliststack); LCK_X(prevcharp); LCK_X(nextcharp);
+        LCK_X(firstp); LCK_X(prevp); LCK_X(prevlegal); LCK_X(prevprevlegal); LCK_X(rejectedcurp); LCK_X(curp);
+        LCK_X(passive); LCK_X(printednode); LCK_X(bestplace); LCK_X(bestbet); LCK_X(justbox); LCK_X(lastlinefill);
+        LCK_X(ha); LCK_X(hb); LCK_X(initlist); LCK_X(curq); LCK_X(ligstack);
+        LCK_X(hc); LCK_X(hn); LCK_X(hu); LCK_X(hyf); LCK_X(bestplline); LCK_X(curbox); LCK_X(curmlist); LCK_X(mainp);
+        LCK_X(curval); LCK_X(pdflinkstack);
+        LCK_X(pdffontlist); LCK_X(pdfobjlist); LCK_X(pdfxformlist); LCK_X(pdfximagelist); LCK_X(pdfannotlist);
+        LCK_X(pdflinklist); LCK_X(pdfdestlist); LCK_X(pdfbeadlist); LCK_X(lastthread);
+    }
 #undef LCK_X
     ex[nex].a = __start_lilia_state;
     ex[nex].n = (size_t) (__stop_lilia_state - __start_lilia_state);
@@ -380,13 +1317,31 @@ static int lck_write_state(const char *path, long line, int with_objs)
     if (!(o = fopen(tmp, "w")))
         return -1;
     fprintf(o, "line %ld\n", line);
+    /* Counters that must be equal for the digests to be equal: the answer compares them before it pays for a walk. */
+    fprintf(o, "quick %ld %ld %ld %ld %ld\n", (long) fontptr, (long) strptr, (long) poolptr, (long) objptr,
+            (long) pdfmemptr);
     d = lck_digest(o);
-    fprintf(o, "digest %llx\n", d);
+    if (lck_e2b == 2 && lck_block)
+        fprintf(o, "blocked %s (%ld)\ndigest -\n", lck_block, lck_block_at);
+    else
+        fprintf(o, "digest %llx\n", d);
     /* The main stream's unflushed bytes: pdfptr, or pdfopptr while the object-stream buffer is switched in. */
     fprintf(o, "pdf %lld %ld %ld %ld\n", (long long) pdfgone, (long) (pdfosmode ? pdfopptr : pdfptr), (long) objptr,
             lck_main_off);
     for (i = 0; i < lck_nfds; i++)
         fprintf(o, "fd %lld %d %s\n", (long long) lck_fds[i].off, lck_fds[i].flags, lck_fds[i].path);
+    if (lck_e2b == 2)               /* the glyphs used so far, font by font (see lck_cu_covers) */
+        for (k = 0; k <= fontptr; k++) {
+            int any = 0;
+            for (i = 0; i < 32; i++)
+                any |= pdfcharused[k][i];
+            if (!any)
+                continue;
+            fprintf(o, "cu %ld ", k);
+            for (i = 0; i < 32; i++)
+                fprintf(o, "%02x", pdfcharused[k][i]);
+            fputc('\n', o);
+        }
     if (with_objs)
         for (k = 1; k <= objptr; k++)
             if (objtab[k].int3 == -1 && objtab[k].int2 > -1)
@@ -396,14 +1351,39 @@ static int lck_write_state(const char *path, long line, int with_objs)
     return 0;
 }
 
-struct lck_st { long line, ptr, objptr, mainoff; long long gone; char digest[40]; int nfd;
+/* Mode 2 keeps the "glyph used" bits out of the digest: a new word may use a glyph for the first time in the
+   document. The old run's rest can still be reused when every glyph the old run had used by this line is also used
+   by the new run: then (old run's bits at the end) OR (new run's bits here) is what a cold run ends with. A glyph
+   the edit removed blocks the handoff: the old run's end no longer says whether the rest uses it too.
+   One "cu <font> <64 hex digits>" line: 1 if the new run covers it (mode 0), or OR it in (mode 1). */
+static int lck_cu_line(const char *l, int merge)
+{
+    long f;
+    int pos = 0, i;
+    unsigned b;
+    if (sscanf(l, "cu %ld %n", &f, &pos) < 1 || pos == 0 || f < 0 || f > fontmax)
+        return 0;
+    for (i = 0; i < 32; i++) {
+        if (sscanf(l + pos + 2 * i, "%2x", &b) != 1)
+            return 0;
+        if (merge)
+            pdfcharused[f][i] |= (eightbits) b;
+        else if (f > fontptr || (b & ~(unsigned) pdfcharused[f][i]))
+            return 0;
+    }
+    return 1;
+}
+
+struct lck_st { int merge_cu; long line, ptr, objptr, mainoff; long long gone; char digest[40]; int nfd;
                 struct { long long off; int flags; char path[LCK_PATH]; } *fd; long long *obj; };
 
 static int lck_read_state(const char *path, struct lck_st *s)
 {
     FILE *f = fopen(path, "r");
     static char l[LCK_PATH + 64] LCK_S;
+    int merge = s->merge_cu;
     memset(s, 0, sizeof *s);
+    s->merge_cu = merge;
     if (!f)
         return -1;
     s->fd = calloc(LCK_MAXFD, sizeof *s->fd);
@@ -431,7 +1411,8 @@ static int lck_read_state(const char *path, struct lck_st *s)
             long long off;
             if (sscanf(l + 4, "%ld %lld", &k, &off) == 2 && k >= 0 && k <= s->objptr)
                 s->obj[k] = off;
-        }
+        } else if (s->merge_cu && !strncmp(l, "cu ", 3))
+            lck_cu_line(l, 1);
     }
     fclose(f);
     return 0;
@@ -473,6 +1454,8 @@ static int lck_transplant(FILE *f, const char *handoff, const char *body)
     int i, nfd;
     mode_t um = umask(0);
     umask(um);
+    nw.merge_cu = lck_e2b == 2;     /* the new run's glyphs join this process's */
+    od.merge_cu = 0;
     if (lck_read_state(handoff, &nw) != 0 || !nw.obj)
         return -1;
     snprintf(dig, sizeof dig, "%s/%ld.dig", lck_dir, nw.line);
@@ -781,6 +1764,7 @@ static void lck_serve(FILE *f, long line)
             if (p == 0) {
                 lck_state = lay ? 1 : 2;
                 lck_count = 0;
+                lck_tried = 0;
                 if (lay)
                     lck_try_from = 0;
                 if (lck_resume(f, body) != 0) {
@@ -813,7 +1797,7 @@ static void lck_lay(FILE *f, long line)
     fflush(NULL);
     lck_record(f);
 #ifdef LCK_E2B
-    if (lck_e2b) {
+    if (lck_e2b == 1) {
         char dig[LCK_PATH + 16];
         snprintf(dig, sizeof dig, "%s/%ld.dig", lck_dir, line);
         lck_write_state(dig, line, 0);
@@ -845,7 +1829,7 @@ static void lck_lay(FILE *f, long line)
 
 static void lilia_ckpt_hook(FILE *f)
 {
-    int i, force = 0;
+    int i, force = 0, only_digest = 0;
     if (lck_state == 0)
         return;
     if (lck_state < 0) {
@@ -867,15 +1851,46 @@ static void lilia_ckpt_hook(FILE *f)
     for (i = 0; i < lck_nforce; i++)
         if (lck_force[i] == lck_line)
             force = 1;
-    if (!force && (lck_every <= 0 || (lck_line - lck_from) % lck_every != 0))
-        return;
+    {
+        int ck = force || (lck_every > 0 && (lck_line - lck_from) % lck_every == 0);
+#ifdef LCK_E2B
+        int dg = lck_e2b == 2 && lck_dig_every > 0 && (lck_line - lck_from) % lck_dig_every == 0;
+        if (!ck && !dg)
+            return;
+        only_digest = !ck;
+#else
+        if (!ck)
+            return;
+#endif
+    }
 #ifdef LCK_E2B
     if (lck_e2b) {
         if (lck_state == 1 && lck_preload && lck_count == 0)
             fm_read_info();         /* before the first canonicalisation, as in lck_lay */
-        lck_canon();
+        if (lck_e2b == 1)
+            lck_canon();
+        else if (zipwritestate == 0) {  /* mode 2: no unwritten PDF bytes at a digest line, in any run */
+            if (!pdfosmode) {
+                if (pdfptr > 0)
+                    pdfflush();
+            } else if (pdfopptr > 0) {  /* the main buffer is set aside while an object stream is filled */
+                if (fixedpdfdraftmode == 0 && fwrite(pdfopbuf, 1, (size_t) pdfopptr, pdffile) != (size_t) pdfopptr)
+                    pdftex_fail("lilia-ckpt: cannot write the PDF buffer");
+                pdfgone += pdfopptr;
+                pdflastbyte = pdfopbuf[pdfopptr - 1];
+                pdfopptr = 0;
+            }
+        }
+        if (lck_e2b == 2 && lck_state == 1) {   /* this run's own state file for the line */
+            char dig[LCK_PATH + 16];
+            fflush(NULL);
+            lck_record(f);
+            snprintf(dig, sizeof dig, "%s/%ld.dig", lck_dir, lck_line);
+            lck_write_state(dig, lck_line, 0);
+        }
         if (lck_state == 2 && lck_try_from > 0 && lck_line >= lck_try_from) {
             char dig[LCK_PATH + 16], hand[LCK_PATH + 16], want[40] = "", l[256];
+            int covered = 1, quick = 1;
             FILE *g;
             snprintf(dig, sizeof dig, "%s/%ld.dig", lck_dir, lck_line);
             if ((g = fopen(dig, "r"))) {
@@ -883,6 +1898,12 @@ static void lilia_ckpt_hook(FILE *f)
                     if (!strncmp(l, "digest ", 7)) {
                         snprintf(want, sizeof want, "%s", l + 7);
                         want[strcspn(want, "\n")] = 0;
+                    } else if (lck_e2b == 2 && !strncmp(l, "cu ", 3) && !lck_cu_line(l, 0))
+                        covered = 0;
+                    else if (!strncmp(l, "quick ", 6)) {
+                        long a = -1, b = -1, c = -1, d = -1, e = -1;
+                        sscanf(l + 6, "%ld %ld %ld %ld %ld", &a, &b, &c, &d, &e);
+                        quick = a == fontptr && b == strptr && c == poolptr && d == objptr && e == pdfmemptr;
                     }
                 fclose(g);
             }
@@ -891,10 +1912,10 @@ static void lilia_ckpt_hook(FILE *f)
                 snprintf(ans, sizeof ans, "%s/%ld.ans", lck_dir, lck_line);
                 lck_write_state(ans, lck_line, 0);
             }
-            if (want[0]) {
+            if (want[0] && strcmp(want, "-") && covered && quick && (lck_tries <= 0 || lck_tried++ < lck_tries)) {
                 char got[40];
                 snprintf(got, sizeof got, "%llx", lck_digest(NULL));
-                if (!strcmp(got, want)) {
+                if (!strcmp(got, want) && covered && !(lck_e2b == 2 && lck_block)) {
                     fflush(NULL);
                     lck_record(f);
                     snprintf(hand, sizeof hand, "%s/handoff", lck_dir);
@@ -905,7 +1926,7 @@ static void lilia_ckpt_hook(FILE *f)
         }
     }
 #endif
-    if (lck_state != 1 || lck_count >= lck_max)
+    if (lck_state != 1 || lck_count >= lck_max || only_digest)
         return;
     lck_lay(f, lck_line);
 }
