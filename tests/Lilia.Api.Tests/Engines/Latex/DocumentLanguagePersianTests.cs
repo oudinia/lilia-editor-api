@@ -36,6 +36,17 @@ public class DocumentLanguagePersianTests
         DocumentLanguage.Codes.Should().Contain("fa");
     }
 
+    [Fact]
+    public void The_pickers_list_comes_from_the_specs_with_each_language_s_names()
+    {
+        // Oussama (12 Dec 2026): "the language is backend only". The web's pickers read this list (GET /api/documents/languages).
+        DocumentLanguage.Choices.Select(c => c.Code).Should().Equal(DocumentLanguage.Specs.Keys);
+        DocumentLanguage.Choices.Should().OnlyContain(c => c.NativeName.Length > 0 && c.EnglishName.Length > 0 && c.Babel.Length > 0);
+        DocumentLanguage.Choices.Select(c => c.Code).Should().NotContain(DocumentLanguage.Auto);
+        DocumentLanguage.Choices.Single(c => c.Code == "fa").Should().Be(new DocumentLanguage.Choice("fa", "persian", true, "فارسی", "Persian"));
+        DocumentLanguage.Choices.Where(c => c.Rtl).Select(c => c.Code).Should().BeEquivalentTo("ar", "fa", "he");
+    }
+
     [Theory]
     [InlineData("fa", "fa")]
     [InlineData("FA", "fa")]

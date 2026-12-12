@@ -309,6 +309,19 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
+    /// The languages a document may be set to, for the editor's pickers (12 Dec 2026, Oussama: "the language is backend
+    /// only"): each one's code, babel name, direction, and its name in itself and in English, from DocumentLanguage's specs.
+    /// "auto" (read from the text) is not listed: it is always allowed. The web held its own list, so Persian, added here,
+    /// was missing there. The same for everyone and only changed by a deploy; signed in, like its neighbours.
+    /// </summary>
+    [HttpGet("languages")]
+    public ActionResult<DocumentLanguagesDto> GetLanguages() =>
+        Ok(new DocumentLanguagesDto(Lilia.Engines.DocumentLanguage.Auto, Lilia.Engines.DocumentLanguage.Choices));
+
+    /// <summary>The document languages (GET /api/documents/languages): the default setting, and the languages.</summary>
+    public sealed record DocumentLanguagesDto(string Default, IReadOnlyList<Lilia.Engines.DocumentLanguage.Choice> Languages);
+
+    /// <summary>
     /// Get paginated list of trashed documents
     /// </summary>
     [HttpGet("trash")]

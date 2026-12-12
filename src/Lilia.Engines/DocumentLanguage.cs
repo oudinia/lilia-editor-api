@@ -12,12 +12,13 @@ namespace Lilia.Engines;
 /// Korean need XeLaTeX's xeCJK). <c>Options</c>: babel options that keep Lilia's look (lists, maths,
 /// section numbers) where the language would change it. <c>Provide</c>: loaded from babel's .ini
 /// files rather than an option. <c>Fonts</c>: after fontspec, the faces the script needs.
-/// <c>Cleveref</c>: cleveref's name for it, when cleveref knows it.
+/// <c>Cleveref</c>: cleveref's name for it, when cleveref knows it. <c>Native</c> and <c>English</c>: its name in itself
+/// and in English, for the pickers (GET /api/documents/languages; 12 Dec 2026, Oussama: "the language is backend only").
 /// </summary>
 public sealed record LanguageSpec(
     string Code, string Babel, LatexEngine Engine,
     string? Options = null, string? Setup = null, bool Provide = false, string? Fonts = null,
-    string? Cleveref = null, bool Rtl = false, bool Cjk = false);
+    string? Cleveref = null, bool Rtl = false, bool Cjk = false, string Native = "", string English = "");
 
 /// <summary>
 /// The words a language prints for Lilia's own headings and caption labels, as babel prints them in the PDF
@@ -50,24 +51,24 @@ public static class DocumentLanguage
 
     public static readonly IReadOnlyDictionary<string, LanguageSpec> Specs = new[]
     {
-        new LanguageSpec("en", "english", LatexEngine.Pdflatex, Cleveref: "english"),
-        new LanguageSpec("en-GB", "british", LatexEngine.Pdflatex, Cleveref: "english"),
+        new LanguageSpec("en", "english", LatexEngine.Pdflatex, Native: "English", English: "English", Cleveref: "english"),
+        new LanguageSpec("en-GB", "british", LatexEngine.Pdflatex, Native: "English (UK)", English: "English (UK)", Cleveref: "english"),
         // Tableau, as French writers say (babel-french prints "Table"); captions not in small capitals, like every other language here.
-        new LanguageSpec("fr", "french", LatexEngine.Pdflatex,
+        new LanguageSpec("fr", "french", LatexEngine.Pdflatex, Native: "Français", English: "French",
             Setup: @"\frenchsetup{StandardLists=true,SmallCapsFigTabCaptions=false}" + "\n" + @"\addto\captionsfrench{\def\tablename{Tableau}}",
             Cleveref: "french"),
-        new LanguageSpec("de", "ngerman", LatexEngine.Pdflatex, Cleveref: "ngerman"),
-        new LanguageSpec("es", "spanish", LatexEngine.Pdflatex, Options: "es-noshorthands,es-nodecimaldot,es-tabla,es-nosectiondot,es-nolists", Cleveref: "spanish"),
-        new LanguageSpec("it", "italian", LatexEngine.Pdflatex, Cleveref: "italian"),
-        new LanguageSpec("pt", "portuguese", LatexEngine.Pdflatex),
-        new LanguageSpec("nl", "dutch", LatexEngine.Pdflatex, Cleveref: "dutch"),
-        new LanguageSpec("pl", "polish", LatexEngine.Pdflatex),
-        new LanguageSpec("sv", "swedish", LatexEngine.Pdflatex, Cleveref: "swedish"),
-        new LanguageSpec("tr", "turkish", LatexEngine.Pdflatex),
-        new LanguageSpec("ru", "russian", LatexEngine.Lualatex, Cleveref: "russian"),
+        new LanguageSpec("de", "ngerman", LatexEngine.Pdflatex, Native: "Deutsch", English: "German", Cleveref: "ngerman"),
+        new LanguageSpec("es", "spanish", LatexEngine.Pdflatex, Native: "Español", English: "Spanish", Options: "es-noshorthands,es-nodecimaldot,es-tabla,es-nosectiondot,es-nolists", Cleveref: "spanish"),
+        new LanguageSpec("it", "italian", LatexEngine.Pdflatex, Native: "Italiano", English: "Italian", Cleveref: "italian"),
+        new LanguageSpec("pt", "portuguese", LatexEngine.Pdflatex, Native: "Português", English: "Portuguese"),
+        new LanguageSpec("nl", "dutch", LatexEngine.Pdflatex, Native: "Nederlands", English: "Dutch", Cleveref: "dutch"),
+        new LanguageSpec("pl", "polish", LatexEngine.Pdflatex, Native: "Polski", English: "Polish"),
+        new LanguageSpec("sv", "swedish", LatexEngine.Pdflatex, Native: "Svenska", English: "Swedish", Cleveref: "swedish"),
+        new LanguageSpec("tr", "turkish", LatexEngine.Pdflatex, Native: "Türkçe", English: "Turkish"),
+        new LanguageSpec("ru", "russian", LatexEngine.Lualatex, Native: "Русский", English: "Russian", Cleveref: "russian"),
         // From babel's .ini: the classic option, on LuaLaTeX with Lilia's packages, printed a lunate epsilon (ϵ) for ε.
-        new LanguageSpec("el", "greek", LatexEngine.Lualatex, Provide: true),
-        new LanguageSpec("ar", "arabic", LatexEngine.Lualatex, Provide: true, Rtl: true,
+        new LanguageSpec("el", "greek", LatexEngine.Lualatex, Native: "Ελληνικά", English: "Greek", Provide: true),
+        new LanguageSpec("ar", "arabic", LatexEngine.Lualatex, Native: "العربية", English: "Arabic", Provide: true, Rtl: true,
             // Amiri has no italic. Substituted by the upright face, italic and upright were one font, and babel's Latin
             // runs (onchar fonts) took the italic Latin face for both: after one \em every Latin word stayed italic,
             // a whole English reference among them (18 Nov 2026, launch-bot #154). Arabic has no true italic: emphasis (\em, \emph,
@@ -79,17 +80,28 @@ public static class DocumentLanguage
         // the face: it carries the Persian letters (پ چ ژ گ ی ک) and is the only Arabic-script face TeX Live and this server
         // have (no Vazirmatn or XB Niloofar); emphasis in bold, as in Arabic. Babel's figure word is spelt with the Arabic
         // kaf (شكل): the Persian one (شکل) here, the same letters on the page, the right ones for search and screen readers.
-        new LanguageSpec("fa", "persian", LatexEngine.Lualatex, Provide: true, Rtl: true,
+        new LanguageSpec("fa", "persian", LatexEngine.Lualatex, Native: "فارسی", English: "Persian", Provide: true, Rtl: true,
             Setup: @"\setlocalecaption{persian}{figure}{شکل}",
             Fonts: @"\babelfont[persian]{rm}[BoldFont=Amiri-Bold.ttf,ItalicFont=Amiri-Bold.ttf,BoldItalicFont=Amiri-Bold.ttf]{Amiri-Regular.ttf}"),
-        new LanguageSpec("he", "hebrew", LatexEngine.Lualatex, Provide: true, Rtl: true,
+        new LanguageSpec("he", "hebrew", LatexEngine.Lualatex, Native: "עברית", English: "Hebrew", Provide: true, Rtl: true,
             Fonts: @"\babelfont[hebrew]{rm}[BoldFont=FreeSerifBold.otf,ItalicFont=FreeSerifItalic.otf]{FreeSerif.otf}"),
-        new LanguageSpec("zh", "chinese", LatexEngine.Xelatex, Provide: true, Cjk: true),
-        new LanguageSpec("ja", "japanese", LatexEngine.Xelatex, Provide: true, Cjk: true,
+        new LanguageSpec("zh", "chinese", LatexEngine.Xelatex, Native: "中文", English: "Chinese", Provide: true, Cjk: true),
+        new LanguageSpec("ja", "japanese", LatexEngine.Xelatex, Native: "日本語", English: "Japanese", Provide: true, Cjk: true,
             Fonts: @"\setCJKmainfont{ipaexm.ttf}" + "\n" + @"\setCJKsansfont{ipaexg.ttf}"),
-        new LanguageSpec("ko", "korean", LatexEngine.Xelatex, Provide: true, Cjk: true,
+        new LanguageSpec("ko", "korean", LatexEngine.Xelatex, Native: "한국어", English: "Korean", Provide: true, Cjk: true,
             Fonts: @"\xeCJKsetup{CJKspace=true}" + "\n" + @"\setCJKmainfont{UnBatang.ttf}"),
     }.ToDictionary(s => s.Code, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>One language as the pickers show it (GET /api/documents/languages).</summary>
+    public sealed record Choice(string Code, string Babel, bool Rtl, string NativeName, string EnglishName);
+
+    /// <summary>
+    /// The languages a document may be set to, in <see cref="Specs"/>' order, for the editor's pickers (12 Dec 2026, Oussama:
+    /// "the language is backend only"): the web held its own list, so a language added here (Persian) was missing there.
+    /// <c>auto</c> is not one: it is the setting that reads the language from the text.
+    /// </summary>
+    public static IReadOnlyList<Choice> Choices { get; } = Specs.Values
+        .Select(s => new Choice(s.Code, s.Babel, s.Rtl, s.Native, s.English)).ToList();
 
     /// <summary>The codes a document may hold, <c>auto</c> first.</summary>
     public static IReadOnlyList<string> Codes { get; } = new[] { Auto }.Concat(Specs.Keys).ToList();
