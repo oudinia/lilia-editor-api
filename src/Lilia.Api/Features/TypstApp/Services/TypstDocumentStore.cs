@@ -50,6 +50,12 @@ public sealed class TypstDocumentStore
     public async Task<bool> CanAsync(Guid docId, string userId, string permission, CancellationToken ct = default) =>
         await IsTypstAsync(docId, ct) && await _access.CanAsync(docId, userId, permission, ct);
 
+    /// <summary>
+    /// A new document's Typst setup (12 Dec 2026, Siddik's test): headings and equations numbered, so a reference
+    /// (<c>@sec-method</c>, <c>@eq-1</c>) works from the start instead of "cannot reference … without numbering".
+    /// </summary>
+    public const string DefaultSetup = "#set heading(numbering: \"1.\")\n#set math.equation(numbering: \"(1)\")";
+
     /// <summary>A new document: its <c>documents</c> row (app "typst"), its <c>typst_documents</c> row, a heading and a paragraph.</summary>
     public async Task<Guid> CreateAsync(string userId, string? title, string typstVersion, CancellationToken ct = default)
     {
@@ -58,7 +64,7 @@ public sealed class TypstDocumentStore
         if (name.Length > 255) name = name[..255];
         var doc = new Document { Id = Guid.NewGuid(), OwnerId = userId, Title = name, App = DocumentApps.Typst, CreatedAt = now, UpdatedAt = now };
         _db.Documents.Add(doc);
-        _db.TypstDocuments.Add(new TypstDocument { DocumentId = doc.Id, TypstVersion = typstVersion, Setup = "", StructureRev = 0 });
+        _db.TypstDocuments.Add(new TypstDocument { DocumentId = doc.Id, TypstVersion = typstVersion, Setup = DefaultSetup, StructureRev = 0 });
         var keys = FractionalKey.Sequence(2);
         var heading = $"= {EscapeHeading(name)}";
         const string paragraph = "Start writing here. Inline maths: $a^2 + b^2 = c^2$.";

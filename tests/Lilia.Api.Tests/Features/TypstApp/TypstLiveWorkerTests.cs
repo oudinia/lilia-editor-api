@@ -61,10 +61,10 @@ public class TypstLiveWorkerTests : IntegrationTestBase
             broken.ClientEditId.Should().Be("edit-1");
             broken.Pages.Should().BeEmpty();
             broken.PageCount.Should().Be(1);
-            // Typst reports "expected pattern" at column 11, then "expected semicolon or line break": both on the block's line 2.
+            // Typst reports "expected pattern" at column 11 counting from 0, shown as 12, then "expected semicolon or line break": both on the block's line 2.
             broken.Diagnostics.Should().NotBeEmpty().And.OnlyContain(x => x.BlockId == para.Id && x.Line == 2 && x.Severity == "error");
             broken.Diagnostics[0].Message.Should().Be("expected pattern");
-            broken.Diagnostics[0].Column.Should().Be(11);
+            broken.Diagnostics[0].Column.Should().Be(12);
 
             // Fixed, and two pages now: both pages come (the count changed), no diagnostics.
             (await store.CommitEditAsync(id, para.Id, 2, "Fine line.\n#pagebreak()\nPage two.", "typst_live")).Rev.Should().Be(3);

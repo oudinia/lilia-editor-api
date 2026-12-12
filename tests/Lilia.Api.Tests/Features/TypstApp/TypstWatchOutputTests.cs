@@ -56,10 +56,10 @@ public class TypstWatchOutputTests
 
         ended.Select(e => e.Status).Should().Equal(TypstWatchStatus.Success, TypstWatchStatus.Warnings, TypstWatchStatus.Errors);
         ended[0].Diagnostics.Should().BeEmpty();
-        ended[1].Diagnostics.Should().Equal(new TypstRawDiagnostic("main.typ", 1, 12, "warning", "unknown font family: nosuchfont"));
+        ended[1].Diagnostics.Should().Equal(new TypstRawDiagnostic("main.typ", 1, 13, "warning", "unknown font family: nosuchfont"));
         ended[2].Diagnostics.Should().Equal(
-            new TypstRawDiagnostic("main.typ", 2, 1, "error", "unknown variable: foo"),
-            new TypstRawDiagnostic("main.typ", 1, 12, "warning", "unknown font family: nosuchfont"));
+            new TypstRawDiagnostic("main.typ", 2, 2, "error", "unknown variable: foo"),
+            new TypstRawDiagnostic("main.typ", 1, 13, "warning", "unknown font family: nosuchfont"));
         ended[2].WrotePages.Should().BeFalse("Typst writes no page when a compile has errors");
         ended[1].WrotePages.Should().BeTrue();
         parser.Flush().Should().BeNull();
@@ -76,9 +76,9 @@ public class TypstWatchOutputTests
     }
 
     [Theory]
-    [InlineData("main.typ:7:4: error: expected pattern", "main.typ", 7, 4, "error", "expected pattern")]
-    [InlineData("main.typ:3:3: error: label `<missing>` does not exist in the document", "main.typ", 3, 3, "error", "label `<missing>` does not exist in the document")]
-    [InlineData("main.typ:1:12: warning: unknown font family: nosuchfont", "main.typ", 1, 12, "warning", "unknown font family: nosuchfont")]
+    [InlineData("main.typ:7:4: error: expected pattern", "main.typ", 7, 5, "error", "expected pattern")]
+    [InlineData("main.typ:3:3: error: label `<missing>` does not exist in the document", "main.typ", 3, 4, "error", "label `<missing>` does not exist in the document")]
+    [InlineData("main.typ:1:12: warning: unknown font family: nosuchfont", "main.typ", 1, 13, "warning", "unknown font family: nosuchfont")]
     [InlineData("error: failed to download package", null, 0, 0, "error", "failed to download package")]
     public void Reads_short_diagnostics(string line, string? file, int l, int c, string severity, string message)
     {
