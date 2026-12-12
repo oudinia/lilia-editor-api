@@ -1903,11 +1903,23 @@ public class LatexParser : ILatexParser
         RegexOptions.Compiled | RegexOptions.Singleline);
 
     // A line that is only a comment goes with its newline, so it cannot turn
-    // one paragraph into two; a trailing comment goes up to the newline. A %
-    // after an even run of backslashes (\\%) is a comment; after an odd run
-    // (\%) it is a percent sign.
+    // one paragraph into two. A % after an even run of backslashes (\\%) is a
+    // comment; after an odd run (\%) it is a percent sign.
     private static readonly Regex CommentLine = new(@"^[ \t]*(?<!\\)%[^\n]*(?:\n|$)", RegexOptions.Compiled | RegexOptions.Multiline);
-    private static readonly Regex TrailingComment = new(@"(?<=(?:^|[^\\])(?:\\\\)*)%[^\n]*", RegexOptions.Compiled | RegexOptions.Multiline);
+
+    // A trailing comment goes as TeX reads it: the rest of the line, its newline, and the next line's leading spaces
+    // and tabs. It went only up to the newline, so "\hspace{4pt}%" then "\rule{1cm}{3cm}" on the next line was stored with
+    // the newline, an end-of-line space TeX now set between the bars of a drawn figure, and "word%" then "word" read as
+    // two words (11 Dec 2026). The newline stays when the next line is blank, a paragraph break ("foo%c", "", "bar" is
+    // still two paragraphs), and at the end of the text. The next line's spaces are taken whole (atomic), so a line of
+    // spaces counts as blank. In the middle of the source (a \url or a verbatim follows the piece being read) the end of
+    // the piece is not the end of the text: the newline goes there too.
+    private const string TrailingCommentPattern = @"(?<=(?:^|[^\\])(?:\\\\)*)%[^\r\n]*";
+    private static readonly Regex TrailingComment = new(
+        TrailingCommentPattern + @"(?:\r?\n(?>[ \t]*)(?![\r\n]|\z))?", RegexOptions.Compiled | RegexOptions.Multiline);
+    private static readonly Regex TrailingCommentBeforeMore = new(
+        TrailingCommentPattern + @"(?:\r?\n(?>[ \t]*)(?![\r\n]))?", RegexOptions.Compiled | RegexOptions.Multiline);
+    private static readonly Regex AnyTrailingComment = new(TrailingCommentPattern, RegexOptions.Compiled | RegexOptions.Multiline);
 
     internal static string StripComments(string content)
     {
@@ -1921,17 +1933,35 @@ public class LatexParser : ILatexParser
             // line, and the half after it came back as text ("} is commented out …", "Too many }'s": launch-bot #217,
             // 18 Nov 2026). From the line's start, or the end of the last protected region on that line.
             var lineStart = Math.Max(last, content.LastIndexOf('\n', Math.Max(0, m.Index - 1)) + 1);
-            if (m.Index > lineStart && TrailingComment.IsMatch(content[lineStart..m.Index])) continue;
-            sb.Append(StripCommentsIn(content[last..m.Index]));
+            if (m.Index > lineStart && AnyTrailingComment.IsMatch(content[lineStart..m.Index])) continue;
+            sb.Append(StripCommentsIn(content[last..m.Index], TrailingCommentBeforeMore));
             sb.Append(m.Value);
             last = m.Index + m.Length;
         }
-        sb.Append(StripCommentsIn(content[last..]));
+        sb.Append(StripCommentsIn(content[last..], TrailingComment));
         return sb.ToString();
     }
 
-    private static string StripCommentsIn(string text) =>
-        text.IndexOf('%') < 0 ? text : TrailingComment.Replace(CommentLine.Replace(text, ""), "");
+    private static string StripCommentsIn(string text, Regex trailing)
+    {
+        if (text.IndexOf('%') < 0) return text;
+        var kept = CommentLine.Replace(text, "");
+        return trailing.Replace(kept, m => JoinsAControlWord(kept, m) ? " " : "");
+    }
+
+    // TeX ends a control word before its comment: "\item%", then "Text" on the next line, is \item and Text. Joined, they
+    // read as \itemText. A space keeps them apart, and TeX skips a space after a control word, so it prints nothing.
+    private static bool JoinsAControlWord(string text, Match comment)
+    {
+        var after = comment.Index + comment.Length;
+        if (!comment.Value.Contains('\n') || after >= text.Length || !(char.IsAsciiLetter(text[after]) || text[after] == '@')) return false;
+        var i = comment.Index;
+        while (i > 0 && (char.IsAsciiLetter(text[i - 1]) || text[i - 1] == '@')) i--;
+        if (i == comment.Index) return false;
+        var slashes = 0;
+        while (i - slashes > 0 && text[i - slashes - 1] == '\\') slashes++;
+        return slashes % 2 == 1;
+    }
 
     /// <summary>
     /// Detect LaTeX package combinations that produce silent rendering bugs
