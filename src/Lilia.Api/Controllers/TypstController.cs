@@ -20,26 +20,9 @@ public class TypstController : ControllerBase
         _logger = logger;
     }
 
-    /// <summary>
-    /// Compile Typst source to PDF.
-    /// </summary>
-    [HttpPost("preview")]
-    public async Task<IActionResult> CompileTypstPreview([FromBody] CompileTypstRequest request)
-    {
-        if (!_typstService.IsAvailable)
-            return StatusCode(503, new { error = "Typst binary is not available on this server" });
-
-        try
-        {
-            var pdf = await _typstService.CompileTypstToPdfAsync(request.Source, request.Timeout);
-            return File(pdf, "application/pdf", "preview.pdf");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to compile Typst preview");
-            return BadRequest(new { error = ex.Message });
-        }
-    }
+    // 12 Dec 2026 (Oussama's yes): `POST /api/typst/preview` is removed. It compiled any signed-in user's Typst
+    // source outside the compile sandbox, and nothing in the editor called it any more. Typst compiles go through
+    // PreviewController (documents) and the Lilia for Typst worker (bubblewrap, no network).
 
     // NOTE: a `GET /api/documents/{documentId:guid}/preview/typst` route used
     // to live here. It collided with PreviewController.GetTypstPreview, which
@@ -70,5 +53,3 @@ public class TypstController : ControllerBase
         }
     }
 }
-
-public record CompileTypstRequest(string Source, int Timeout = 10);
