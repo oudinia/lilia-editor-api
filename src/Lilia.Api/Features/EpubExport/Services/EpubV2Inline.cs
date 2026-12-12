@@ -424,14 +424,26 @@ public sealed class EpubV2InlineParser
             case "textcolor" or "colorbox" when args.Count >= 2:
                 foreach (var n in ParseRange(args[^1])) add(n);
                 return true;
+            // siunitx (12 Dec 2026, the tester's French EPUB): the units from the table the Word export reads too
+            // (SiunitxText). This file had its own, shorter one, without \celsius: "(\si{\celsius})" read "(celsius)".
             case "SI" or "qty" when args.Count >= 2:
-                text.Append(args[0]).Append('\u00A0').Append(Units(args[1]));
+                text.Append(SiunitxText.Quantity(args[0], args[1]));
                 return true;
             case "si" or "unit" when args.Count >= 1:
-                text.Append(Units(args[0]));
+                text.Append(SiunitxText.Units(args[0]));
                 return true;
             case "num" when args.Count >= 1:
-                text.Append(args[0]);
+                text.Append(SiunitxText.Number(args[0]));
+                return true;
+            case "ang" when args.Count >= 1:
+                text.Append(SiunitxText.Number(args[0])).Append('°');
+                return true;
+            // A range: both ends, then the unit once ("10–20 °C").
+            case "SIrange" or "qtyrange" when args.Count >= 3:
+                text.Append(SiunitxText.Number(args[0])).Append('–').Append(SiunitxText.Quantity(args[1], args[2]));
+                return true;
+            case "numrange" when args.Count >= 2:
+                text.Append(SiunitxText.Number(args[0])).Append('–').Append(SiunitxText.Number(args[1]));
                 return true;
         }
         // Anything else: its arguments' text, the command itself dropped (\mbox{x} → x); an argument that is a length
@@ -439,15 +451,6 @@ public sealed class EpubV2InlineParser
         foreach (var arg in args.Where(a => !LengthArgument.IsMatch(a))) foreach (var n in ParseRange(arg)) add(n);
         return true;
     }
-
-    private static string Units(string u) =>
-        Regex.Replace(Regex.Replace(u, @"\\per\s*", "/"), @"\\([A-Za-z]+)", m => m.Groups[1].Value switch
-        {
-            "metre" or "meter" => "m", "second" => "s", "gram" => "g", "kilo" => "k", "milli" => "m", "micro" => "µ",
-            "kelvin" => "K", "newton" => "N", "joule" => "J", "watt" => "W", "volt" => "V", "hertz" => "Hz", "percent" => "%",
-            "squared" => "²", "cubed" => "³", "mole" => "mol", "ampere" => "A", "pascal" => "Pa", "ohm" => "Ω",
-            var other => other,
-        }).Replace("{", "").Replace("}", "");
 
     private static int ClosingBrace(string s, int open)
     {

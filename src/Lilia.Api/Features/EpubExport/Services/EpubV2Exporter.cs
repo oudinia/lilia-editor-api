@@ -77,6 +77,21 @@ public sealed class EpubV2Exporter
     }
 
     /// <summary>
+    /// siunitx's degrees in a formula as the degree sign (12 Dec 2026, the tester's French EPUB): the editor's stand-in
+    /// for <c>\celsius</c> is <c>{}^\circ\mathrm{C}</c>, which KaTeX writes as a raised ring operator (∘, read aloud
+    /// "ring operator") before the C. In the book it is the text "°C", as in the prose. A document's own definition of
+    /// these macros (its preamble) is kept.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string> WithDegreeSigns(IReadOnlyDictionary<string, string> macros)
+    {
+        var all = new Dictionary<string, string>(macros, StringComparer.Ordinal);
+        foreach (var (name, sign) in new[] { (@"\celsius", "°C"), (@"\degreeCelsius", "°C"), (@"\degree", "°") })
+            if (all.TryGetValue(name, out var body) && MathMacros.EditorStandIns.TryGetValue(name, out var standIn) && body == standIn)
+                all[name] = $@"\text{{{sign}}}";
+        return all;
+    }
+
+    /// <summary>
     /// The maths macros with the preamble's pick macros added (<c>\DPchg{as printed}{corrected}</c> is <c>#2</c>, 4 Dec 2026:
     /// KaTeX refused the formulas holding one), when the editor's list doesn't have them already.
     /// </summary>
@@ -113,7 +128,7 @@ public sealed class EpubV2Exporter
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var timings = new Dictionary<string, long>(StringComparer.Ordinal);
         var math = new EpubV2TimedMath(_math);
-        var macros = new EpubV2MathMacros(WithPicks(MathMacros.ForEditor(doc.CustomPreamble), doc.CustomPreamble), EpubV2UserMacros.Read(doc.CustomPreamble));
+        var macros = new EpubV2MathMacros(WithDegreeSigns(WithPicks(MathMacros.ForEditor(doc.CustomPreamble), doc.CustomPreamble)), EpubV2UserMacros.Read(doc.CustomPreamble));
         var parser = new EpubV2InlineParser(catalog, doc.CustomPreamble);
         // A first renderer only routes blocks to rows for the outline (no fragment is written by it).
         var router = new EpubV2BlockRenderer(catalog, target, math, _cache, macros, LanguageNames.English, null);

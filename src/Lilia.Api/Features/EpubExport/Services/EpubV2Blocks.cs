@@ -1060,8 +1060,10 @@ public sealed class EpubV2BlockRenderer
     /// labels as link targets and page references to them, pick macros for KaTeX.
     /// 2026-12-04.5 (the third pass): the document's own maths macros KaTeX can't expand (optional arguments, skipped
     /// parameters, layout) expanded before it, references in maths, a page range once, labels elsewhere as plain text, a
-    /// block's and a phrase's language as lang.</summary>
-    public const string WriterVersion = "2026-12-04.5";
+    /// block's and a phrase's language as lang.
+    /// 2026-12-12.1 (the tester's French EPUB): siunitx units from the table the Word export shares (\celsius as °C, not
+    /// "celsius"), numbers and angles as siunitx sets them, and degrees in formulas as the degree sign.</summary>
+    public const string WriterVersion = "2026-12-12.1";
 
     private readonly EpubV2Catalog _catalog;
     private readonly EpubV2Target _target;

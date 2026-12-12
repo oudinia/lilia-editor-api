@@ -9,7 +9,11 @@ public enum EpubCheckTool { EpubCheck, Ace }
 /// One checker's run. <see cref="TimedOut"/>: stopped at the time limit. <see cref="OverMemory"/>: stopped by the kernel
 /// because it went over its memory allowance (the scope's <c>MemoryMax</c>), never a silent crash.
 /// </summary>
-public sealed record EpubCheckRun(int Code, string Output, bool TimedOut, bool OverMemory, long Ms);
+public sealed record EpubCheckRun(int Code, string Output, bool TimedOut, bool OverMemory, long Ms)
+{
+    /// <summary>Ace was run a second time after its first run wrote no report (<see cref="EpubCheckRunner.AceWithRetryAsync"/>).</summary>
+    public bool Retried { get; init; }
+}
 
 /// <summary>
 /// The machine's one check slot, with a bounded line of waiters (12 Dec 2026, the EPUB validator: an upload page must
@@ -170,9 +174,51 @@ public sealed class EpubCheckRunner
     public Task<EpubCheckRun> EpubCheckAsync(string epubPath, string jsonPath, CancellationToken ct) =>
         RunAsync(EpubCheckTool.EpubCheck, JavaPath, ct, "-Xmx512m", "-Xss4m", "-jar", EpubCheckJar, epubPath, "--json", jsonPath);
 
-    /// <summary>Ace on <paramref name="epubPath"/>, its report written into <paramref name="outDir"/> (<c>report.json</c>).</summary>
+    /// <summary>
+    /// How long Ace waits for its headless Chromium to start, in milliseconds: <c>EpubExport:AceLaunchTimeoutMs</c>,
+    /// 30,000 by default (Ace's own default is 5,000; see <see cref="AceAsync"/>).
+    /// </summary>
+    public int AceLaunchTimeoutMs => Math.Clamp(_config.GetValue<int?>("EpubExport:AceLaunchTimeoutMs") ?? 30_000, 1_000, 120_000);
+
+    /// <summary>
+    /// Ace on <paramref name="epubPath"/>, its report written into <paramref name="outDir"/> (<c>report.json</c>).
+    ///
+    /// <para>12 Dec 2026, the tester's 503 "Ace wrote no report", passed on the retry. Ace's puppeteer runner gives
+    /// Chromium 5 s to start (<c>ACE_TIMEOUT_INITIAL</c>, its default 5,000 ms); here Chromium starts at a tenth of the
+    /// API's CPU weight, beside EPUBCheck's JVM (25 to 35 s of CPU), and cold after a restart, so a launch can miss
+    /// those 5 s: Ace then stops with exit 1 and no report, and the next run, with Chromium in the page cache, passes.
+    /// Now it has <see cref="AceLaunchTimeoutMs"/>. Ace ran with <c>-s</c> (silent), so its reason only went to its own
+    /// log in <c>~/.local/state/DAISY Ace/</c>, which Ace deletes after a few minutes: now it writes to its output,
+    /// which the run keeps and <see cref="AceWithRetryAsync"/> logs when no report comes.</para>
+    /// </summary>
     public Task<EpubCheckRun> AceAsync(string epubPath, string outDir, CancellationToken ct) =>
-        RunAsync(EpubCheckTool.Ace, AcePath, ct, "-f", "-s", "-o", outDir, epubPath);
+        RunAsync(EpubCheckTool.Ace, AcePath, ct, new Dictionary<string, string> { ["ACE_TIMEOUT_INITIAL"] = AceLaunchTimeoutMs.ToString() },
+            "-f", "-o", outDir, epubPath);
+
+    /// <summary>
+    /// Ace, run once more when it ends without a report and was neither stopped at the time limit nor over its memory
+    /// (a crash, a browser that didn't start): its reason is logged, and a second failure is the answer. A run past the
+    /// time limit or the memory is not repeated: the same book would do the same.
+    /// </summary>
+    public async Task<EpubCheckRun> AceWithRetryAsync(string epubPath, string outDir, CancellationToken ct)
+    {
+        var report = Path.Combine(outDir, "report.json");
+        var first = await AceAsync(epubPath, outDir, ct);
+        if (first.TimedOut || first.OverMemory || File.Exists(report)) return first;
+        _logger.LogWarning("[EpubCheck] Ace wrote no report (exit {Code}, {Ms} ms), running it once more: {Output}", first.Code, first.Ms, Tail(first.Output));
+        var second = await AceAsync(epubPath, outDir, ct);
+        if (!second.TimedOut && !second.OverMemory && !File.Exists(report))
+            _logger.LogWarning("[EpubCheck] Ace wrote no report again (exit {Code}, {Ms} ms): {Output}", second.Code, second.Ms, Tail(second.Output));
+        return second with { Ms = first.Ms + second.Ms, Retried = true };
+    }
+
+    /// <summary>The end of a checker's output, on one line, for a log.</summary>
+    internal static string Tail(string output, int max = 600)
+    {
+        var text = System.Text.RegularExpressions.Regex.Replace(output ?? "", @"\x1B\[[0-9;]*m", "").Trim();
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"\s*\n\s*", " | ");
+        return text.Length == 0 ? "(no output)" : text.Length <= max ? text : "…" + text[^max..];
+    }
 
     /// <summary>
     /// The command line that starts <paramref name="file"/> inside its capped scope named <paramref name="unit"/>
@@ -197,7 +243,12 @@ public sealed class EpubCheckRunner
     }
 
     /// <summary>One checker run, capped when the server allows (see the class's summary), stopped at <see cref="Timeout"/>.</summary>
-    public async Task<EpubCheckRun> RunAsync(EpubCheckTool tool, string file, CancellationToken ct, params string[] args)
+    public Task<EpubCheckRun> RunAsync(EpubCheckTool tool, string file, CancellationToken ct, params string[] args) =>
+        RunAsync(tool, file, ct, null, args);
+
+    /// <summary>The same, with <paramref name="environment"/> added to the checker's (otherwise reduced) environment.</summary>
+    public async Task<EpubCheckRun> RunAsync(EpubCheckTool tool, string file, CancellationToken ct, IReadOnlyDictionary<string, string>? environment,
+        params string[] args)
     {
         var clock = Stopwatch.StartNew();
         var capped = await CapAvailableAsync();
@@ -216,6 +267,8 @@ public sealed class EpubCheckRunner
                 psi.Environment.Remove(key);
         if (Path.GetDirectoryName(file) is { Length: > 0 } dir)
             psi.Environment["PATH"] = dir + Path.PathSeparator + (psi.Environment.TryGetValue("PATH", out var path) ? path : "/usr/bin:/bin");
+        // systemd-run --scope runs the checker as its own child, so the environment set here reaches it.
+        foreach (var (key, value) in environment ?? new Dictionary<string, string>()) psi.Environment[key] = value;
 
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync(ct);

@@ -2306,6 +2306,23 @@ public class LatexParser : ILatexParser
         "filename", "path", "envname", "lstinline", "mintinline",
     };
 
+    /// <summary>
+    /// <c>\textsuperscript{e}</c> and <c>\textsubscript{2}</c> as the editor's marks (12 Dec 2026, the tester's French
+    /// file: "XIX\textsuperscript{e} siècle" was imported as "XIXe siècle", the superscript lost in the editor, the PDF
+    /// and the EPUB alike). A superscript is <c>^e^</c>, written word by word as the editor writes it (its reader takes no
+    /// space inside one); a subscript is <c>%%2%%</c>. An argument the marks can't hold (a command, a caret, a percent
+    /// sign, another mark's delimiter such as IEEE's <c>\textsuperscript{*}</c>) is its text, as before.
+    /// </summary>
+    private static string ScriptMark(string cmd, string arg)
+    {
+        var text = arg.Trim();
+        if (text.Length == 0) return "";
+        if (text.IndexOfAny(['\\', '^', '%', '{', '}', '$', '*', '_', '~', '=', '`']) >= 0) return arg;
+        return cmd == "textsubscript"
+            ? "%%" + text + "%%"
+            : string.Join(" ", text.Split([' ', '\t', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Select(w => "^" + w + "^"));
+    }
+
     // Commands that map to bold / italic markdown so the styling isn't lost.
     private static readonly Dictionary<string, (string Open, string Close)> MarkdownInlineWrappers = new(StringComparer.Ordinal)
     {
@@ -2647,6 +2664,8 @@ public class LatexParser : ILatexParser
                     var inner = NormaliseInlineCommands(arg);
                     return @"\" + cmd + "{" + inner + "}";
                 }
+                if (cmd is "textsuperscript" or "textsubscript")
+                    return ScriptMark(cmd, arg.Contains('\\') ? NormaliseInlineCommands(arg) : arg);
                 if (IsCodeDisplayInlineCommand(cmd) || LooksLikeCodeCommand(cmd))
                     return "`" + arg + "`";
                 if (IsMarkdownInlineWrapper(cmd) && MarkdownInlineWrappers.TryGetValue(cmd, out var wrap))

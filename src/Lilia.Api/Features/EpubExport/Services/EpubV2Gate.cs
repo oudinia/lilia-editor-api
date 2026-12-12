@@ -181,7 +181,7 @@ public sealed class EpubV2Gate
                 }
                 await Task.Run(() => AceCopy(epubPath, copy, skip), ct);
                 timings["ace-copy"] = aceClock.ElapsedMilliseconds;
-                aceRun = _runner.AceAsync(copy, dir, ct);
+                aceRun = _runner.AceWithRetryAsync(copy, dir, ct);
             }
             clock.Restart();
             var ec = await _runner.EpubCheckAsync(epubPath, json, ct);
