@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Lilia.Api.Features.EpubExport.Services;
+using Lilia.Api.Features.EpubValidate;
 using Lilia.Api.Mcp;
 using Lilia.Api.Tests.Features.EpubExport;
 using Lilia.Api.Tests.Integration.Infrastructure;

@@ -1,10 +1,10 @@
 using System.ComponentModel;
-using Lilia.Api.Features.EpubValidate;
 using Lilia.Api.Features.Platform.Contracts;
+using Lilia.Api.Mcp;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
-namespace Lilia.Api.Mcp;
+namespace Lilia.Api.Features.EpubValidate;
 
 /// <summary>
 /// <c>validate_epub</c> (12 Dec 2026, the EPUB validator, step 3): checks an EPUB the assistant has with EPUBCheck and
@@ -16,7 +16,7 @@ namespace Lilia.Api.Mcp;
 /// <item>The file comes as <c>import_document</c> takes one: a file name and its bytes in base64 (a <c>data:</c> prefix is
 /// fine), up to 10 MB (and never past the validator's own <c>EpubValidate:MaxUploadMegabytes</c>).</item>
 /// <item>Behind <c>Features:EpubValidate</c>, as the endpoint: off (production), the tool is left out of the tool list
-/// and a call is answered as an unknown tool before anything is counted (<see cref="Filters"/>).</item>
+/// and a call is answered as an unknown tool before anything is counted (<see cref="ListToolsFilter"/>, <see cref="CallToolFilter"/>).</item>
 /// <item>Busy (the slot taken and the line full, or no slot within <c>Connector:EpubValidateWaitSeconds</c>, 20 s): the
 /// reply says <c>"status": "busy"</c> with <c>retryAfterSeconds</c>, which <see cref="ConnectorAllowance"/> doesn't charge,
 /// as the accessible PDF's "preparing". A refusal (not an EPUB, DRM, too big) is an error, not charged either.</item>
@@ -151,29 +151,28 @@ public sealed class LiliaMcpEpubTools(
     }
 
     /// <summary>
-    /// The tool list without <c>validate_epub</c>, and a call to it answered as an unknown tool, while
-    /// <c>Features:EpubValidate</c> is off (production). The call filter runs before the credits filter, so nothing is
-    /// counted.
+    /// The tool list without <c>validate_epub</c> while <c>Features:EpubValidate</c> is off (production).
     /// </summary>
-    public static class Filters
+    public static McpRequestHandler<ListToolsRequestParams, ListToolsResult> ListToolsFilter(
+        McpRequestHandler<ListToolsRequestParams, ListToolsResult> next) => async (request, ct) =>
     {
-        public static McpRequestHandler<ListToolsRequestParams, ListToolsResult> ListTools(
-            McpRequestHandler<ListToolsRequestParams, ListToolsResult> next) => async (request, ct) =>
-        {
-            var result = await next(request, ct);
-            if (!On(request.Services)) result.Tools = result.Tools.Where(t => t.Name != ToolName).ToList();
-            return result;
-        };
+        var result = await next(request, ct);
+        if (!On(request.Services)) result.Tools = result.Tools.Where(t => t.Name != ToolName).ToList();
+        return result;
+    };
 
-        public static McpRequestHandler<CallToolRequestParams, CallToolResult> CallTool(
-            McpRequestHandler<CallToolRequestParams, CallToolResult> next) => async (request, ct) =>
-        {
-            if (request.Params?.Name == ToolName && !On(request.Services))
-                return new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = $"Unknown tool: '{ToolName}'" }] };
-            return await next(request, ct);
-        };
+    /// <summary>
+    /// A call to <c>validate_epub</c> while <c>Features:EpubValidate</c> is off, answered as an unknown tool. This filter
+    /// runs before the credits filter, so nothing is counted.
+    /// </summary>
+    public static McpRequestHandler<CallToolRequestParams, CallToolResult> CallToolFilter(
+        McpRequestHandler<CallToolRequestParams, CallToolResult> next) => async (request, ct) =>
+    {
+        if (request.Params?.Name == ToolName && !On(request.Services))
+            return new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = $"Unknown tool: '{ToolName}'" }] };
+        return await next(request, ct);
+    };
 
-        private static bool On(IServiceProvider? services) =>
-            services?.GetService<IConfiguration>() is { } config && IsOn(config);
-    }
+    private static bool On(IServiceProvider? services) =>
+        services?.GetService<IConfiguration>() is { } config && IsOn(config);
 }

@@ -74,7 +74,7 @@ public sealed class LiliaMcpAccountTools(
                 resetsAt = credits?.ResetsAt,
                 packCreditsLeft = credits is { Packs: > 0 } c ? ConnectorCredits.ToCredits(c.Packs) : (decimal?)null,
                 unlimited = credits is null,
-                points = rules is null ? null : ConnectorCredits.Table(rules, LiliaMcpEpubTools.IsOn(config)),
+                points = rules is null ? null : ConnectorCredits.Table(rules, Lilia.Api.Features.Platform.Contracts.FeatureGateAttribute.IsOn(config, "Features:EpubValidate")),
             },
             name = DisplayName(user?.Name) ?? DisplayName(user?.DisplayUsername),
             emailHint = MaskEmail(user?.Email),

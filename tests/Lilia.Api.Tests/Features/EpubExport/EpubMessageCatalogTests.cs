@@ -162,7 +162,7 @@ public class EpubMessageCatalogTests
         };
 
         var summary = EpubValidationView.Count(findings);
-        summary.Should().Be(new EpubValidationView.Summary(3, 1, 3));
+        summary.Should().Be(new EpubValidationView.EpubCategoryCounts(3, 1, 3));
 
         var groups = EpubValidationView.Groups(findings, Catalog, maxPlaces: 2);
         groups.Select(g => g.Category).Should().Equal(EpubMessageCatalog.BlocksStores, EpubMessageCatalog.Warning, EpubMessageCatalog.Accessibility);
