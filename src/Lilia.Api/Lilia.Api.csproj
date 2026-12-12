@@ -93,5 +93,10 @@
     <EmbeddedResource Include="BlogExamples\*.tex;BlogExamples\index.json" WithCulture="false">
       <LogicalName>BlogExamples.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- The EPUB validator's plain-language messages (12 Dec 2026): data read at start, not a loose file in the build. -->
+    <Content Remove="Features\EpubExport\Validate\epub-messages.json" />
+    <EmbeddedResource Include="Features\EpubExport\Validate\epub-messages.json" WithCulture="false">
+      <LogicalName>EpubValidate.epub-messages.json</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 </Project>

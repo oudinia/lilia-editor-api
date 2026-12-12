@@ -17,6 +17,10 @@ namespace Lilia.Api.Features.EpubValidate;
 /// length over it is refused unread. A busy server (the check slot taken and the line full) answers 503 with
 /// <c>Retry-After</c> before the body is read.</para>
 ///
+/// <para>Step 2 (12 Dec 2026): every finding keeps its raw fields and gains plain ones (category, title, meaning, fix,
+/// where, known) from <see cref="EpubMessageCatalog"/>; <c>summary</c> counts the findings per category and <c>groups</c>
+/// gives them by category, one issue per message id (<see cref="EpubValidationView"/>).</para>
+///
 /// <para>Answers: 200 with the report (whether or not the book passes; <c>passed</c> says), 400 not an EPUB, 413 too big
 /// (the upload or unpacked), 422 DRM, 503 busy or a checker missing.</para>
 /// </summary>
@@ -95,14 +99,30 @@ public sealed class EpubValidateController : ControllerBase
 
             handed = true;
             var report = await _validator.ValidateAsync(work, ct);
+            // Step 2 (12 Dec 2026): each finding also in plain words (EpubMessageCatalog), and the findings grouped by
+            // category with counts. English only for now; ?lang= picks another language once its texts exist.
+            var catalog = EpubMessageCatalog.Default;
+            var lang = Request.Query["lang"].ToString() is { Length: > 0 and < 12 } l ? l.ToLowerInvariant() : null;
+            var summary = EpubValidationView.Count(report.Findings);
             return Ok(new
             {
                 passed = report.Passed,
+                verdict = EpubValidationView.Verdict(report, summary),
                 epubVersion = report.EpubVersion,
                 tools = report.Tools,
                 errors = report.Errors,
                 warnings = report.Warnings,
-                findings = report.Findings.Select(f => new { f.Tool, f.Severity, f.Id, f.Message, f.File, f.Line, f.Location, blocking = f.Blocking }),
+                summary,
+                groups = EpubValidationView.Groups(report.Findings, catalog, lang),
+                findings = report.Findings.Select(f =>
+                {
+                    var plain = catalog.Plain(f, lang);
+                    return new
+                    {
+                        f.Tool, f.Severity, f.Id, f.Message, f.File, f.Line, f.Location, blocking = f.Blocking,
+                        plain.Category, plain.Title, plain.Meaning, plain.Fix, plain.Where, plain.Known,
+                    };
+                }),
                 unavailable = report.Unavailable,
                 timedOut = report.TimedOut,
                 overMemory = report.OverMemory,

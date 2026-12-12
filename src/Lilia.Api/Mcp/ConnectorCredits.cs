@@ -52,6 +52,13 @@ public static class ConnectorCredits
     /// </summary>
     public const string AccessiblePdfKey = "export.pdf.accessible";
 
+    /// <summary>
+    /// The connector's EPUB check (validate_epub, 12 Dec 2026, the EPUB validator; on the test copy only while
+    /// <c>Features:EpubValidate</c> is off in production). A plan that doesn't set it pays its compile-or-check price
+    /// (<c>check</c>): it is a check that creates nothing, as check_document is. No stored value changes.
+    /// </summary>
+    public const string EpubValidateKey = "epub.validate";
+
     /// <summary>A count of blocks, not a price: kept as it is, never in units.</summary>
     public const string UnitBlocksKey = "import.unitBlocks";
 
@@ -104,6 +111,7 @@ public static class ConnectorCredits
         ["import.perUnit"] = "a LaTeX or Word import",
         ["import.unitBlocks"] = "blocks per import unit",
         ["import.ocr"] = "a PDF or image import (OCR)",
+        [EpubValidateKey] = "an EPUB check",
     };
 
     // 7 Dec 2026 (the owner): a Free PDF export costs 1, so a trial can end with a PDF; a Markdown (plain text) export is free. Migration
@@ -166,6 +174,8 @@ public static class ConnectorCredits
         if (points[UnitBlocksKey] < 1) points[UnitBlocksKey] = 25;
         // The accessible PDF costs what the plan's PDF export costs, unless the plan prices it (11 Dec 2026).
         if (!points.ContainsKey(AccessiblePdfKey)) points[AccessiblePdfKey] = points["export.pdf"];
+        // The EPUB check costs what the plan's compile or check costs, unless the plan prices it (12 Dec 2026).
+        if (!points.ContainsKey(EpubValidateKey)) points[EpubValidateKey] = points["check"];
         int Cap(string key, int fallback) =>
             caps.ValueKind == JsonValueKind.Object && caps.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)
                 ? n : fallback;
@@ -234,6 +244,8 @@ public static class ConnectorCredits
                 return (exportAction, rules[exportAction]);
             case "check_document":
                 return ("check", rules["check"]);
+            case "validate_epub":
+                return (EpubValidateKey, rules[EpubValidateKey]);
             case "import_document":
                 if (IsOcrImport(args))
                     return ("import.ocr", rules["import.ocr"]);
@@ -342,10 +354,13 @@ public static class ConnectorCredits
         content.RootElement.ValueKind != JsonValueKind.Object
         || !content.RootElement.TryGetProperty("text", out var t) || t.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(t.GetString());
 
-    /// <summary>The points table, as whoami shows it: each action's price in credits (0.25, 1…), or "not on this plan".</summary>
-    public static object Table(Rules rules) => new
+    /// <summary>
+    /// The points table, as whoami shows it: each action's price in credits (0.25, 1…), or "not on this plan". The EPUB
+    /// check only where its tool is on (<paramref name="epubValidate"/>, Features:EpubValidate).
+    /// </summary>
+    public static object Table(Rules rules, bool epubValidate = false) => new
     {
-        points = Actions.Keys.Where(k => k != UnitBlocksKey)
+        points = Actions.Keys.Where(k => k != UnitBlocksKey && (epubValidate || k != EpubValidateKey))
             .ToDictionary(k => k, k => rules[k] == NotOnPlan ? (object)"not on this plan" : ToCredits(rules[k])),
         importUnitBlocks = rules[UnitBlocksKey],
         perDocument = new

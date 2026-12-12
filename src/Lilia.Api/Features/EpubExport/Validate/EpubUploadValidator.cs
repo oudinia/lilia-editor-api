@@ -123,7 +123,11 @@ public sealed class EpubUploadValidator
     /// whatever happens. Throws <see cref="EpubUploadRefusedException"/> (not an EPUB, a zip bomb, DRM) or
     /// <see cref="EpubCheckBusyException"/>; a checker missing, out of time or over its memory is said in the report.
     /// </summary>
-    public async Task<EpubValidationReport> ValidateAsync(string work, CancellationToken ct)
+    /// <param name="maxWait">
+    /// How long to wait in the line at most (else <c>EpubValidate:QueueWaitSeconds</c>): the connector's
+    /// <c>validate_epub</c> waits less, then answers busy, so the assistant's call doesn't time out (12 Dec 2026).
+    /// </param>
+    public async Task<EpubValidationReport> ValidateAsync(string work, CancellationToken ct, TimeSpan? maxWait = null)
     {
         var total = Stopwatch.StartNew();
         var timings = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -151,7 +155,7 @@ public sealed class EpubUploadValidator
                 return Unchecked("Not checked: the checkers can't be run with a memory cap on this server.");
 
             clock.Restart();
-            slot = await Queue.EnterAsync(QueueLength, QueueWait, ct);
+            slot = await Queue.EnterAsync(QueueLength, maxWait ?? QueueWait, ct);
             timings["wait"] = clock.ElapsedMilliseconds;
             if (slot is null) throw new EpubCheckBusyException(Queue.RetryAfterSeconds);
 
