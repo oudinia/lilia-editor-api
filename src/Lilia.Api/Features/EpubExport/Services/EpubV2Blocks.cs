@@ -1062,8 +1062,10 @@ public sealed class EpubV2BlockRenderer
     /// parameters, layout) expanded before it, references in maths, a page range once, labels elsewhere as plain text, a
     /// block's and a phrase's language as lang.
     /// 2026-12-12.1 (the tester's French EPUB): siunitx units from the table the Word export shares (\celsius as °C, not
-    /// "celsius"), numbers and angles as siunitx sets them, and degrees in formulas as the degree sign.</summary>
-    public const string WriterVersion = "2026-12-12.1";
+    /// "celsius"), numbers and angles as siunitx sets them, and degrees in formulas as the degree sign.
+    /// 2026-12-12.2 (the tester's science EPUB): accents ({\"U}ber, \c{c}), LaTeX's letter commands (\ss, \o) and \newblock
+    /// read as text; the references written through this reader.</summary>
+    public const string WriterVersion = "2026-12-12.2";
 
     private readonly EpubV2Catalog _catalog;
     private readonly EpubV2Target _target;
@@ -1167,6 +1169,32 @@ public sealed class EpubV2BlockRenderer
             Placeholder(failed, $"the block could not be written ({ex.GetType().Name})");
             return Finish(failed);
         }
+    }
+
+    private static readonly JsonElement EmptyContent = JsonDocument.Parse("{}").RootElement.Clone();
+
+    /// <summary>
+    /// LaTeX text written as inline XHTML by the reader the body's paragraphs go through (12 Dec 2026, the tester's science
+    /// EPUB: a reference's <c>\newblock</c> and <c>\emph{The {\TeX}book}</c> read "newblock" and "emphThe TeXbook"). For the
+    /// references, which the assembler writes: a note is written in brackets where it stands (a list item has no note area),
+    /// and nothing is cached (the entries aren't blocks).
+    /// </summary>
+    public async Task<EpubV2Fragment> InlineAsync(string latex)
+    {
+        var row = _catalog.Mapping(BlockTypes.Paragraph, "")!;
+        var target = EpubV2Target.Resolve(_catalog, _target.Slug, out _)!;
+        var ctx = Context(target, row, BlockTypes.Bibliography, EmptyContent);
+        try
+        {
+            await new EpubV2InlineWriter(ctx).WriteAsync(_parser.Parse(latex), ctx.Out, inNote: true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ctx.Out.Clear();
+            ctx.Out.Append(EpubV2Xml.Text(EpubV2InlineParser.Plain(_parser.Parse(latex))));
+            ctx.Warn($"bibliography: a reference could not be written as formatted text ({ex.GetType().Name})");
+        }
+        return Finish(ctx);
     }
 
     private EpubV2BlockContext Context(EpubV2Target target, EpubBlockMapping row, string type, JsonElement content) => new()
