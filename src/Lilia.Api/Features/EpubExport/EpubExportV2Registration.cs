@@ -25,7 +25,11 @@ public static class EpubExportV2Registration
         services.AddSingleton(sp => new EpubV2PictureCache(Lilia.Api.Services.UserCache.Store, () => Lilia.Api.Services.CacheOwner.Current,
             sp.GetRequiredService<ILogger<EpubV2PictureCache>>()));
         services.AddScoped<IEpubV2PictureRenderer, EpubV2LatexPictures>();
+        // 12 Dec 2026: the checkers run capped (memory, CPU, time), one book at a time, shared with the upload validator.
+        services.AddSingleton<EpubCheckRunner>();
         services.AddSingleton<EpubV2Gate>();
+        // The upload validator (12 Dec 2026): its route exists only with Features:EpubValidate on (off by default).
+        services.AddSingleton<Lilia.Api.Features.EpubValidate.EpubUploadValidator>();
         // 3 Dec 2026: exports that outlive their request (202 + Retry-After while a long book is made and checked).
         services.AddSingleton<EpubV2ExportJobs>();
         return services;

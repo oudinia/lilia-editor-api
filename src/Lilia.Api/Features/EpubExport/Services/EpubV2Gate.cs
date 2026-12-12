@@ -41,6 +41,13 @@ public sealed record EpubV2GateReport(
 
     /// <summary>The chapters Ace read and the book's chapters, when Ace read a sample (a big book; see <see cref="EpubV2Gate.AceSample"/>).</summary>
     public (int Read, int Of)? AceChapters { get; init; }
+
+    /// <summary>
+    /// The checker stopped because it went over its memory allowance (<c>"ace"</c> or <c>"epubcheck"</c>; 12 Dec 2026,
+    /// <see cref="EpubCheckRunner"/>). Reported as <see cref="TimedOut"/> too, so the export answers it as a book too big
+    /// for that checker (and offers EPUBCheck only when Ace was the one stopped).
+    /// </summary>
+    public string? OverMemory { get; init; }
 }
 
 /// <summary>
@@ -57,7 +64,9 @@ public sealed record EpubV2GateReport(
 /// <c>~/.local/opt/epubcheck-5.4.0</c>, <c>~/.local/bin/ace-puppeteer</c>, Ace's headless runner). A missing tool makes the report say so
 /// (<see cref="EpubV2GateReport.Unavailable"/>): the file is then not offered as checked.</item>
 /// <item>One check at a time on the machine (a JVM and a Chromium are a few hundred MB each, and the server has no swap),
-/// each with a timeout; Java's heap is capped.</item>
+/// each with a timeout; Java's heap is capped. Since 12 Dec 2026 the processes are run by <see cref="EpubCheckRunner"/>,
+/// which the upload validator shares: each checker in its own systemd scope with a hard memory cap, a CPU ceiling and a
+/// time limit, and the one slot (<see cref="EpubCheckQueue.Machine"/>) shared by both.</item>
 /// <item>Each message is placed: its file and line give the block (the export's spans), and a name it quotes
 /// (<c>"figure"</c>, <c>"biblioentry"</c>) that the block wrote gives the construct. Every finding is recorded in
 /// <c>epub_construct_findings</c> (counted per construct, block row, version, tool and message), where a construct can
@@ -66,28 +75,25 @@ public sealed record EpubV2GateReport(
 /// </summary>
 public sealed class EpubV2Gate
 {
-    private static readonly SemaphoreSlim OneAtATime = new(1, 1);
     private static readonly Regex Quoted = new("[\"“']([^\"”']{1,80})[\"”']", RegexOptions.Compiled);
-    private static readonly Regex CssId = new(@"#([A-Za-z][\w.\-]*)", RegexOptions.Compiled);
 
     private readonly IConfiguration _config;
     private readonly IServiceScopeFactory _scopes;
     private readonly ILogger<EpubV2Gate> _logger;
+    private readonly EpubCheckRunner _runner;
 
-    public EpubV2Gate(IConfiguration config, IServiceScopeFactory scopes, ILogger<EpubV2Gate> logger)
+    public EpubV2Gate(IConfiguration config, IServiceScopeFactory scopes, ILogger<EpubV2Gate> logger, EpubCheckRunner? runner = null)
     {
         _config = config;
         _scopes = scopes;
         _logger = logger;
+        _runner = runner ?? new EpubCheckRunner(config, Microsoft.Extensions.Logging.Abstractions.NullLogger<EpubCheckRunner>.Instance);
     }
 
-    private static string Home => Environment.GetEnvironmentVariable("HOME") ?? "";
-    public string JavaPath => _config["EpubExport:JavaPath"] is { Length: > 0 } p ? p : Path.Combine(Home, ".local/opt/jre/bin/java");
-    public string EpubCheckJar => _config["EpubExport:EpubCheckJar"] is { Length: > 0 } p ? p : Path.Combine(Home, ".local/opt/epubcheck-5.4.0/epubcheck.jar");
-    // ace-puppeteer: Ace's headless runner. The default "ace" runs in Electron, which needs an X display; the API's
-    // service has none (Electron stops with "Missing X server or $DISPLAY").
-    public string AcePath => _config["EpubExport:AcePath"] is { Length: > 0 } p ? p : Path.Combine(Home, ".local/bin/ace-puppeteer");
-    private TimeSpan Timeout => TimeSpan.FromSeconds(Math.Clamp(_config.GetValue<int?>("EpubExport:CheckTimeoutSeconds") ?? 180, 10, 600));
+    public string JavaPath => _runner.JavaPath;
+    public string EpubCheckJar => _runner.EpubCheckJar;
+    public string AcePath => _runner.AcePath;
+    private TimeSpan Timeout => _runner.Timeout;
 
     /// <summary>
     /// The most blocks Ace reads in one book: <c>EpubExport:AceBlockBudget</c>, 2,500 by default (4 Dec 2026). On this
@@ -143,12 +149,13 @@ public sealed class EpubV2Gate
             return new EpubV2GateReport(false, target.Slug, Array.Empty<EpubV2Finding>(), tools, "Not checked: " + string.Join(", ", missing) + " not found on this server.");
 
         var clock = Stopwatch.StartNew();
-        var free = await OneAtATime.WaitAsync(TimeSpan.FromMinutes(2), ct);
+        // The export waits its turn (up to 2 minutes, however long the line): the writer asked for this book.
+        var slot = await _runner.Queue.EnterAsync(int.MaxValue, TimeSpan.FromMinutes(2), ct);
         timings["wait"] = clock.ElapsedMilliseconds;
-        if (!free)
+        if (slot is null)
             return new EpubV2GateReport(false, target.Slug, Array.Empty<EpubV2Finding>(), tools, "Not checked: another EPUB check is running; try again in a minute.");
         var work = Path.Combine(Path.GetTempPath(), $"lilia-epub-check-{Guid.NewGuid():N}");
-        Task<(int Code, string Output, bool TimedOut, long Ms)>? aceRun = null;
+        Task<EpubCheckRun>? aceRun = null;
         try
         {
             Directory.CreateDirectory(work);
@@ -174,63 +181,45 @@ public sealed class EpubV2Gate
                 }
                 await Task.Run(() => AceCopy(epubPath, copy, skip), ct);
                 timings["ace-copy"] = aceClock.ElapsedMilliseconds;
-                aceRun = Timed(RunAsync(AcePath, ct, "-f", "-s", "-o", dir, copy), aceClock);
+                aceRun = _runner.AceAsync(copy, dir, ct);
             }
             clock.Restart();
-            var (code, output, timedOut) = await RunAsync(JavaPath, ct, "-Xmx512m", "-Xss4m", "-jar", EpubCheckJar, epubPath, "--json", json);
+            var ec = await _runner.EpubCheckAsync(epubPath, json, ct);
             timings["epubcheck"] = clock.ElapsedMilliseconds;
-            if (timedOut || !File.Exists(json))
+            if (ec.TimedOut || ec.OverMemory || !File.Exists(json))
                 return new EpubV2GateReport(false, target.Slug, findings, tools,
-                    timedOut ? $"Not checked: EPUBCheck didn't finish within {Timeout.TotalSeconds:0} s for a book this size." : $"Not checked: EPUBCheck wrote no report (exit {code}).")
-                { TimedOut = timedOut ? "epubcheck" : null };
+                    ec.OverMemory ? $"Not checked: EPUBCheck went over its memory allowance ({_runner.MemoryMegabytes(EpubCheckTool.EpubCheck)} MB) for a book this size."
+                    : ec.TimedOut ? $"Not checked: EPUBCheck didn't finish within {Timeout.TotalSeconds:0} s for a book this size." : $"Not checked: EPUBCheck wrote no report (exit {ec.Code}).")
+                { TimedOut = ec.TimedOut || ec.OverMemory ? "epubcheck" : null, OverMemory = ec.OverMemory ? "epubcheck" : null };
             using (var report = JsonDocument.Parse(await File.ReadAllTextAsync(json, ct)))
             {
-                tools["epubcheck"] = report.RootElement.TryGetProperty("checker", out var checker) && checker.TryGetProperty("checkerVersion", out var v)
-                    ? "EPUBCheck " + v.GetString() : "EPUBCheck";
-                foreach (var m in report.RootElement.GetProperty("messages").EnumerateArray())
-                {
-                    var severity = (m.GetProperty("severity").GetString() ?? "").ToLowerInvariant();
-                    if (severity is "usage" or "info" or "suppressed") continue;
-                    var id = m.GetProperty("ID").GetString() ?? "";
-                    var text = m.GetProperty("message").GetString() ?? "";
-                    var locations = m.TryGetProperty("locations", out var locs) ? locs.EnumerateArray().ToList() : new List<JsonElement>();
-                    if (locations.Count == 0) locations.Add(default);
-                    foreach (var loc in locations.Take(20))
-                    {
-                        string? file = null;
-                        int? line = null;
-                        if (loc.ValueKind == JsonValueKind.Object)
-                        {
-                            file = loc.TryGetProperty("path", out var path) ? path.GetString() : null;
-                            line = loc.TryGetProperty("line", out var l) && l.TryGetInt32(out var n) && n > 0 ? n : null;
-                        }
-                        findings.Add(Place("epubcheck", severity, id, text, file, line, null, result, target));
-                    }
-                }
+                var (name, messages) = EpubCheckReports.ReadEpubCheck(report.RootElement);
+                tools["epubcheck"] = name;
+                findings.AddRange(messages.Select(m => Place(m.Tool, m.Severity, m.Id, m.Message, m.File, m.Line, null, result, target)));
             }
 
             if (aceRun is not null)
             {
-                var (aceCode, aceOut, aceTimedOut, aceMs) = await aceRun;
-                timings["ace"] = aceMs;
+                var ace = await aceRun;
+                timings["ace"] = timings["ace-copy"] + ace.Ms;
                 var aceReport = Path.Combine(dir, "report.json");
-                if (aceTimedOut)
+                if (ace.TimedOut || ace.OverMemory)
                     // Ran out of time: said as such (4 Dec 2026), with EPUBCheck's verdict, so the writer can take the book
                     // checked by EPUBCheck only. It was "Ace took too long", shown as "the checker isn't available".
-                    return new EpubV2GateReport(false, target.Slug, findings, tools,
-                        $"Not fully checked: the accessibility check (Ace) didn't finish within {Timeout.TotalSeconds:0} s for a book this size.")
+                    // Over its memory allowance (12 Dec 2026): the same answer, said as what happened.
+                    return new EpubV2GateReport(false, target.Slug, findings, tools, ace.OverMemory
+                        ? $"Not fully checked: the accessibility check (Ace) went over its memory allowance ({_runner.MemoryMegabytes(EpubCheckTool.Ace)} MB) for a book this size."
+                        : $"Not fully checked: the accessibility check (Ace) didn't finish within {Timeout.TotalSeconds:0} s for a book this size.")
                     {
-                        TimedOut = "ace", EpubCheckPassed = !findings.Any(f => f.Blocks), AceChapters = aceChapters,
+                        TimedOut = "ace", OverMemory = ace.OverMemory ? "ace" : null, EpubCheckPassed = !findings.Any(f => f.Blocks), AceChapters = aceChapters,
                     };
                 if (!File.Exists(aceReport))
-                    return new EpubV2GateReport(false, target.Slug, findings, tools, $"Not fully checked: Ace wrote no report (exit {aceCode}).");
-                tools["ace"] = "Ace";
+                    return new EpubV2GateReport(false, target.Slug, findings, tools, $"Not fully checked: Ace wrote no report (exit {ace.Code}).");
                 using var report = JsonDocument.Parse(await File.ReadAllTextAsync(aceReport, ct));
-                if (report.RootElement.TryGetProperty("earl:assertedBy", out var by) && by.TryGetProperty("doap:release", out var rel)
-                    && rel.TryGetProperty("doap:revision", out var revision))
-                    tools["ace"] = "Ace " + revision.GetString();
                 using var book = ZipFile.OpenRead(epubPath);
-                WalkAce(report.RootElement, null, findings, result, target, (file, cfi) => CfiLine(book, file, cfi));
+                var (name, messages) = EpubCheckReports.ReadAce(report.RootElement, book);
+                tools["ace"] = name;
+                findings.AddRange(messages.Select(m => Place(m.Tool, m.Severity, m.Id, m.Message, m.File, m.Line, m.ElementId, result, target)));
                 // A sample is named as one in the tools line (X-Lilia-Epub-Check-Tools), never passed off as the whole book.
                 if (aceChapters is { } read) tools["ace"] += $" ({read.Read} of {read.Of} chapters: every kind of block in the book)";
             }
@@ -244,19 +233,13 @@ public sealed class EpubV2Gate
         {
             // A checker still running (the other failed, or an error above) finishes before its folder goes.
             await Settle(aceRun);
-            OneAtATime.Release();
+            slot.Dispose();
             try { Directory.Delete(work, true); } catch { /* a temp folder */ }
         }
     }
 
-    private static async Task<(int Code, string Output, bool TimedOut, long Ms)> Timed(Task<(int Code, string Output, bool TimedOut)> run, Stopwatch clock)
-    {
-        var (code, output, timedOut) = await run;
-        return (code, output, timedOut, clock.ElapsedMilliseconds);
-    }
-
     /// <summary>Waits for a checker whose report won't be read (the other one failed), so its folder can be removed.</summary>
-    private static async Task Settle(Task? run)
+    internal static async Task Settle(Task? run)
     {
         if (run is null) return;
         try { await run; } catch { /* its result isn't used */ }
@@ -411,53 +394,6 @@ public sealed class EpubV2Gate
         return (doc.Declaration is null ? "" : doc.Declaration + "\n") + doc.ToString(SaveOptions.DisableFormatting);
     }
 
-    private void WalkAce(JsonElement e, string? file, List<EpubV2Finding> findings, EpubV2ExportResult result, EpubV2Target target,
-        Func<string?, string, int?> cfiLine)
-    {
-        if (e.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var x in e.EnumerateArray()) WalkAce(x, file, findings, result, target, cfiLine);
-            return;
-        }
-        if (e.ValueKind != JsonValueKind.Object) return;
-        if (e.TryGetProperty("earl:testSubject", out var subject) && subject.TryGetProperty("url", out var url)) file = url.GetString()?.TrimStart('/');
-        if (e.TryGetProperty("earl:test", out var test) && test.TryGetProperty("earl:impact", out var impact)
-            && e.TryGetProperty("earl:result", out var res) && res.TryGetProperty("earl:outcome", out var outcome) && outcome.GetString() == "fail")
-        {
-            var rule = test.TryGetProperty("dct:title", out var t) ? t.GetString() ?? "?" : "?";
-            var text = res.TryGetProperty("dct:description", out var d) ? d.GetString() ?? rule : rule;
-            string? cssId = null;
-            if (res.TryGetProperty("earl:pointer", out var pointer) && pointer.TryGetProperty("css", out var css) && css.ValueKind == JsonValueKind.Array)
-                cssId = css.EnumerateArray().Select(x => x.GetString() ?? "").Select(x => CssId.Matches(x).LastOrDefault()?.Groups[1].Value).FirstOrDefault(x => x is not null);
-            // Ace's CSS pointer names an id only when the element or an ancestor has one, and a paragraph has none, so an
-            // Ace finding was never placed on its block ("Show in the editor" had nowhere to go; 3 Dec 2026). Its CFI
-            // gives the element: its line in the file places it, as EPUBCheck's line does.
-            int? line = null;
-            if (res.TryGetProperty("earl:pointer", out var at) && at.TryGetProperty("cfi", out var cfis) && cfis.ValueKind == JsonValueKind.Array
-                && cfis.EnumerateArray().Select(x => x.GetString()).FirstOrDefault(x => !string.IsNullOrEmpty(x)) is { } cfi)
-                line = cfiLine(file, cfi);
-            findings.Add(Place("ace", (impact.GetString() ?? "").ToLowerInvariant(), rule, text, file, line, cssId, result, target));
-        }
-        foreach (var p in e.EnumerateObject())
-            if (p.Name != "earl:testSubject") WalkAce(p.Value, file, findings, result, target, cfiLine);
-    }
-
-    /// <summary>The line of the element an EPUB CFI path points at in a content document of the book, or null.</summary>
-    private static int? CfiLine(ZipArchive book, string? file, string cfi)
-    {
-        if (file is null) return null;
-        var name = Path.GetFileName(file);
-        var entry = book.Entries.FirstOrDefault(en => en.FullName == file || Path.GetFileName(en.FullName) == name);
-        if (entry is null) return null;
-        try
-        {
-            using var stream = entry.Open();
-            using var reader = new StreamReader(stream);
-            return CfiLine(reader.ReadToEnd(), cfi);
-        }
-        catch (Exception ex) when (ex is XmlException or IOException or InvalidDataException) { return null; }
-    }
-
     /// <summary>
     /// The line of the element <paramref name="cfi"/> (a path like <c>/4/2/6/2</c>, from the document's root element:
     /// each even step is the n/2-th child element) points at in <paramref name="xhtml"/>. An odd step (text) or an
@@ -535,36 +471,5 @@ public sealed class EpubV2Gate
         {
             _logger.LogWarning(ex, "[EpubV2] the checkers' findings could not be recorded");
         }
-    }
-
-    private async Task<(int Code, string Output, bool TimedOut)> RunAsync(string file, CancellationToken ct, params string[] args)
-    {
-        var psi = new ProcessStartInfo(file)
-        {
-            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        // The checkers need nothing of the API's settings: no keys or connection strings in their environment.
-        foreach (var key in psi.Environment.Keys.ToList())
-            if (key is not ("PATH" or "HOME" or "LANG" or "TMPDIR" or "JAVA_HOME" or "USER")) psi.Environment.Remove(key);
-        if (Path.GetDirectoryName(file) is { Length: > 0 } dir)
-            psi.Environment["PATH"] = dir + Path.PathSeparator + (psi.Environment.TryGetValue("PATH", out var path) ? path : "/usr/bin:/bin");
-        using var p = Process.Start(psi)!;
-        var stdout = p.StandardOutput.ReadToEndAsync(ct);
-        var stderr = p.StandardError.ReadToEndAsync(ct);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(Timeout);
-        try
-        {
-            await p.WaitForExitAsync(timeout.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            try { p.Kill(entireProcessTree: true); } catch { /* gone */ }
-            if (ct.IsCancellationRequested) throw;
-            _logger.LogWarning("[EpubV2] {Tool} was stopped after {Seconds} s", Path.GetFileName(file), Timeout.TotalSeconds);
-            return (-1, "", true);
-        }
-        return (p.ExitCode, (await stdout) + (await stderr), false);
     }
 }
