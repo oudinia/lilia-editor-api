@@ -33,21 +33,6 @@ public static class ProseLatex
         ["underline"] = "__", ["texttt"] = "`",
     };
 
-    private static readonly Dictionary<string, string> Units = new(StringComparer.Ordinal)
-    {
-        ["metre"] = "m", ["meter"] = "m", ["second"] = "s", ["gram"] = "g", ["kelvin"] = "K",
-        ["newton"] = "N", ["joule"] = "J", ["watt"] = "W", ["pascal"] = "Pa", ["hertz"] = "Hz",
-        ["ampere"] = "A", ["volt"] = "V", ["ohm"] = "Ω", ["mole"] = "mol", ["litre"] = "L",
-        ["liter"] = "L", ["candela"] = "cd", ["coulomb"] = "C", ["farad"] = "F", ["tesla"] = "T",
-        ["henry"] = "H", ["siemens"] = "S", ["weber"] = "Wb", ["becquerel"] = "Bq", ["gray"] = "Gy",
-        ["electronvolt"] = "eV", ["degreeCelsius"] = "°C", ["celsius"] = "°C", ["degree"] = "°",
-        ["minute"] = "min", ["hour"] = "h", ["day"] = "d", ["percent"] = "%", ["radian"] = "rad",
-        ["steradian"] = "sr", ["bar"] = "bar", ["tonne"] = "t", ["dalton"] = "Da", ["molar"] = "M",
-        ["kilo"] = "k", ["mega"] = "M", ["giga"] = "G", ["tera"] = "T", ["milli"] = "m",
-        ["micro"] = "µ", ["nano"] = "n", ["pico"] = "p", ["femto"] = "f", ["centi"] = "c",
-        ["deci"] = "d", ["hecto"] = "h",
-    };
-
     private static readonly Dictionary<string, string> Words = new(StringComparer.Ordinal)
     {
         ["ldots"] = "…", ["dots"] = "…", ["textendash"] = "–", ["textemdash"] = "—",
@@ -198,7 +183,13 @@ public static class ProseLatex
                 return "[" + string.Join(", ", (args.FirstOrDefault() ?? "").Split(',').Select(k => k.Trim())
                     .Select(k => labelNumber?.Invoke("cite:" + k) ?? k)) + "]";
             case "SI" or "qty":
-                return Arg(0).Replace("\\pm", "±").Replace(" ", "") + " " + UnitText(args.Count > 1 ? args[1] : "");
+            {
+                // The number as the Word export always wrote it (\pm read, spaces dropped); the unit from the table the
+                // EPUB shares (SiunitxText), kept off the number except before a plain angle (30°), as siunitx sets it.
+                var number = Arg(0).Replace("\\pm", "±").Replace(" ", "");
+                var unit = UnitText(args.Count > 1 ? args[1] : "");
+                return unit.Length == 0 || SiunitxText.IsAngle(unit) ? number + unit : number + "\u00A0" + unit;
+            }
             case "si" or "unit":
                 return UnitText(args.FirstOrDefault() ?? "");
             case "num":
@@ -281,8 +272,8 @@ public static class ProseLatex
             var a = m.Groups["a"].Value.Trim();
             return m.Groups["c"].Value switch
             {
-                "SI" or "qty" when m.Groups["b"].Success => $"{a}\\,\\mathrm{{{UnitText(m.Groups["b"].Value)}}}",
-                "si" or "unit" => $"\\mathrm{{{UnitText(a)}}}",
+                "SI" or "qty" when m.Groups["b"].Success => $"{a}\\,\\mathrm{{{MathUnitText(m.Groups["b"].Value)}}}",
+                "si" or "unit" => $"\\mathrm{{{MathUnitText(a)}}}",
                 _ => a,
             };
         });
@@ -296,25 +287,11 @@ public static class ProseLatex
         // Unresolved: "??", as the PDF prints it; the raw label ("[fig:nocap]") read as text (MCP-96).
         ?? "??";
 
-    /// <summary><c>\metre\per\second\squared</c> → m/s²; literal units (<c>m/s^2</c>) are kept.</summary>
-    private static string UnitText(string units)
-    {
-        var sb = new StringBuilder();
-        foreach (Match m in Regex.Matches(units, @"\\([A-Za-z]+)|([^\\]+)"))
-        {
-            if (m.Groups[2].Success) { sb.Append(m.Groups[2].Value.Replace("^2", "²").Replace("^3", "³").Replace("~", " ").Trim()); continue; }
-            var n = m.Groups[1].Value;
-            sb.Append(n switch
-            {
-                "per" => "/",
-                "squared" or "square" => "²",
-                "cubed" or "cubic" => "³",
-                "cdot" => "·",
-                _ => Units.TryGetValue(n, out var u) ? u : n,
-            });
-        }
-        return sb.ToString();
-    }
+    /// <summary><c>\metre\per\second\squared</c> → m/s²; literal units (<c>m/s^2</c>) are kept (<see cref="SiunitxText.Units"/>).</summary>
+    private static string UnitText(string units) => SiunitxText.Units(units);
+
+    /// <summary>A unit inside \mathrm for the equation converter: two units kept apart by a thin space (\,).</summary>
+    private static string MathUnitText(string units) => SiunitxText.Units(units, @"\,");
 
     private static int ClosingBrace(string s, int open)
     {

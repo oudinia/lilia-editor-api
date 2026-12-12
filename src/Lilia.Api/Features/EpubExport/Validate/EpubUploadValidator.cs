@@ -176,7 +176,7 @@ public sealed class EpubUploadValidator
                 var copy = Path.Combine(work, "ace-copy.epub");
                 await Task.Run(() => EpubV2Gate.AceCopy(epub, copy, skip), ct);
                 timings["ace-copy"] = aceClock.ElapsedMilliseconds;
-                aceRun = _runner.AceAsync(copy, aceDir, ct);
+                aceRun = _runner.AceWithRetryAsync(copy, aceDir, ct);
             }
             else tools["ace"] = inspection.PackageVersion is null ? "not run (the book's package couldn't be read)" : "not applicable (Ace checks EPUB 3)";
 

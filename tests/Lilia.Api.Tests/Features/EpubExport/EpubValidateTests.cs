@@ -302,6 +302,68 @@ public class EpubValidateTests : IDisposable
         report.Unavailable.Should().Contain("Java").And.Contain("Ace").And.Contain("not found");
     }
 
+    // ---- Ace that writes no report (12 Dec 2026, the tester's 503 "Ace wrote no report", passed on the retry) ----
+
+    // Counts its runs beside itself; fails (no report, exit 1, the reason on stderr) on the runs listed in $FAILS.
+    private string FlakyAce(string fails) => """
+        #!/bin/sh
+        here=$(dirname "$0"); n=$(( $(cat "$here/ace-runs" 2>/dev/null || echo 0) + 1 )); echo $n > "$here/ace-runs"
+        echo "env ACE_TIMEOUT_INITIAL=$ACE_TIMEOUT_INITIAL args $*" >> "$here/ace-seen"
+        case " FAILS " in *" $n "*) echo "error: Timed out after 5000 ms while waiting for the WS endpoint URL to appear in stdout!" >&2; exit 1;; esac
+        """.Replace("FAILS", fails) + "\n" + FakeAce[FakeAce.IndexOf("out=\"\"", StringComparison.Ordinal)..];
+
+    private int AceRuns => int.Parse(File.ReadAllText(Path.Combine(_dir, "ace-runs")).Trim());
+
+    [Fact]
+    public async Task Ace_that_writes_no_report_once_is_run_again_and_its_report_read()
+    {
+        var (validator, _) = Validator(Script("java", FakeEpubCheck), Script("ace", FlakyAce("1")));
+        var report = await validator.ValidateAsync(Upload(validator, Book()), CancellationToken.None);
+
+        AceRuns.Should().Be(2);
+        report.Unavailable.Should().BeNull("the second run wrote its report");
+        report.Findings.Should().ContainSingle(f => f.Tool == "ace" && f.Id == "link-name");
+    }
+
+    [Fact]
+    public async Task Ace_that_writes_no_report_twice_is_said_and_not_run_a_third_time()
+    {
+        var (validator, root) = Validator(Script("java", FakeEpubCheck), Script("ace", FlakyAce("1 2")));
+        var report = await validator.ValidateAsync(Upload(validator, Book()), CancellationToken.None);
+
+        AceRuns.Should().Be(2);
+        report.Passed.Should().BeFalse();
+        report.Unavailable.Should().Be("Not fully checked: Ace wrote no report (exit 1).");
+        Directory.EnumerateFileSystemEntries(root).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Ace_out_of_time_is_not_run_again()
+    {
+        File.WriteAllText(Path.Combine(_dir, "ace-runs"), "0");
+        var ace = Script("ace", "#!/bin/sh\nhere=$(dirname \"$0\"); echo $(( $(cat \"$here/ace-runs\") + 1 )) > \"$here/ace-runs\"\nsleep 30\n");
+        var (validator, _) = Validator(Script("java", FakeEpubCheck), ace, timeoutSeconds: 1);
+        var report = await validator.ValidateAsync(Upload(validator, Book()), CancellationToken.None);
+
+        report.TimedOut.Should().Be("ace");
+        AceRuns.Should().Be(1, "the same book would run out of time again");
+    }
+
+    [Fact]
+    public async Task Ace_gets_time_to_start_its_browser_and_is_not_silenced()
+    {
+        var (validator, _) = Validator(Script("java", FakeEpubCheck), Script("ace", FlakyAce("")));
+        await validator.ValidateAsync(Upload(validator, Book()), CancellationToken.None);
+
+        var seen = File.ReadAllText(Path.Combine(_dir, "ace-seen")).Trim();
+        seen.Should().StartWith("env ACE_TIMEOUT_INITIAL=30000 args -f -o ", "Ace's own 5 s for Chromium to start is too short beside EPUBCheck");
+        seen.Should().NotContain(" -s ", "its reason for failing goes to its output, where the run keeps it");
+    }
+
+    [Fact]
+    public void A_checkers_output_is_logged_on_one_line_without_colours() =>
+        EpubCheckRunner.Tail("\u001b[32minfo\u001b[39m:    Parsing EPUB\n\u001b[31merror\u001b[39m: Timed out\n").Should().Be("info:    Parsing EPUB | error: Timed out");
+
     // ---- The cap's command line ----
 
     [Fact]
