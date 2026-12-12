@@ -54,3 +54,43 @@ public static class EpubV2SvgMinify
         return svg;
     }
 }
+
+/// <summary>
+/// A drawn picture's white paper (12 Dec 2026, Hassan's retest): TikZ and raw-LaTeX pictures are black lines on a
+/// transparent page, and vanished in a reader's dark theme. The stylesheet gives <c>img.drawn</c> a white background;
+/// readers that ignore a background on an image get it from the picture itself: a white <c>rect</c> as the SVG's first
+/// child, the size of its <c>viewBox</c> (or the whole picture without one). Nothing else in the picture changes, and its
+/// alt text is the <c>img</c>'s, untouched.
+/// </summary>
+public static class EpubV2SvgPaper
+{
+    private static readonly Regex SvgOpen = new(@"<svg\b[^>]*>", RegexOptions.Compiled);
+    private static readonly Regex ViewBox = new(
+        @"\sviewBox\s*=\s*[""']\s*(?<x>-?[\d.]+(?:e-?\d+)?)[\s,]+(?<y>-?[\d.]+(?:e-?\d+)?)[\s,]+(?<w>[\d.]+(?:e-?\d+)?)[\s,]+(?<h>[\d.]+(?:e-?\d+)?)\s*[""']",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>The class that marks the paper, so a picture is never given two (a class: SVG 1.1, which EPUBCheck reads
+    /// a picture by, has no data- attributes).</summary>
+    public const string Marker = "class=\"lilia-paper\"";
+
+    public static byte[] White(byte[] svg)
+    {
+        var text = Encoding.UTF8.GetString(svg);
+        var white = White(text);
+        return ReferenceEquals(white, text) ? svg : Encoding.UTF8.GetBytes(white);
+    }
+
+    public static string White(string svg)
+    {
+        if (svg.Contains(Marker, StringComparison.Ordinal)) return svg;
+        var open = SvgOpen.Match(svg);
+        // Not an SVG, or an empty one (<svg … />): nothing to put paper under.
+        if (!open.Success || open.Value.EndsWith("/>", StringComparison.Ordinal)) return svg;
+        var box = ViewBox.Match(open.Value);
+        var rect = box.Success
+            ? $"<rect {Marker} x=\"{box.Groups["x"].Value}\" y=\"{box.Groups["y"].Value}\" width=\"{box.Groups["w"].Value}\" height=\"{box.Groups["h"].Value}\" fill=\"#fff\"/>"
+            : $"<rect {Marker} width=\"100%\" height=\"100%\" fill=\"#fff\"/>";
+        var at = open.Index + open.Length;
+        return string.Concat(svg.AsSpan(0, at), rect, svg.AsSpan(at));
+    }
+}

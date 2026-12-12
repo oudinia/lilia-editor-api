@@ -154,6 +154,18 @@ public static class EpubV2Fixtures
         ("bibliography", J(new { text = ScienceReferences, title = "References" })),
     };
 
+    /// <summary>Hassan's retest (12 Dec 2026), his Prism sample shortened: a French paper whose author line holds the
+    /// affiliation, no date unless given, a TikZ figure, a table and a bibliography block with the editor's default title.</summary>
+    public static List<(string, string)> PrismFrench(object? date = null) => new()
+    {
+        ("title", J(new { title = "Diffusion de la chaleur", author = @"A. Researcher\\Department of Physics \and B. Autre\thanks{Merci.}", date })),
+        ("heading", J(new { text = "Introduction", level = 1 })),
+        ("paragraph", J(new { text = @"La chaleur se diffuse~\cite{knuth84}, comme le montre la figure." })),
+        ("figure", J(new { kind = "tikz", source = @"\begin{tikzpicture}\draw (0,0) -- (1,1);\end{tikzpicture}", caption = "Une droite", alt = "Une droite en diagonale" })),
+        ("table", J(new { headers = new[] { "Pas", "Erreur" }, rows = new[] { new[] { "0,1", "4,3" } }, caption = "Erreurs" })),
+        ("bibliography", J(new { title = "References" })),
+    };
+
     public static List<BibliographyEntry> Entries() => new()
     {
         new() { CiteKey = "knuth84", EntryType = "book", Data = JsonDocument.Parse(J(new { author = "Donald E. Knuth", title = "The {\\TeX}book", publisher = "Addison-Wesley", year = "1984" })) },

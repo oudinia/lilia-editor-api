@@ -52,6 +52,8 @@ public class EpubV2ValidationTests : IntegrationTestBase
         { "tags", "3.4" }, { "tags", "3.0" }, { "tags", "2.0.1" },
         // The tester's science document (12 Dec 2026): references read through the inline reader, list numbers hidden.
         { "science", "3.4" }, { "science", "2.0.1" },
+        // Hassan's retest (12 Dec 2026): a drawn picture on white paper in its SVG, dc:date always, dc:creator a name.
+        { "prism-fr", "3.4" }, { "prism-fr", "2.0.1" },
     };
 
     private async Task<string> WriteSampleAsync(string sample, string version) => (await ExportSampleAsync(sample, version)).Path;
@@ -70,6 +72,7 @@ public class EpubV2ValidationTests : IntegrationTestBase
             "arabic" => new InMemoryEpubSource(EpubV2Fixtures.Doc("كتاب", "auto"), EpubV2Fixtures.Arabic()),
             "pictures" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Pictures and Tables"), EpubV2Fixtures.PicturesAndTables()),
             "science" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Damped oscillations"), EpubV2Fixtures.Science()),
+            "prism-fr" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Diffusion de la chaleur", "fr"), EpubV2Fixtures.PrismFrench(), EpubV2Fixtures.Entries()),
             "known-bad" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Known bad cases"), EpubV2Fixtures.KnownBad()),
             "precision" => new InMemoryEpubSource(EpubV2Fixtures.PrecisionDoc(), EpubV2Fixtures.Precision(), EpubV2Fixtures.Entries()),
             "katex" => new InMemoryEpubSource(EpubV2Fixtures.Doc("KaTeX environments"), EpubV2Fixtures.KatexSample()),

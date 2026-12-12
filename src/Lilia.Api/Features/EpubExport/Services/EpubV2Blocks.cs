@@ -929,14 +929,27 @@ public static class EpubV2BlockWriters
     {
         var s = ctx.OpenRow(id: SelfId);
         var h = ctx.OpenNamed("h2");
-        var title = ctx.Str("title");
-        ctx.Out.Append(EpubV2Xml.Text(string.IsNullOrWhiteSpace(title) ? ctx.Names.References : title));
+        ctx.Out.Append(EpubV2Xml.Text(BibliographyTitle(ctx.Str("title"), ctx.Names)));
         ctx.Close(h);
         // The entries are the document's (its bibliography table and the block's own lines), written by the assembler.
         ctx.Out.Append(EpubV2Tokens.T("bib"));
         ctx.Close(s);
         return Task.CompletedTask;
     }
+
+    /// <summary>
+    /// The references' heading (12 Dec 2026, Hassan's retest): a French book's read "References" while its Contents page read
+    /// "Références". The block's stored title is the editor's or the importer's default, "References", whatever the
+    /// document's language; a stock title in any language is the document's own word, as the Contents page, the PDF
+    /// (babel's \refname) and the Word export print it. A title of the author's own ("Works Cited") is kept.
+    /// </summary>
+    internal static string BibliographyTitle(string? title, LanguageNames names) =>
+        string.IsNullOrWhiteSpace(title) || StockReferenceTitles.Contains(title.Trim()) ? names.References : title.Trim();
+
+    private static readonly HashSet<string> StockReferenceTitles = new(
+        DocumentLanguage.NamesByLanguage.Values.Select(n => n.References)
+            .Concat(new[] { LanguageNames.English.References, "Bibliography", "Bibliographie", "Bibliografía", "Bibliografia", "Literaturverzeichnis", "Référence", "Reference" }),
+        StringComparer.OrdinalIgnoreCase);
 
     private static async Task Note(EpubV2BlockContext ctx)
     {
@@ -1064,8 +1077,9 @@ public sealed class EpubV2BlockRenderer
     /// 2026-12-12.1 (the tester's French EPUB): siunitx units from the table the Word export shares (\celsius as °C, not
     /// "celsius"), numbers and angles as siunitx sets them, and degrees in formulas as the degree sign.
     /// 2026-12-12.2 (the tester's science EPUB): accents ({\"U}ber, \c{c}), LaTeX's letter commands (\ss, \o) and \newblock
-    /// read as text; the references written through this reader.</summary>
-    public const string WriterVersion = "2026-12-12.2";
+    /// read as text; the references written through this reader.
+    /// 2026-12-12.3 (Hassan's retest): the references' stock heading ("References") in the document's language.</summary>
+    public const string WriterVersion = "2026-12-12.3";
 
     private readonly EpubV2Catalog _catalog;
     private readonly EpubV2Target _target;
