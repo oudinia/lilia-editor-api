@@ -68,6 +68,8 @@ public sealed class AdminCredits(IDbContextFactory<LiliaDbContext> factory, Time
         new("import.perUnit", "LaTeX or Word import: points per unit", "Points per action", true, NotOnPlan, Quarters: true),
         new("import.unitBlocks", "LaTeX or Word import: blocks per unit", "Points per action", true, null, Min: 1),
         new("import.ocr", "PDF or image import (OCR)", "Points per action", true, NotOnPlan, Quarters: true),
+        // The connector's EPUB check, validate_epub (12 Dec 2026; test copy only for now): empty, it costs the plan's check price.
+        new("epub.validate", "EPUB check (empty: the compile or check price)", "Points per action", true, NotOnPlan, Quarters: true),
     ];
 
     private static readonly Dictionary<string, CreditField> ByKey = Fields.ToDictionary(f => f.Key, StringComparer.Ordinal);

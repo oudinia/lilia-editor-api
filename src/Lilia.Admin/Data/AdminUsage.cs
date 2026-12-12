@@ -410,6 +410,8 @@ public sealed class AdminUsage(IDbContextFactory<LiliaDbContext> factory, TimePr
         }
         // The accessible PDF a plan doesn't price costs its PDF export (ConnectorCredits.AccessiblePdfKey, 11 Dec 2026).
         if (action == "export.pdf.accessible") return Price(slug, caps, "export.pdf");
+        // The EPUB check a plan doesn't price costs its compile or check (ConnectorCredits.EpubValidateKey, 12 Dec 2026).
+        if (action == "epub.validate") return Price(slug, caps, "check");
         return (slug == "free" ? FreePrices : PaidPrices).GetValueOrDefault(action);
     }
 

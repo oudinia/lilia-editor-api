@@ -790,8 +790,9 @@ public sealed class ConnectorAllowance(
     }
 
     /// <summary>
-    /// A reply whose JSON says <c>"status": "preparing"</c> (export_document's accessible PDF still compiling, 11 Dec 2026):
-    /// the work isn't done, so the call isn't counted; the one that finds it done is.
+    /// A reply whose JSON says <c>"status": "preparing"</c> (export_document's accessible PDF still compiling, 11 Dec 2026)
+    /// or <c>"busy"</c> (validate_epub's check slot taken, 12 Dec 2026): the work isn't done, so the call isn't counted;
+    /// the one that does it is.
     /// </summary>
     internal static bool Pending(CallToolResult result)
     {
@@ -801,7 +802,7 @@ public sealed class ConnectorAllowance(
             using var json = JsonDocument.Parse(text);
             return json.RootElement.ValueKind == JsonValueKind.Object
                 && json.RootElement.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String
-                && status.GetString() == "preparing";
+                && status.GetString() is "preparing" or "busy";
         }
         catch (JsonException) { return false; }
     }

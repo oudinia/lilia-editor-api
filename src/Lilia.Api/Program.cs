@@ -943,6 +943,8 @@ builder.Services.AddMcpServer(o =>
     .WithTools<Lilia.Api.Mcp.LiliaMcpBulkImportTools>()
     // whoami: the token's own account, plan and allowance (22 Nov 2026, launch-bot #269).
     .WithTools<Lilia.Api.Mcp.LiliaMcpAccountTools>()
+    // validate_epub (12 Dec 2026, the EPUB validator): listed and callable only with Features:EpubValidate on (filters below).
+    .WithTools<Lilia.Api.Mcp.LiliaMcpEpubTools>()
     .WithPrompts<Lilia.Api.Mcp.LiliaMcpPrompts>()
     // Free's daily connector allowance (5 Nov 2026): a refused call is a tool error the assistant reads out.
     // The client's name from initialize, for the tool-list step (the server is stateless; 1 Dec 2026).
@@ -950,6 +952,8 @@ builder.Services.AddMcpServer(o =>
     .WithRequestFilters(f => f
         // Each call as a step of the person's journey (30 Nov 2026): first, so it sees refused calls too.
         .AddCallToolFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.Filter)
+        // validate_epub while Features:EpubValidate is off: an unknown tool, before anything is counted.
+        .AddCallToolFilter(Lilia.Api.Mcp.LiliaMcpEpubTools.Filters.CallTool)
         .AddCallToolFilter(Lilia.Api.Mcp.ConnectorAllowance.Filter)
         // The tool and prompt lists an app loaded, once per visit (1 Dec 2026, Features/Steps).
         .AddListToolsFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.ListToolsFilter)
@@ -957,7 +961,8 @@ builder.Services.AddMcpServer(o =>
         // Which Lilia prompt an app opened, by name only (10 Dec 2026, the admin's connector insights).
         .AddGetPromptFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.GetPromptFilter)
         // The published schema of set_document_settings.settings says "type": "object" (api#700, directory tool check).
-        .AddListToolsFilter(Lilia.Api.Mcp.McpToolSchemaFixes.Filter));
+        .AddListToolsFilter(Lilia.Api.Mcp.McpToolSchemaFixes.Filter)
+        .AddListToolsFilter(Lilia.Api.Mcp.LiliaMcpEpubTools.Filters.ListTools));
 builder.Services.AddScoped<Lilia.Api.Mcp.ConnectorAllowance>();
 builder.Services.AddMemoryCache();
 builder.Services.AddSingleton<Lilia.Api.Mcp.ConnectorTransfers>();
