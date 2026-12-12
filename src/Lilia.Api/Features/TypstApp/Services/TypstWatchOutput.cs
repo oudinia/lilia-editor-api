@@ -84,8 +84,10 @@ public sealed class TypstWatchOutput
     {
         var m = Located.Match(line);
         if (m.Success)
+            // Typst's short format counts columns from 0 (lines from 1); the editor shows both from 1 (12 Dec 2026,
+            // Siddik's test: an "@" at character 73 was reported as column 72).
             return new TypstRawDiagnostic(m.Groups["file"].Value, int.Parse(m.Groups["line"].Value),
-                int.Parse(m.Groups["col"].Value), m.Groups["sev"].Value, m.Groups["msg"].Value);
+                int.Parse(m.Groups["col"].Value) + 1, m.Groups["sev"].Value, m.Groups["msg"].Value);
         m = Unlocated.Match(line);
         return m.Success ? new TypstRawDiagnostic(null, 0, 0, m.Groups["sev"].Value, m.Groups["msg"].Value) : null;
     }

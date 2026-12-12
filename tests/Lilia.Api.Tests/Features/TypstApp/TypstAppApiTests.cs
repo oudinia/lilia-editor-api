@@ -128,7 +128,7 @@ public class TypstAppApiTests : IntegrationTestBase
         blocks.Select(b => b.Id).Should().Equal(atTop.Id, start[0].Id, eq.Id, start[1].Id);
 
         var typ = await client.GetStringAsync($"/api/typst/documents/{id}/typ");
-        typ.Should().Be($"The top.\n\n= T\n\n$ x^2 $\n\n{start[1].Source}\n");
+        typ.Should().Be($"{Lilia.Api.Features.TypstApp.Services.TypstDocumentStore.DefaultSetup}\n\nThe top.\n\n= T\n\n$ x^2 $\n\n{start[1].Source}\n");
 
         (await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks", new { kind = "nonsense" }))
             .StatusCode.Should().Be(HttpStatusCode.BadRequest);

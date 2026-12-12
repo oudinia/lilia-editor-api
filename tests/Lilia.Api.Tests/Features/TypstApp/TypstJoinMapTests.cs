@@ -121,8 +121,8 @@ public class TypstJoinMapTests
             TypstWatchOutput.ParseDiagnostic("error: failed to load something")!,
         };
         TypstWatchOutput.Place(raw, map).Should().Equal(
-            new Lilia.Api.Features.TypstApp.Contracts.TypstDiagnostic(B, 2, 8, "error", "unknown variable: foo"),
-            new Lilia.Api.Features.TypstApp.Contracts.TypstDiagnostic(C, 2, 2, "warning", "unknown font family: nosuchfont"),
+            new Lilia.Api.Features.TypstApp.Contracts.TypstDiagnostic(B, 2, 9, "error", "unknown variable: foo"),
+            new Lilia.Api.Features.TypstApp.Contracts.TypstDiagnostic(C, 2, 3, "warning", "unknown font family: nosuchfont"),
             new Lilia.Api.Features.TypstApp.Contracts.TypstDiagnostic(null, 0, 0, "error", "failed to load something"));
     }
 }
