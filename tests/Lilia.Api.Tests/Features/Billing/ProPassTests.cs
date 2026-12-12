@@ -51,8 +51,12 @@ public class ProPassTests : IntegrationTestBase, IDisposable
         }
     }
 
+    /// <summary>One host per setting, kept for the class: each host is a whole API (CI's memory, 13 Dec 2026).</summary>
+    private readonly Dictionary<(bool, bool), WebApplicationFactory<Program>> _hosts = [];
+
     private WebApplicationFactory<Program> Factory(bool promotionPrice = true, bool configured = true)
     {
+        if (_hosts.TryGetValue((promotionPrice, configured), out var known)) return known;
         var factory = Fixture.Factory.WithWebHostBuilder(b =>
         {
             b.ConfigureTestServices(s =>
@@ -71,6 +75,7 @@ public class ProPassTests : IntegrationTestBase, IDisposable
             b.UseSetting("Entitlements:Enforce", "true");
         });
         _factories.Add(factory);
+        _hosts[(promotionPrice, configured)] = factory;
         return factory;
     }
 
