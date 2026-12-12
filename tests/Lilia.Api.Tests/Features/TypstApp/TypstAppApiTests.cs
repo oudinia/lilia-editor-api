@@ -118,15 +118,17 @@ public class TypstAppApiTests : IntegrationTestBase
             new { afterBlockId = start[0].Id, kind = "equation", source = "$ x^2 $" });
         between.StatusCode.Should().Be(HttpStatusCode.OK);
         var eq = (await between.Content.ReadFromJsonAsync<TypstBlockDto>(Json))!;
-        var atEnd = (await (await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks", new { source = "The end." }))
+        // No afterBlockId: the block goes first.
+        var atTop = (await (await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks", new { source = "The top." }))
             .Content.ReadFromJsonAsync<TypstBlockDto>(Json))!;
-        atEnd.Kind.Should().Be("paragraph");
+        atTop.Kind.Should().Be("paragraph");
+        atTop.Rev.Should().Be(1);
 
         var blocks = (await client.GetFromJsonAsync<TypstDocumentDto>($"/api/typst/documents/{id}", Json))!.Blocks;
-        blocks.Select(b => b.Id).Should().Equal(start[0].Id, eq.Id, start[1].Id, atEnd.Id);
+        blocks.Select(b => b.Id).Should().Equal(atTop.Id, start[0].Id, eq.Id, start[1].Id);
 
         var typ = await client.GetStringAsync($"/api/typst/documents/{id}/typ");
-        typ.Should().Be($"= T\n\n$ x^2 $\n\n{start[1].Source}\n\nThe end.\n");
+        typ.Should().Be($"The top.\n\n= T\n\n$ x^2 $\n\n{start[1].Source}\n");
 
         (await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks", new { kind = "nonsense" }))
             .StatusCode.Should().Be(HttpStatusCode.BadRequest);

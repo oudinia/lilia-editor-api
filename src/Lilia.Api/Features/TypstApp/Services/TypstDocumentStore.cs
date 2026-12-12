@@ -88,7 +88,7 @@ public sealed class TypstDocumentStore
         return new TypstDocumentDto(docId, title, blocks.Select(ToDto).ToList());
     }
 
-    /// <summary>A new block after <paramref name="afterBlockId"/> (null: at the end). Null when that block isn't in the document.</summary>
+    /// <summary>A new block after <paramref name="afterBlockId"/> (null: first). Null when that block isn't in the document.</summary>
     public async Task<TypstBlockDto?> AddBlockAsync(Guid docId, Guid? afterBlockId, string kind, string source, string userId, CancellationToken ct = default)
     {
         var keys = (await OrderedBlocksAsync(docId, ct)).Select(b => (b.Id, b.SortKey)).ToList();
@@ -109,8 +109,9 @@ public sealed class TypstDocumentStore
         }
         else
         {
-            before = keys.Count > 0 ? keys[^1].SortKey : null;
-            after = null;
+            // No block named: the new block goes first (what the web half sends for "insert at the top").
+            before = null;
+            after = keys.Count > 0 ? keys[0].SortKey : null;
         }
         var block = NewBlock(docId, FractionalKey.Between(before, after), kind, source, userId, DateTime.UtcNow);
         _db.TypstBlocks.Add(block);

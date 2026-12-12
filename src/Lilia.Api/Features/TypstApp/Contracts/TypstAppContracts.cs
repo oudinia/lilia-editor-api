@@ -27,7 +27,7 @@ public sealed record TypstBlockDto(Guid Id, string Kind, string Source, int Rev,
 
 public sealed record TypstDocumentDto(Guid Id, string Title, IReadOnlyList<TypstBlockDto> Blocks);
 
-/// <summary><c>afterBlockId</c> null or absent: the block goes at the end. <c>kind</c> absent: paragraph.</summary>
+/// <summary><c>afterBlockId</c> null or absent: the block goes first. <c>kind</c> absent: paragraph.</summary>
 public sealed record CreateTypstBlockRequest(Guid? AfterBlockId, string? Kind, string? Source);
 
 // ---- Hub (/hubs/typst), server to client ----------------------------------------------------------------------
