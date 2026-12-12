@@ -257,6 +257,29 @@ public class EpubV2ValidationTests : IntegrationTestBase
             .And.Contain(w => w.StartsWith("table \"Visits\": column 1 has no header"));
     }
 
+    /// <summary>12 Dec 2026: the conformance claim written after a passed check keeps the book valid (EPUBCheck reads the
+    /// a11y and dcterms properties), and the zip still starts with a stored <c>mimetype</c>.</summary>
+    [Fact]
+    public async Task A_book_with_the_conformance_claim_is_still_valid()
+    {
+        var java = Tool("LILIA_JAVA", Path.Combine(Home, ".local/opt/jre/bin/java"));
+        var jar = Tool("LILIA_EPUBCHECK_JAR", Path.Combine(Home, ".local/opt/epubcheck-5.4.0/epubcheck.jar"));
+        var epub = await WriteSampleAsync("academic", "3.4");
+        var claimed = Path.Combine(OutDir, "academic-epub-3.4-claimed.epub");
+        File.Copy(epub, claimed, overwrite: true);
+        EpubV2Conformance.Claim(claimed, "Lilia automated check (EPUBCheck 5.4.0, DAISY Ace 1.4.6)");
+
+        EpubV2Fixtures.Entry(await File.ReadAllBytesAsync(claimed), "EPUB/package.opf")
+            .Should().Contain($"<meta property=\"dcterms:conformsTo\">{EpubV2Conformance.ConformsTo}</meta>");
+        var json = Path.ChangeExtension(claimed, ".epubcheck.json");
+        var (code, output) = await RunAsync(java, "-jar", jar, claimed, "--json", json, "-u");
+        _out.WriteLine(output);
+        using var report = JsonDocument.Parse(await File.ReadAllTextAsync(json));
+        report.RootElement.GetProperty("messages").EnumerateArray()
+            .Select(m => $"{m.GetProperty("severity").GetString()} {m.GetProperty("ID").GetString()} {m.GetProperty("message").GetString()}")
+            .Should().BeEmpty("EPUBCheck 5.4.0 accepts the claimed book with no message (exit {0})", code);
+    }
+
     private static string Tool(string env, string fallback)
     {
         var path = Environment.GetEnvironmentVariable(env) is { Length: > 0 } p ? p : fallback;

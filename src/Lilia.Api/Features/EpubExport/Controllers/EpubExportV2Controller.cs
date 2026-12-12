@@ -199,6 +199,13 @@ public sealed class EpubExportV2Controller : ControllerBase
                         },
                     };
                 }
+                // 12 Dec 2026 (the accessible-maths audit): a book that passed the full check says so in its metadata,
+                // the conformance claim the European Accessibility Act expects (EpubV2Conformance says when, and what).
+                if (EpubV2Conformance.CanClaim(report, target.IsEpub2))
+                {
+                    EpubV2Conformance.Claim(path, EpubV2Conformance.CertifiedBy(report.Tools));
+                    headers["X-Lilia-Epub-Conforms-To"] = EpubV2Conformance.ConformsTo;
+                }
                 headers["X-Lilia-Epub-Check"] = "passed";
                 headers["X-Lilia-Epub-Check-Warnings"] = report.Warnings.ToString();
                 headers["X-Lilia-Epub-Check-Tools"] = string.Join("; ", report.Tools.Select(t => $"{t.Key}={t.Value}"));
