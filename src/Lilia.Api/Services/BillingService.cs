@@ -675,8 +675,23 @@ public class BillingService : IBillingService
             return;
         }
 
-        // One UserPlan row per user, updated in place.
-        var userPlan = await _db.UserPlans.FirstOrDefaultAsync(up => up.UserId == userId, ct);
+        // One UserPlan row per user, updated in place: the subscription's own row first. Since 12 Dec 2026 an account
+        // may hold a 12-month pass (ExternalRef cs_…): a subscription's late events (a cancelled monthly Pro ending after
+        // a pass was bought) must not overwrite it, so a running pass is left alone and the event only logged.
+        var userPlan = await _db.UserPlans.FirstOrDefaultAsync(up => up.UserId == userId && up.ExternalRef == sub.Id, ct);
+        if (userPlan is null)
+        {
+            var now = DateTime.UtcNow;
+            if (await _db.UserPlans.AnyAsync(up => up.UserId == userId && up.Status == "active" && up.EndsAt > now
+                    && up.ExternalRef != null && up.ExternalRef.StartsWith("cs_"), ct))
+            {
+                _logger.LogWarning("Stripe subscription {SubId}: {UserId} holds a running 12-month pass; the subscription event is not applied",
+                    sub.Id, userId);
+                return;
+            }
+            userPlan = await _db.UserPlans.OrderByDescending(up => up.Status == "active").ThenByDescending(up => up.UpdatedAt)
+                .FirstOrDefaultAsync(up => up.UserId == userId, ct);
+        }
         if (userPlan is null)
         {
             userPlan = new UserPlan { Id = Guid.NewGuid(), UserId = userId, StartedAt = DateTime.UtcNow };

@@ -11,6 +11,16 @@ namespace Lilia.Infrastructure.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            // The admin console's promotion windows are recorded in admin_actions (12 Dec 2026).
+            migrationBuilder.DropCheckConstraint(
+                name: "ck_admin_action_action",
+                table: "admin_actions");
+
+            migrationBuilder.AddCheckConstraint(
+                name: "ck_admin_action_action",
+                table: "admin_actions",
+                sql: "action IN ('grant_credits','set_plan','suspend','unsuspend','resend_verification','feedback_status','two_step_off','operation_weight','account_mark','watchlist_ok','plan_credits','promotion_add','promotion_change','promotion_end','promotion_remove')");
+
             migrationBuilder.AddColumn<int>(
                 name: "ai_credits_per_month",
                 table: "user_plans",
@@ -106,6 +116,15 @@ namespace Lilia.Infrastructure.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropCheckConstraint(
+                name: "ck_admin_action_action",
+                table: "admin_actions");
+
+            migrationBuilder.AddCheckConstraint(
+                name: "ck_admin_action_action",
+                table: "admin_actions",
+                sql: "action IN ('grant_credits','set_plan','suspend','unsuspend','resend_verification','feedback_status','two_step_off','operation_weight','account_mark','watchlist_ok','plan_credits')");
+
             migrationBuilder.DropTable(
                 name: "pro_passes");
 

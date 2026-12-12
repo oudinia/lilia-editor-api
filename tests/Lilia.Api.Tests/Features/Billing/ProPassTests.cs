@@ -418,6 +418,45 @@ public class ProPassTests : IntegrationTestBase, IDisposable
             .GetInt64().Should().Be(8900, "no promotion price is configured on this server");
     }
 
+    [Fact]
+    public async Task A_cancelled_monthly_subscriptions_late_events_never_overwrite_a_running_pass()
+    {
+        var user = NewId("latesub");
+        await SeedUserAsync(user);
+        await using (var db = CreateDbContext())
+            await db.Plans.Where(p => p.Slug == "pro").ExecuteUpdateAsync(s => s.SetProperty(p => p.StripeMonthlyPriceId, "price_pro_monthly_test"));
+        var stripe = Factory().CreateClient();
+        var session = "cs_test_" + Guid.NewGuid().ToString("N");
+        await SendAsync(stripe, Event(session, user));
+        var before = await ActiveRowAsync(user);
+
+        // The monthly Pro this account cancelled before buying the pass ends now: Stripe says so.
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var subscriptionEvent = JsonSerializer.Serialize(new
+        {
+            id = "evt_" + Guid.NewGuid().ToString("N"), @object = "event", api_version = StripeConfiguration.ApiVersion, created = now,
+            type = "customer.subscription.updated",
+            data = new
+            {
+                @object = new
+                {
+                    id = "sub_test_" + Guid.NewGuid().ToString("N"), @object = "subscription", status = "canceled", cancel_at_period_end = false,
+                    customer = "cus_test_pass", metadata = new Dictionary<string, string> { ["user_id"] = user },
+                    items = new
+                    {
+                        @object = "list",
+                        data = new[] { new { id = "si_test", @object = "subscription_item", current_period_start = now - 86400, current_period_end = now,
+                            price = new { id = "price_pro_monthly_test", @object = "price" } } },
+                    },
+                },
+            },
+        });
+        (await SendAsync(stripe, subscriptionEvent)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var after = await ActiveRowAsync(user);
+        (after.Id, after.ExternalRef, after.EndsAt).Should().Be((before.Id, session, before.EndsAt));
+    }
+
     // ── Refusals ──────────────────────────────────────────────────────
 
     [Fact]
