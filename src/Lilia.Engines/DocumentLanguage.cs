@@ -74,6 +74,14 @@ public static class DocumentLanguage
             // \textit) in Arabic prints in Amiri Bold, as Arabic typography emphasises (Oussama, 18 Nov 2026: "yes for bold arabic";
             // a slanted Amiri leaned against the reading direction). Latin text keeps its italics.
             Fonts: @"\babelfont[arabic]{rm}[BoldFont=Amiri-Bold.ttf,ItalicFont=Amiri-Bold.ttf,BoldItalicFont=Amiri-Bold.ttf]{Amiri-Regular.ttf}"),
+        // Persian (12 Dec 2026, the accessible-maths audit: "fa" was saved as "auto", so a Persian document printed as Arabic,
+        // lang=ar in the PDF and EPUB and the Arabic month names). Babel's own .ini, right to left like Arabic. Amiri is
+        // the face: it carries the Persian letters (پ چ ژ گ ی ک) and is the only Arabic-script face TeX Live and this server
+        // have (no Vazirmatn or XB Niloofar); emphasis in bold, as in Arabic. Babel's figure word is spelt with the Arabic
+        // kaf (شكل): the Persian one (شکل) here, the same letters on the page, the right ones for search and screen readers.
+        new LanguageSpec("fa", "persian", LatexEngine.Lualatex, Provide: true, Rtl: true,
+            Setup: @"\setlocalecaption{persian}{figure}{شکل}",
+            Fonts: @"\babelfont[persian]{rm}[BoldFont=Amiri-Bold.ttf,ItalicFont=Amiri-Bold.ttf,BoldItalicFont=Amiri-Bold.ttf]{Amiri-Regular.ttf}"),
         new LanguageSpec("he", "hebrew", LatexEngine.Lualatex, Provide: true, Rtl: true,
             Fonts: @"\babelfont[hebrew]{rm}[BoldFont=FreeSerifBold.otf,ItalicFont=FreeSerifItalic.otf]{FreeSerif.otf}"),
         new LanguageSpec("zh", "chinese", LatexEngine.Xelatex, Provide: true, Cjk: true),
@@ -112,7 +120,7 @@ public static class DocumentLanguage
     /// <summary>The script a language is written in, as far as typesetting cares.</summary>
     public static string Script(string code) => code switch
     {
-        "ar" => "arabic",
+        "ar" or "fa" => "arabic",
         "he" => "hebrew",
         "zh" or "ja" or "ko" => "cjk-" + code,
         "ru" => "cyrillic",
@@ -262,6 +270,7 @@ public static class DocumentLanguage
         ["ru"] = new Dictionary<string, string> { ["theorem"] = "Теорема", ["lemma"] = "Лемма", ["proposition"] = "Предложение", ["corollary"] = "Следствие", ["definition"] = "Определение", ["example"] = "Пример", ["remark"] = "Замечание", ["claim"] = "Утверждение", ["assumption"] = "Предположение", ["axiom"] = "Аксиома", ["conjecture"] = "Гипотеза", ["hypothesis"] = "Гипотеза", ["exercise"] = "Упражнение", ["problem"] = "Задача", ["question"] = "Вопрос", ["observation"] = "Наблюдение", ["fact"] = "Факт", ["notation"] = "Обозначение", ["property"] = "Свойство" },
         ["el"] = new Dictionary<string, string> { ["theorem"] = "Θεώρημα", ["lemma"] = "Λήμμα", ["proposition"] = "Πρόταση", ["corollary"] = "Πόρισμα", ["definition"] = "Ορισμός", ["example"] = "Παράδειγμα", ["remark"] = "Παρατήρηση", ["claim"] = "Ισχυρισμός", ["assumption"] = "Υπόθεση", ["axiom"] = "Αξίωμα", ["conjecture"] = "Εικασία", ["hypothesis"] = "Υπόθεση", ["exercise"] = "Άσκηση", ["problem"] = "Πρόβλημα", ["question"] = "Ερώτηση", ["observation"] = "Παρατήρηση", ["fact"] = "Γεγονός", ["notation"] = "Συμβολισμός", ["property"] = "Ιδιότητα" },
         ["ar"] = new Dictionary<string, string> { ["theorem"] = "مبرهنة", ["lemma"] = "تمهيدية", ["proposition"] = "قضية", ["corollary"] = "نتيجة", ["definition"] = "تعريف", ["example"] = "مثال", ["remark"] = "ملاحظة", ["claim"] = "ادعاء", ["assumption"] = "افتراض", ["axiom"] = "مسلّمة", ["conjecture"] = "حدسية", ["hypothesis"] = "فرضية", ["exercise"] = "تمرين", ["problem"] = "مسألة", ["question"] = "سؤال", ["observation"] = "ملاحظة", ["fact"] = "حقيقة", ["notation"] = "ترميز", ["property"] = "خاصية" },
+        ["fa"] = new Dictionary<string, string> { ["theorem"] = "قضیه", ["lemma"] = "لم", ["proposition"] = "گزاره", ["corollary"] = "نتیجه", ["definition"] = "تعریف", ["example"] = "مثال", ["remark"] = "تذکر", ["claim"] = "ادعا", ["assumption"] = "فرض", ["axiom"] = "اصل موضوع", ["conjecture"] = "حدس", ["hypothesis"] = "فرضیه", ["exercise"] = "تمرین", ["problem"] = "مسئله", ["question"] = "پرسش", ["observation"] = "مشاهده", ["fact"] = "واقعیت", ["notation"] = "نمادگذاری", ["property"] = "ویژگی" },
         ["he"] = new Dictionary<string, string> { ["theorem"] = "משפט", ["lemma"] = "למה", ["proposition"] = "טענה", ["corollary"] = "מסקנה", ["definition"] = "הגדרה", ["example"] = "דוגמה", ["remark"] = "הערה", ["claim"] = "טענה", ["assumption"] = "הנחה", ["axiom"] = "אקסיומה", ["conjecture"] = "השערה", ["hypothesis"] = "השערה", ["exercise"] = "תרגיל", ["problem"] = "בעיה", ["question"] = "שאלה", ["observation"] = "תצפית", ["fact"] = "עובדה", ["notation"] = "סימון", ["property"] = "תכונה" },
         ["zh"] = new Dictionary<string, string> { ["theorem"] = "定理", ["lemma"] = "引理", ["proposition"] = "命题", ["corollary"] = "推论", ["definition"] = "定义", ["example"] = "例", ["remark"] = "注", ["claim"] = "断言", ["assumption"] = "假设", ["axiom"] = "公理", ["conjecture"] = "猜想", ["hypothesis"] = "假说", ["exercise"] = "练习", ["problem"] = "问题", ["question"] = "提问", ["observation"] = "观察", ["fact"] = "事实", ["notation"] = "记号", ["property"] = "性质" },
         ["ja"] = new Dictionary<string, string> { ["theorem"] = "定理", ["lemma"] = "補題", ["proposition"] = "命題", ["corollary"] = "系", ["definition"] = "定義", ["example"] = "例", ["remark"] = "注意", ["claim"] = "主張", ["assumption"] = "仮定", ["axiom"] = "公理", ["conjecture"] = "予想", ["hypothesis"] = "仮説", ["exercise"] = "演習", ["problem"] = "問題", ["question"] = "質問", ["observation"] = "観察", ["fact"] = "事実", ["notation"] = "記法", ["property"] = "性質" },
@@ -289,6 +298,7 @@ public static class DocumentLanguage
         ["ru"] = new("Аннотация", "Рис.", "Таблица", "Список литературы", "Содержание"),
         ["el"] = new("Περίληψη", "Σχήμα", "Πίνακας", "Αναφορές", "Περιεχόμενα"),
         ["ar"] = new("ملخص", "شكل", "جدول", "المراجع", "المحتويات"),
+        ["fa"] = new("چکیده", "شکل", "جدول", "مرجع‌ها", "فهرست"),
         ["he"] = new("תקציר", "איור", "טבלה", "מקורות", "תוכן העניינים"),
         ["zh"] = new("摘要", "图", "表", "参考文献", "目录"),
         ["ja"] = new("概要", "図", "表", "参考文献", "目次"),
@@ -454,8 +464,33 @@ public static class DocumentLanguage
     private static HashSet<string> Words(string s) => new(s.Split(' '), StringComparer.Ordinal);
 
     /// <summary>
+    /// Whether Arabic-script text reads as Persian (12 Dec 2026): Persian writes ی and ک (U+06CC, U+06A9) where Arabic
+    /// writes ي and ك, and has four letters Arabic lacks (پ چ ژ گ). Conservative: Arabic stays Arabic with a Persian name
+    /// or two in it. Persian when its yeh and keheh clearly outnumber Arabic's (at least 3, and twice as many), or when the
+    /// four letters make at least 1% of the Arabic-script letters (Persian typed on an Arabic keyboard). Urdu shares those
+    /// letters and has its own (ٹ ڈ ڑ ں ے): a text with them is not called Persian; Lilia has no Urdu and prints it as Arabic.
+    /// </summary>
+    internal static bool PersianLetters(string text)
+    {
+        int script = 0, own = 0, yehKeheh = 0, arabicYehKaf = 0, urdu = 0;
+        foreach (var ch in text)
+        {
+            if (ch is >= '\u0600' and <= '\u06FF' or >= '\u0750' and <= '\u077F' or >= '\uFB50' and <= '\uFEFF' && char.IsLetter(ch)) script++;
+            switch (ch)
+            {
+                case '\u067E' or '\u0686' or '\u0698' or '\u06AF': own++; break;            // پ چ ژ گ
+                case '\u06CC' or '\u06A9': yehKeheh++; break;                               // ی ک
+                case '\u064A' or '\u0643': arabicYehKaf++; break;                           // ي ك
+                case '\u0679' or '\u0688' or '\u0691' or '\u06BA' or '\u06D2': urdu++; break; // ٹ ڈ ڑ ں ے
+            }
+        }
+        if (script == 0 || urdu > script * 0.005) return false;
+        return (yehKeheh >= 3 && yehKeheh >= arabicYehKaf * 2) || (own >= 3 && own >= script * 0.01);
+    }
+
+    /// <summary>
     /// The language <paramref name="text"/> is written in, as a code of <see cref="Specs"/>; "en" when
-    /// there is too little text or no clear winner. Scripts first (Arabic, Hebrew, kana, Hangul, Han,
+    /// there is too little text or no clear winner. Scripts first (Arabic or Persian, Hebrew, kana, Hangul, Han,
     /// Cyrillic, Greek), then the share of each Latin language's most frequent words.
     /// </summary>
     public static string Detect(string text)
@@ -480,7 +515,7 @@ public static class DocumentLanguage
         }
         if (letters < 10) return "en";
         bool Most(int n) => n > letters * 0.3;
-        if (Most(arabic)) return "ar";
+        if (Most(arabic)) return PersianLetters(text) ? "fa" : "ar";
         if (Most(hebrew)) return "he";
         if (kana > 0 && Most(kana + han)) return "ja";
         if (Most(hangul)) return "ko";

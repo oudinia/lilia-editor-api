@@ -310,6 +310,21 @@ public class EpubV2ExportTests : IntegrationTestBase
         EpubV2Fixtures.Entry(epub, "EPUB/ch001.xhtml").Should().Contain("lang=\"ar\"").And.Contain("dir=\"rtl\"");
     }
 
+    [Theory]
+    // The accessible-maths audit (12 Dec 2026): a Persian book was labelled Arabic (lang="ar"), its setting saved as "auto".
+    [InlineData("auto")]
+    [InlineData("fa")]
+    public async Task A_persian_document_is_labelled_persian_and_reads_right_to_left(string language)
+    {
+        var catalog = await CatalogAsync();
+        var (epub, _) = await ExportAsync(catalog, new InMemoryEpubSource(EpubV2Fixtures.Doc("کتاب", language: language), EpubV2Fixtures.Persian()));
+        EpubV2Fixtures.Entry(epub, "EPUB/package.opf").Should().Contain("<dc:language>fa</dc:language>").And.Contain("xml:lang=\"fa\"")
+            .And.Contain("page-progression-direction=\"rtl\"").And.NotContain("<dc:language>ar</dc:language>");
+        EpubV2Fixtures.Entry(epub, "EPUB/ch001.xhtml").Should().Contain("lang=\"fa\"").And.Contain("dir=\"rtl\"");
+        var all = string.Concat(EpubV2Fixtures.Xhtml(epub).Keys.OrderBy(k => k).Select(k => EpubV2Fixtures.Entry(epub, k)));
+        all.Should().NotContain("lang=\"ar\"").And.Contain("<math", "the maths stays MathML");
+    }
+
     [Fact]
     public async Task One_broken_block_never_sinks_the_book()
     {

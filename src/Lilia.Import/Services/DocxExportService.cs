@@ -158,14 +158,14 @@ public class DocxExportService : IDocxExportService
         var styles = new Styles();
 
         // The document's language, so Word spell-checks and lays it out as such: Latin, Cyrillic and Greek
-        // text in w:val, Chinese, Japanese and Korean in w:eastAsia, Arabic and Hebrew in w:bidi (17 Nov 2026,
+        // text in w:val, Chinese, Japanese and Korean in w:eastAsia, Arabic, Persian and Hebrew in w:bidi (17 Nov 2026,
         // launch-bot #155, #156: the file set no language, and French was spell-checked as English).
         var tag = WordLanguageTag(document.Language);
         var lang = new Languages { Val = "en-US" };
         switch (tag[..2])
         {
             case "zh" or "ja" or "ko": lang.EastAsia = tag; break;
-            case "ar" or "he": lang.Bidi = tag; break;
+            case "ar" or "he" or "fa": lang.Bidi = tag; break;
             default: lang.Val = tag; break;
         }
         styles.Append(new DocDefaults(new RunPropertiesDefault(new RunPropertiesBaseStyle(lang))));
@@ -269,7 +269,7 @@ public class DocxExportService : IDocxExportService
         "en-gb" => "en-GB",
         "fr" => "fr-FR", "de" => "de-DE", "es" => "es-ES", "it" => "it-IT", "pt" => "pt-PT", "nl" => "nl-NL",
         "pl" => "pl-PL", "sv" => "sv-SE", "tr" => "tr-TR", "ru" => "ru-RU", "el" => "el-GR",
-        "ar" => "ar-SA", "he" => "he-IL", "zh" => "zh-CN", "ja" => "ja-JP", "ko" => "ko-KR",
+        "ar" => "ar-SA", "fa" => "fa-IR", "he" => "he-IL", "zh" => "zh-CN", "ja" => "ja-JP", "ko" => "ko-KR",
         _ => "en-US",
     };
 

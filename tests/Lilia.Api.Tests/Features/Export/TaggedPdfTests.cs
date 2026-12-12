@@ -169,6 +169,37 @@ public class TaggedPdfTests
         raw.Should().Contain("/Alt <" + alt + ">");
     }
 
+    [Fact]
+    [Trait("Category", "TaggedCompile")]
+    public async Task A_Persian_document_with_maths_compiles_tagged_and_labelled_Persian()
+    {
+        // The accessible-maths audit (12 Dec 2026): a Persian document's accessible PDF said /Lang (ar).
+        var doc = new Document
+        {
+            Id = Guid.NewGuid(), Title = "دمای رودخانه‌ها", Language = "fa", PaperSize = "a4", FontFamily = "serif", FontSize = 11,
+        };
+        var blocks = new List<Block>
+        {
+            B("heading", new { text = "روش", level = 1 }),
+            B("paragraph", new { text = "فرض کنید $x^2 + y^2 = z^2$ و میانگین دما در زمستان پایین‌تر از تابستان است." }),
+            B("equation", new { latex = @"\bar{T} = \frac{1}{52}\sum_{i=1}^{52} T_i" }),
+            B("theorem", new { text = "میانگین وجود دارد.", theoremType = "theorem" }),
+            B("table", new { headers = new[] { "فصل", "°C" }, rows = new[] { new[] { "زمستان", "4.1" }, new[] { "تابستان", "17.8" } }, caption = "میانگین‌ها" }),
+        };
+        doc.Blocks = blocks;
+        var tex = new LaTeXExportService(null!, null!, NullLogger<LaTeXExportService>.Instance)
+            .BuildSingleFileLatex(doc, blocks, [], new LaTeXExportOptions { Tagged = true });
+        var made = TaggedPdf.Apply(tex, DocumentLanguage.For(doc).Code, doc.Title);
+        made.Latex.Should().StartWith(@"\DocumentMetadata{lang=fa,").And.Contain(@"\babelprovide[import,main]{persian}").And.Contain("قضیه");
+        TexSourceGuard.Violation(made.Latex).Should().BeNull();
+
+        var pdf = await new LaTeXRenderService(NullLogger<LaTeXRenderService>.Instance).RenderToPdfAsync(made.Latex, TaggedPdf.Engine, timeout: 240);
+
+        var raw = System.Text.Encoding.Latin1.GetString(Inflated(pdf));
+        raw.Should().Contain("/StructTreeRoot").And.Contain("/Lang (fa)").And.NotContain("/Lang (ar)").And.Contain("pdfuaid")
+            .And.Contain("/Formula").And.Contain("/Table");
+    }
+
     // The PDF with its compressed streams inflated beside it, to read its tags.
     private static byte[] Inflated(byte[] pdf)
     {
