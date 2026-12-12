@@ -13,11 +13,16 @@ namespace Lilia.Api.Tests.Features.EpubExport;
 /// <c>POST /api/epub/validate</c> (12 Dec 2026, the EPUB validator, step 1): absent while <c>Features:EpubValidate</c> is
 /// off, signed-in only when on, and its refusals (not an EPUB, too big, DRM, busy) before any checker runs.
 /// </summary>
-public class EpubValidateEndpointTests : IntegrationTestBase
+public class EpubValidateEndpointTests : IntegrationTestBase, IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"lilia-epub-validate-endpoint-{Guid.NewGuid():N}");
 
     public EpubValidateEndpointTests(TestDatabaseFixture fixture) : base(fixture) => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, true); } catch { /* temp */ }
+    }
 
     private WebApplicationFactory<Program> On(params (string Key, string Value)[] settings) => Fixture.Factory.WithWebHostBuilder(b =>
     {
