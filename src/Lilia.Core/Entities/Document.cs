@@ -52,6 +52,13 @@ public class Document
     public bool IsPlayground { get; set; } = false;
 
     /// <summary>
+    /// Which app the document belongs to (12 Dec 2026, Lilia for Typst PoC 1): <see cref="DocumentApps.Latex"/> (every
+    /// document until then, the default) or <see cref="DocumentApps.Typst"/>. A Typst document keeps its text in
+    /// <c>typst_blocks</c>, not <c>blocks</c>; the LaTeX app's lists and reads leave it out.
+    /// </summary>
+    public string App { get; set; } = DocumentApps.Latex;
+
+    /// <summary>
     /// Optimistic-concurrency version for the Flow editor's continuous
     /// background sync. Bumped on every block sync; a conditional UPDATE
     /// keyed on it turns a silent cross-device clobber into a detected

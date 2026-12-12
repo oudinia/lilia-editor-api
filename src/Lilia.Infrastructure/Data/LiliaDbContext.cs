@@ -22,6 +22,9 @@ public class LiliaDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<GroupMember> GroupMembers => Set<GroupMember>();
     public DbSet<Document> Documents => Set<Document>();
     public DbSet<Block> Blocks => Set<Block>();
+    // Lilia for Typst, PoC 1 (12 Dec 2026): a Typst document's settings and its blocks (Typst fragments).
+    public DbSet<TypstDocument> TypstDocuments => Set<TypstDocument>();
+    public DbSet<TypstBlock> TypstBlocks => Set<TypstBlock>();
     public DbSet<BlockGroup> BlockGroups => Set<BlockGroup>();
     public DbSet<BlockGroupMembership> BlockGroupMemberships => Set<BlockGroupMembership>();
     public DbSet<BibliographyEntry> BibliographyEntries => Set<BibliographyEntry>();

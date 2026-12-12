@@ -11,6 +11,7 @@ The API is moving from layers (`Controllers/`, `Services/`) to feature slices, o
 | `Platform` | changelog, diagnostics, dev tools, e2e, logs, feedback, sync telemetry, coverage: moved (step 2) |
 | `Steps` | a person's journey, step by step (30 Nov 2026): the request capture, the explicit steps (`Contracts/IUserSteps`), the writer, retention, `POST /api/me/steps/entry` |
 | `EpubExport` | the EPUB v2 export (3 Dec 2026, piece 1): `GET /api/documents/{id}/export/epub`, catalog-driven, block by block, behind `Features:EpubExportV2` (off by default). Piece 2: EPUB 2.0.1, pictures from Lilia's LaTeX routes (maths fallback, TikZ, embeds), table notes/groups, sub-figures, the EPUBCheck/Ace gate (`?check=true`) and `epub_construct_findings` |
+| `TypstApp` | Lilia for Typst, proof of concept 1 (12 Dec 2026): `api/typst/documents`, the hub `/hubs/typst`, a warm `typst watch` per open document in bubblewrap, behind `Features:TypstApp` (off by default; on for the test copy) |
 | `Onboarding`, and the `Handlers/` of `Exports`, `Imports`, `Sharing`, `Telemetry`, `Versioning` | earlier; Accounts, Sharing, Connector come next (step 3) |
 
 **Inside a slice:** `Controllers/`, `Services/`, and, for what other code may use, `Contracts/` (interfaces and

@@ -46,6 +46,8 @@ public class DocumentConfiguration : IEntityTypeConfiguration<Document>
         builder.Property(d => d.Status).HasColumnName("status").HasMaxLength(20).HasDefaultValue("draft");
         builder.Property(d => d.LastAutoSavedAt).HasColumnName("last_auto_saved_at");
         builder.Property(d => d.IsPlayground).HasColumnName("is_playground").HasDefaultValue(false).IsRequired();
+        // Lilia for Typst, PoC 1 (12 Dec 2026): "latex" (every existing row) or "typst".
+        builder.Property(d => d.App).HasColumnName("app").HasMaxLength(20).HasDefaultValue(DocumentApps.Latex).IsRequired();
         builder.Property(d => d.CustomPreamble).HasColumnName("custom_preamble");
         // Document theme (Look). Nullable: every existing row stays Classic.
         builder.Property(d => d.Look).HasColumnName("look").HasColumnType("jsonb");

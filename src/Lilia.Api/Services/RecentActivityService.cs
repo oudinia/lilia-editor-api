@@ -161,6 +161,7 @@ public class RecentActivityService : IRecentActivityService
     private IQueryable<Document> OwnedDocuments(string userId) =>
         _db.Documents.AsNoTracking()
             .Where(d => d.OwnerId == userId && !d.IsTemplate && !d.IsPlayground && !d.IsHelpContent
+                && d.App == DocumentApps.Latex // Lilia for Typst (12 Dec 2026): not the LaTeX app's
                 && !_db.DocumentHides.Any(h => h.UserId == userId && h.DocumentId == d.Id));
 
     private async Task<IEnumerable<RecentItemDto>> DocumentsAsync(string userId, int perTool, Dictionary<Guid, Act> acts)

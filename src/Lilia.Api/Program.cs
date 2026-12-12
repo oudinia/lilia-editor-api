@@ -567,6 +567,8 @@ Lilia.Api.Features.BulkImport.BulkImportServiceCollectionExtensions.AddBulkImpor
 Lilia.Api.Features.EpubExport.EpubExportV2Registration.AddEpubExportV2(builder.Services);
 // The EPUB import onto the catalog (3 Dec 2026, piece 3): used only with Features:EpubImportV2 on (off by default).
 Lilia.Api.Features.EpubImport.EpubImportV2Registration.AddEpubImportV2(builder.Services);
+// Lilia for Typst, PoC 1 (12 Dec 2026): its routes and hub exist only with Features:TypstApp on (off by default); nothing starts at start-up.
+Lilia.Api.Features.TypstApp.TypstAppRegistration.AddTypstApp(builder.Services);
 builder.Services.AddScoped<IAssetService, AssetService>();
 builder.Services.AddScoped<IPreferencesService, PreferencesService>();
 builder.Services.AddScoped<IRecentActivityService, RecentActivityService>();
@@ -1358,6 +1360,9 @@ app.MapMcpMetadata();
 // Map SignalR hubs
 app.MapHub<ImportHub>("/hubs/import");
 app.MapHub<DocumentHub>("/hubs/document");
+// Lilia for Typst, PoC 1 (12 Dec 2026): only with Features:TypstApp on; /hubs/typst answers 404 otherwise.
+if (Lilia.Api.Features.TypstApp.Contracts.TypstAppSetting.IsOn(app.Configuration))
+    app.MapHub<Lilia.Api.Features.TypstApp.Hubs.TypstHub>("/hubs/typst");
 app.MapHub<ImportReviewHub>("/hubs/import-review");
 app.MapHub<Lilia.Api.Features.BulkImport.Hubs.BulkImportHub>("/hubs/bulk-import");
 

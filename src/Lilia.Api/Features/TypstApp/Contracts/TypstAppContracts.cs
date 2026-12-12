@@ -1,0 +1,72 @@
+using Lilia.Api.Features.Platform.Contracts;
+
+namespace Lilia.Api.Features.TypstApp.Contracts;
+
+/// <summary>
+/// Lilia for Typst, proof of concept 1 (12 Dec 2026; issue oudinia/lilia-app#4, design
+/// lilia-docs/reports/2026-12-12-typst-architecture-v2.md). Everything of the slice exists only with
+/// <c>Features:TypstApp</c> on: the REST routes (a <see cref="FeatureGateAttribute"/> controller), the hub
+/// <c>/hubs/typst</c> (mapped only then) and each hub method (refuses otherwise). On for the test copy, off in production.
+/// </summary>
+public static class TypstAppSetting
+{
+    public const string Name = "Features:TypstApp";
+    public static bool IsOn(IConfiguration config) => FeatureGateAttribute.IsOn(config, Name);
+}
+
+// ---- REST (api/typst/documents) -------------------------------------------------------------------------------
+
+public sealed record CreateTypstDocumentRequest(string? Title);
+
+public sealed record TypstDocumentCreated(Guid Id);
+
+public sealed record TypstDocumentListItem(Guid Id, string Title, DateTime UpdatedAt);
+
+/// <summary>A block as the editor holds it. <c>sortKey</c> orders the blocks (byte order); the list comes ordered.</summary>
+public sealed record TypstBlockDto(Guid Id, string Kind, string Source, int Rev, string SortKey);
+
+public sealed record TypstDocumentDto(Guid Id, string Title, IReadOnlyList<TypstBlockDto> Blocks);
+
+/// <summary><c>afterBlockId</c> null or absent: the block goes at the end. <c>kind</c> absent: paragraph.</summary>
+public sealed record CreateTypstBlockRequest(Guid? AfterBlockId, string? Kind, string? Source);
+
+// ---- Hub (/hubs/typst), server to client ----------------------------------------------------------------------
+
+/// <summary>The edit is in Postgres at <c>rev</c>. <c>commitMs</c>: the guarded update's time, measured on the server.</summary>
+public sealed record TypstEditAck(Guid BlockId, int Rev, string? ClientEditId, double CommitMs);
+
+/// <summary>The edit's <c>baseRev</c> was not the block's rev: nothing was written; this is the block as stored.</summary>
+public sealed record TypstEditConflict(Guid BlockId, int Rev, string Source);
+
+/// <summary>One SVG page. <c>index</c> counts from 0; <c>hash</c> changes when the page does.</summary>
+public sealed record TypstPage(int Index, string Hash, string Svg);
+
+/// <summary>
+/// A compiler message placed on its block: <c>line</c> and <c>column</c> count from 1 within the block's source.
+/// <c>blockId</c> is null for a message outside every block (the document's setup, or a message with no place).
+/// <c>severity</c>: "error" or "warning".
+/// </summary>
+public sealed record TypstDiagnostic(Guid? BlockId, int Line, int Column, string Severity, string Message);
+
+/// <summary>
+/// The result of a compile. <c>pages</c> holds only the pages whose hash changed since the last
+/// <c>TypstCompiled</c> this connection received (all of them on joining); <c>pageCount</c> is the document's page
+/// count, so the browser drops pages at <c>index &gt;= pageCount</c>. On an error Typst writes no pages: the last good
+/// ones stay and the diagnostics say why. <c>clientEditId</c>: the newest edit this compile includes, null when
+/// none (joining, a block added or removed). <c>compileMs</c>: from writing <c>main.typ</c> to having the new pages.
+/// </summary>
+public sealed record TypstCompiled(
+    Guid DocId,
+    string? ClientEditId,
+    double CompileMs,
+    int PageCount,
+    IReadOnlyList<TypstPage> Pages,
+    IReadOnlyList<TypstDiagnostic> Diagnostics);
+
+/// <summary>The hub's server-to-client method names.</summary>
+public static class TypstHubEvents
+{
+    public const string EditAck = "TypstEditAck";
+    public const string EditConflict = "TypstEditConflict";
+    public const string Compiled = "TypstCompiled";
+}

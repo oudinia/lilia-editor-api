@@ -158,6 +158,8 @@ public class DocumentService : IDocumentService
             .Where(d => d.DeletedAt == null)
             .Where(d => !d.IsTemplate)
             .Where(d => !d.IsPlayground) // FT-SANDBOX-SCOPE: sandbox docs never in real lists
+            // Lilia for Typst (12 Dec 2026, PoC 1): a Typst document is listed by its own app, never here.
+            .Where(d => d.App == DocumentApps.Latex)
             .Where(d => visible.Contains(d.Id))
             // "Remove from my documents" — shared with them, but not listed.
             .Where(d => !_context.DocumentHides.Any(h => h.DocumentId == d.Id && h.UserId == userId));
@@ -317,7 +319,8 @@ public class DocumentService : IDocumentService
             .Include(d => d.BibliographyEntries)
             .Include(d => d.DocumentLabels)
                 .ThenInclude(dl => dl.Label)
-            .FirstOrDefaultAsync(d => d.Id == id && d.DeletedAt == null);
+            // Lilia for Typst (12 Dec 2026, PoC 1): a Typst document has no LaTeX blocks; the LaTeX app answers "not found".
+            .FirstOrDefaultAsync(d => d.Id == id && d.DeletedAt == null && d.App == DocumentApps.Latex);
 
         if (document == null) return null;
 
