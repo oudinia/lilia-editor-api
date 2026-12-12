@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Lilia.Core.Entities;
 using Lilia.Engines;
 using SkiaSharp;
@@ -809,6 +810,9 @@ public sealed class EpubV2Exporter
                     Warnings.Add($"an image could not be read ({ex.GetType().Name})");
                 }
                 image = image is null ? null : ForTarget(image);
+                // A drawn picture on white paper inside its SVG too (12 Dec 2026): dark themes, readers without CSS backgrounds.
+                if (image is { MediaType: "image/svg+xml" } && cls.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("drawn"))
+                    image = image with { Data = EpubV2SvgPaper.White(image.Data) };
                 if (image is null)
                 {
                     Warnings.Add(src.StartsWith("http", StringComparison.OrdinalIgnoreCase)
@@ -1168,9 +1172,8 @@ public sealed class EpubV2Exporter
             "computed:export_time" => new() { DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") },
             "document.authors" => string.IsNullOrWhiteSpace(o.AuthorText) ? new() :
                 System.Text.RegularExpressions.Regex.Split(o.AuthorText!, @"\s*\\and\b\s*|\s*;\s*")
-                    .Select(a => EpubV2InlineParser.Plain(new EpubV2InlineParser(st.Target.Catalog).Parse(a))).Where(a => a.Length > 0).ToList(),
-            "document.published_on" => DateTime.TryParse(o.DateText, System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.AssumeUniversal, out var date) ? new() { date.ToString("yyyy-MM-dd") } : new(),
+                    .Select(a => EpubV2InlineParser.Plain(new EpubV2InlineParser(st.Target.Catalog).Parse(AuthorName(a)))).Where(a => a.Length > 0).ToList(),
+            "document.published_on" => new() { PublicationDate(o.DateText, st.Language.Code, DateTime.UtcNow) },
             "document.abstract" => string.IsNullOrWhiteSpace(o.AbstractText) ? new() { } : new() { o.AbstractText!.Length > 1000 ? o.AbstractText[..997] + "..." : o.AbstractText },
             "computed:access_modes" => st.Images > 0 ? new() { "textual", "visual" } : new() { "textual" },
             "computed:access_mode_sufficient" => st.Images == 0 ? new() { "textual" }
@@ -1182,6 +1185,74 @@ public sealed class EpubV2Exporter
             "computed:conformance" => new(),
             _ => new(),
         };
+    }
+
+    private static readonly Regex AuthorLineBreak = new(@"\\\\(?:\*?\s*\[[^\]]*\])?|\\newline\b|\\par\b|\\(?:cr|break)\b|\r?\n", RegexOptions.Compiled);
+    private static readonly Regex AuthorNote = new(@"\\(?:thanks|footnote|footnotemark|inst|affil|affiliation|textsuperscript|orcid|email)\s*\*?\s*(?=[{\[])", RegexOptions.Compiled);
+    private static readonly Regex AuthorSuperscript = new(@"\$\s*\^\s*(?:\{[^{}]*\}|\S)\s*\$|\^\{[^{}]*\}", RegexOptions.Compiled);
+
+    /// <summary>
+    /// One author's name for <c>dc:creator</c> (12 Dec 2026, Hassan's retest: "A. Researcher Department of Physics", from
+    /// <c>\author{A. Researcher\\Department of Physics}</c>). The name is the author's first line: what follows a line break
+    /// is the affiliation or an address, and a <c>\thanks</c>, <c>\inst</c> or superscript mark is a note. EPUB's package
+    /// metadata has no field for an affiliation, so it is left out of the package; the title page still prints it.
+    /// </summary>
+    internal static string AuthorName(string author)
+    {
+        var s = author;
+        // Notes and marks with their arguments ({…} or […], nested braces included).
+        for (var m = AuthorNote.Match(s); m.Success; m = AuthorNote.Match(s))
+        {
+            var end = m.Index + m.Length;
+            while (end < s.Length && (s[end] == '{' || s[end] == '['))
+            {
+                var (open, close) = s[end] == '{' ? ('{', '}') : ('[', ']');
+                var depth = 0;
+                var i = end;
+                for (; i < s.Length; i++)
+                {
+                    if (s[i] == '\\') { i++; continue; }
+                    if (s[i] == open) depth++;
+                    else if (s[i] == close && --depth == 0) break;
+                }
+                end = Math.Min(i + 1, s.Length);
+                while (end < s.Length && char.IsWhiteSpace(s[end]) && end + 1 < s.Length && (s[end + 1] == '{' || s[end + 1] == '[')) end++;
+            }
+            s = s[..m.Index] + s[end..];
+        }
+        s = AuthorSuperscript.Replace(s, "");
+        var first = AuthorLineBreak.Split(s).Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";
+        return first.TrimEnd(',', ';').Trim();
+    }
+
+    private static readonly Regex YearOnly = new(@"\b(1[5-9]\d{2}|2\d{3})\b", RegexOptions.Compiled);
+
+    /// <summary>
+    /// The book's <c>dc:date</c> (12 Dec 2026, Hassan's retest: some books had none). The title page's date when it reads
+    /// as one (in English or the document's language: "3 December 2026", "3 décembre 2026", "2026-12-03"; "December 2026"
+    /// as 2026-12), its year alone when only that reads ("Winter 2026"), else <paramref name="today"/>: a date the package always has, in the form
+    /// EPUB requires (W3CDTF: YYYY-MM-DD, YYYY-MM or YYYY).
+    /// </summary>
+    internal static string PublicationDate(string? dateText, string languageCode, DateTime today)
+    {
+        var text = (dateText ?? "").Trim();
+        if (text.Length > 0 && !text.Contains('\\'))
+        {
+            if (Regex.IsMatch(text, @"^\d{4}(-\d{2})?$")) return text;
+            // A month without a day ("December 2026") is that month (YYYY-MM), not its first day.
+            var form = Regex.IsMatch(text, @"(?<![\d-])\d{1,2}(?![\d-])|^\d{4}-\d{2}-\d{2}") ? "yyyy-MM-dd" : "yyyy-MM";
+            const System.Globalization.DateTimeStyles utc = System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal;
+            if (DateTime.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, utc, out var date))
+                return date.ToString(form, System.Globalization.CultureInfo.InvariantCulture);
+            try
+            {
+                if (DateTime.TryParse(text, System.Globalization.CultureInfo.GetCultureInfo(languageCode), utc, out date))
+                    return date.ToString(form, System.Globalization.CultureInfo.InvariantCulture);
+            }
+            catch (System.Globalization.CultureNotFoundException) { }
+            if (YearOnly.Match(text) is { Success: true } year) return year.Value;
+        }
+        return today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static string Summary(EpubV2WriteState st)
@@ -1200,8 +1271,12 @@ public sealed class EpubV2Exporter
     /// doubled the entries' own ("1. 1 Introduction", "2. 1.2 Scope", "1. [1] Einstein"); a reference hangs from its label.
     /// A short table header (<c>γ (s⁻¹)</c>) may still wrap at phone width: <c>white-space: nowrap</c> on header cells would
     /// make a table with several of them wider than the screen, so it is not set.
+    /// <para>12 Dec 2026 (Hassan's retest, dark reading themes): a drawn picture (TikZ, raw LaTeX) is black ink on a
+    /// transparent page and vanished on a dark page; it sits on white paper here, and in its own SVG
+    /// (<see cref="EpubV2SvgPaper"/>) for readers that ignore a background on an image. Every rule that sets a background
+    /// sets its text colour too: the header cells' light grey under a dark theme's white text could not be read.</para>
     /// </summary>
-    private const string Css = """
+    internal const string Css = """
         body { font-family: serif; line-height: 1.5; margin: 0 1em; }
         h1, h2, h3, h4, h5, h6 { font-family: sans-serif; line-height: 1.25; }
         .secno { margin-right: 0.4em; }
@@ -1214,8 +1289,8 @@ public sealed class EpubV2Exporter
         .caption-label { font-weight: bold; }
         table { border-collapse: collapse; margin: 1em auto; }
         th, td { border: 1px solid #888; padding: 0.25em 0.5em; vertical-align: top; }
-        th { background: #eee; }
-        pre { white-space: pre-wrap; font-size: 0.85em; background: #f4f4f4; padding: 0.6em; }
+        th { background: #eee; color: #000; }
+        pre { white-space: pre-wrap; font-size: 0.85em; background: #f4f4f4; color: #000; padding: 0.6em; }
         .equation { display: table; width: 100%; display: flex; align-items: center; margin: 1em 0; }
         .eq-body { display: table-cell; display: block; flex: 1 1 auto; min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; text-align: center; }
         .eq-number { display: table-cell; display: block; flex: 0 0 auto; vertical-align: middle; padding-left: 1em; white-space: nowrap; text-align: right; }
@@ -1251,6 +1326,7 @@ public sealed class EpubV2Exporter
         .tnote a { text-decoration: none; }
         .group-head th { border-bottom: 1px solid #444; }
         figure.embed img, img.drawn { max-width: 100%; height: auto; }
+        img.drawn { background: #fff; padding: 0.25em; box-sizing: border-box; }
         code.tex { white-space: pre-wrap; overflow-wrap: anywhere; word-wrap: break-word; word-break: break-word; }
         code.tex.display, .eq-body code.tex { display: block; text-align: left; }
         .equation-split { display: block; }
