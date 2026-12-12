@@ -38,6 +38,9 @@ public class StripeOptions
     /// <summary>Ask Lilia credit packs (the owner, 28 Nov 2026): two one-time prices, each with an optional offer price.</summary>
     public AskPackOptions AskPacks { get; set; } = new();
 
+    /// <summary>Pro for 12 months, paid once (the owner, 12 Dec 2026): the regular price and the promotion's.</summary>
+    public ProPassOptions ProPass { get; set; } = new();
+
     public bool IsConfigured => !string.IsNullOrWhiteSpace(SecretKey);
 }
 
@@ -78,4 +81,31 @@ public class AskPackOffer
     public long RegularCents { get; set; }
     public string OfferPriceId { get; set; } = "";
     public long OfferCents { get; set; }
+}
+
+/// <summary>
+/// Pro for 12 months, one payment, no automatic renewal (the owner, 12 Dec 2026: €89, the "Thesis" offer, in place of
+/// the yearly subscription), and its first-year promotion (€49 to the first buyers of a promotion window an admin sets).
+/// Both are one-time Stripe prices set on the server: <c>Stripe__ProPass__PriceId</c> and
+/// <c>Stripe__ProPass__PromotionPriceId</c>. Without the first the pass isn't on sale; without the second no promotion
+/// shows, whatever the windows say. The cents are what the app shows, and must match the Stripe prices.
+/// </summary>
+public class ProPassOptions
+{
+    public string PriceId { get; set; } = "";
+    public long RegularCents { get; set; } = 8900;
+    public string PromotionPriceId { get; set; } = "";
+    public long PromotionCents { get; set; } = 4900;
+    /// <summary>The prices' currency, as Stripe writes it: the app's prices are in euros (18 Nov 2026).</summary>
+    public string Currency { get; set; } = "eur";
+    public int Months { get; set; } = 12;
+    /// <summary>
+    /// Where a paid pass returns the buyer: the page that waits for the plan to change (the subscription's own). Set on
+    /// a server as <c>Stripe__ProPass__SuccessUrl</c>.
+    /// </summary>
+    public string SuccessUrl { get; set; } = "https://editor.liliaeditor.com/billing/success";
+    public string CancelUrl { get; set; } = "https://editor.liliaeditor.com/billing/cancel";
+
+    public bool OnSale(StripeOptions stripe) => stripe.IsConfigured && !string.IsNullOrWhiteSpace(PriceId);
+    public bool PromotionOnSale(StripeOptions stripe) => OnSale(stripe) && !string.IsNullOrWhiteSpace(PromotionPriceId) && PromotionCents > 0;
 }

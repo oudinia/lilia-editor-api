@@ -136,7 +136,13 @@ public record ActivePlanDto(
     JsonElement Features,
     string Status,            // active | trial | past_due | cancelled
     DateTime? CurrentPeriodEnd,
-    bool CancelAtPeriodEnd);
+    bool CancelAtPeriodEnd,
+    // When the plan stops (12 Dec 2026): a 12-month Pro pass's end; null while it renews.
+    DateTime? EndsAt = null,
+    // A 12-month Pro pass, paid once: it doesn't renew.
+    bool Pass = false,
+    // The €49 promotion's year: its own Ask Lilia credits a month are in Caps.
+    bool Promotion = false);
 
 /// <summary>A limit: <see cref="Limit"/> -1 means unlimited.</summary>
 public record PlanMeterDto(int Used, int Limit, DateTime? ResetsAt);
@@ -158,7 +164,12 @@ public record PlanUsageDto(bool Enforced, PlanNameDto Plan, PlanMeterDto Documen
     // PDF import pages this month (PROD-49, 12 Nov 2026): limit 0 on Free (no PDF import), 100 on Pro.
     PlanMeterDto? PdfPages = null,
     // Word (.docx) exports this month (4 Dec 2026): limit 3 on Free, -1 (unlimited) on Pro and above and for staff.
-    PlanMeterDto? WordExports = null);
+    PlanMeterDto? WordExports = null,
+    // Pro for 12 months, paid once (12 Dec 2026): when it ends. Null on every other plan.
+    PlanPassDto? Pass = null);
+
+/// <summary>A 12-month Pro pass: the moment it ends (then Free, documents kept), and whether it is the promotion's year.</summary>
+public record PlanPassDto(DateTime EndsAt, bool Promotion);
 
 /// <summary>
 /// Over the plan's limit after a downgrade (launch redesign 4d/4e): how many documents are read-only, how many stay

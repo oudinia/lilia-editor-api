@@ -34,6 +34,7 @@ builder.Services.AddScoped<AdminQueries>();
 builder.Services.AddScoped<AdminStats>();
 builder.Services.AddScoped<AdminDocuments>();
 builder.Services.AddScoped<AdminActions>();
+builder.Services.AddScoped<AdminPromotions>();
 builder.Services.AddScoped<AdminOperations>();
 builder.Services.AddScoped<AdminCredits>();
 builder.Services.AddScoped<AdminJourneys>();
