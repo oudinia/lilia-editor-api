@@ -218,6 +218,17 @@ public static class EpubV2Fixtures
         ("paragraph", J(new { text = "نهاية الكتاب." })),
     };
 
+    /// <summary>A Persian book (12 Dec 2026, the accessible-maths audit): Persian letters (پ چ ژ گ ی ک), inline and display maths.</summary>
+    public static List<(string, string)> Persian() => new()
+    {
+        ("title", J(new { title = "کتاب آزمایشی", author = "نویسنده" })),
+        ("heading", J(new { text = "پیش‌گفتار", level = 1 })),
+        ("paragraph", J(new { text = "این پژوهش کوتاه روش و نتایجی را که به دست آوردیم توصیف می‌کند، با معادلهٔ $x^2 + y^2 = z^2$ و واژهٔ **پررنگ**." })),
+        ("equation", J(new { latex = @"\int_0^1 f(x)\,dx = \frac{1}{2}" })),
+        ("heading", J(new { text = "نتیجه‌گیری", level = 1 })),
+        ("paragraph", J(new { text = "پایان کتاب. گچ و ژاله و چای." })),
+    };
+
     /// <summary>A long document: n blocks, a chapter every 100, sections, maths, lists and tables mixed in.</summary>
     public static List<(string, string)> Large(int n)
     {

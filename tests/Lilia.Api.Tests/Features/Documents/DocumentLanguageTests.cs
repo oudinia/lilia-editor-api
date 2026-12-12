@@ -45,6 +45,7 @@ public class DocumentLanguageTests : IntegrationTestBase
         { "ru", "Это короткое исследование описывает метод и полученные нами результаты.", "Аннотация", "lualatex" },
         { "el", "Αυτή η σύντομη μελέτη περιγράφει τη μέθοδο και τα αποτελέσματα που λάβαμε.", "Περίληψη", "lualatex" },
         { "ar", "تصف هذه الدراسة القصيرة الطريقة والنتائج التي حصلنا عليها.", "ملخص", "lualatex" },
+        { "fa", "این پژوهش کوتاه روش و نتایجی را که به دست آوردیم توصیف می‌کند.", "چکیده", "lualatex" },
         { "he", "מחקר קצר זה מתאר את השיטה ואת התוצאות שקיבלנו.", "תקציר", "lualatex" },
         { "zh", "这项简短的研究描述了我们使用的方法和得到的结果。", "摘要", "xelatex" },
         { "ja", "この短い研究では、方法と得られた結果について説明します。", "概要", "xelatex" },
@@ -150,6 +151,51 @@ public class DocumentLanguageTests : IntegrationTestBase
         // Latin text keeps the chosen language: English stays English on French-looking text.
         var latin = await DocumentAsync("en", "Cette courte étude décrit la méthode et les résultats que nous avons obtenus.");
         (await PdfAsync(latin)).Text.Should().Contain("Abstract");
+    }
+
+    [Fact]
+    public async Task A_Persian_document_keeps_its_language_and_prints_as_Persian_with_its_maths()
+    {
+        // The accessible-maths audit (12 Dec 2026): "fa" was saved as "auto", and the PDF said /Lang (ar) with the Arabic
+        // month name in its date. Now the setting stays, the PDF is Persian (babel persian, /Lang (fa)), maths included.
+        const string text = "فرض کنید تابع پیوسته‌ای روی بازهٔ بسته داریم. آنگاه این تابع بیشینه و کمینهٔ خود را می‌گیرد.";
+        var id = await DocumentAsync("fa", text);
+        (await _client.PostAsJsonAsync($"/api/documents/{id}/blocks", new { type = "paragraph", content = new { text = "اگر $x^2 + y^2 = z^2$ باشد، آنگاه نتیجه برقرار است." }, sortOrder = 2 })).EnsureSuccessStatusCode();
+        (await _client.PostAsJsonAsync($"/api/documents/{id}/blocks", new { type = "equation", content = new { latex = @"\int_0^1 f(x)\,dx = \frac{1}{2}" }, sortOrder = 3 })).EnsureSuccessStatusCode();
+        var dto = await (await _client.GetAsync($"/api/documents/{id}")).Content.ReadFromJsonAsync<JsonElement>();
+        dto.GetProperty("language").GetString().Should().Be("fa", "it was saved as auto");
+
+        var res = await _client.GetAsync($"/api/documents/{id}/export/pdf");
+        res.StatusCode.Should().Be(HttpStatusCode.OK, await res.Content.ReadAsStringAsync());
+        res.Headers.GetValues("X-Render-Engine").First().Should().Be("lualatex");
+        var bytes = await res.Content.ReadAsByteArrayAsync();
+        PdfText(bytes).Should().Contain("چکیده").And.NotContain("ملخص").And.NotContain("Abstract");
+        System.Text.Encoding.Latin1.GetString(Inflated(bytes)).Should().Contain("/Lang (fa)").And.NotContain("/Lang (ar)");
+
+        // Read from the text, too: an automatic Persian document is Persian, not Arabic.
+        var auto = await DocumentAsync("auto", text);
+        (await (await _client.GetAsync($"/api/documents/{auto}")).Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("detectedLanguage").GetString().Should().Be("fa", "the editor shows dates in the language it prints in");
+    }
+
+    // The PDF with its compressed streams inflated beside it, to read its catalog (as TaggedPdfTests).
+    private static byte[] Inflated(byte[] pdf)
+    {
+        var text = System.Text.Encoding.Latin1.GetString(pdf);
+        var output = new MemoryStream();
+        output.Write(pdf);
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, "stream\r?\n"))
+        {
+            try
+            {
+                using var z = new System.IO.Compression.ZLibStream(new MemoryStream(pdf, m.Index + m.Length, pdf.Length - m.Index - m.Length), System.IO.Compression.CompressionMode.Decompress);
+                var buffer = new byte[1 << 16];
+                int n;
+                while ((n = z.Read(buffer)) > 0) output.Write(buffer, 0, n);
+            }
+            catch (InvalidDataException) { }
+        }
+        return output.ToArray();
     }
 
     [Theory]

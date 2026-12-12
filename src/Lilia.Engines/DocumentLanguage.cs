@@ -12,12 +12,13 @@ namespace Lilia.Engines;
 /// Korean need XeLaTeX's xeCJK). <c>Options</c>: babel options that keep Lilia's look (lists, maths,
 /// section numbers) where the language would change it. <c>Provide</c>: loaded from babel's .ini
 /// files rather than an option. <c>Fonts</c>: after fontspec, the faces the script needs.
-/// <c>Cleveref</c>: cleveref's name for it, when cleveref knows it.
+/// <c>Cleveref</c>: cleveref's name for it, when cleveref knows it. <c>Native</c> and <c>English</c>: its name in itself
+/// and in English, for the pickers (GET /api/documents/languages; 12 Dec 2026, Oussama: "the language is backend only").
 /// </summary>
 public sealed record LanguageSpec(
     string Code, string Babel, LatexEngine Engine,
     string? Options = null, string? Setup = null, bool Provide = false, string? Fonts = null,
-    string? Cleveref = null, bool Rtl = false, bool Cjk = false);
+    string? Cleveref = null, bool Rtl = false, bool Cjk = false, string Native = "", string English = "");
 
 /// <summary>
 /// The words a language prints for Lilia's own headings and caption labels, as babel prints them in the PDF
@@ -50,38 +51,57 @@ public static class DocumentLanguage
 
     public static readonly IReadOnlyDictionary<string, LanguageSpec> Specs = new[]
     {
-        new LanguageSpec("en", "english", LatexEngine.Pdflatex, Cleveref: "english"),
-        new LanguageSpec("en-GB", "british", LatexEngine.Pdflatex, Cleveref: "english"),
+        new LanguageSpec("en", "english", LatexEngine.Pdflatex, Native: "English", English: "English", Cleveref: "english"),
+        new LanguageSpec("en-GB", "british", LatexEngine.Pdflatex, Native: "English (UK)", English: "English (UK)", Cleveref: "english"),
         // Tableau, as French writers say (babel-french prints "Table"); captions not in small capitals, like every other language here.
-        new LanguageSpec("fr", "french", LatexEngine.Pdflatex,
+        new LanguageSpec("fr", "french", LatexEngine.Pdflatex, Native: "Français", English: "French",
             Setup: @"\frenchsetup{StandardLists=true,SmallCapsFigTabCaptions=false}" + "\n" + @"\addto\captionsfrench{\def\tablename{Tableau}}",
             Cleveref: "french"),
-        new LanguageSpec("de", "ngerman", LatexEngine.Pdflatex, Cleveref: "ngerman"),
-        new LanguageSpec("es", "spanish", LatexEngine.Pdflatex, Options: "es-noshorthands,es-nodecimaldot,es-tabla,es-nosectiondot,es-nolists", Cleveref: "spanish"),
-        new LanguageSpec("it", "italian", LatexEngine.Pdflatex, Cleveref: "italian"),
-        new LanguageSpec("pt", "portuguese", LatexEngine.Pdflatex),
-        new LanguageSpec("nl", "dutch", LatexEngine.Pdflatex, Cleveref: "dutch"),
-        new LanguageSpec("pl", "polish", LatexEngine.Pdflatex),
-        new LanguageSpec("sv", "swedish", LatexEngine.Pdflatex, Cleveref: "swedish"),
-        new LanguageSpec("tr", "turkish", LatexEngine.Pdflatex),
-        new LanguageSpec("ru", "russian", LatexEngine.Lualatex, Cleveref: "russian"),
+        new LanguageSpec("de", "ngerman", LatexEngine.Pdflatex, Native: "Deutsch", English: "German", Cleveref: "ngerman"),
+        new LanguageSpec("es", "spanish", LatexEngine.Pdflatex, Native: "Español", English: "Spanish", Options: "es-noshorthands,es-nodecimaldot,es-tabla,es-nosectiondot,es-nolists", Cleveref: "spanish"),
+        new LanguageSpec("it", "italian", LatexEngine.Pdflatex, Native: "Italiano", English: "Italian", Cleveref: "italian"),
+        new LanguageSpec("pt", "portuguese", LatexEngine.Pdflatex, Native: "Português", English: "Portuguese"),
+        new LanguageSpec("nl", "dutch", LatexEngine.Pdflatex, Native: "Nederlands", English: "Dutch", Cleveref: "dutch"),
+        new LanguageSpec("pl", "polish", LatexEngine.Pdflatex, Native: "Polski", English: "Polish"),
+        new LanguageSpec("sv", "swedish", LatexEngine.Pdflatex, Native: "Svenska", English: "Swedish", Cleveref: "swedish"),
+        new LanguageSpec("tr", "turkish", LatexEngine.Pdflatex, Native: "Türkçe", English: "Turkish"),
+        new LanguageSpec("ru", "russian", LatexEngine.Lualatex, Native: "Русский", English: "Russian", Cleveref: "russian"),
         // From babel's .ini: the classic option, on LuaLaTeX with Lilia's packages, printed a lunate epsilon (ϵ) for ε.
-        new LanguageSpec("el", "greek", LatexEngine.Lualatex, Provide: true),
-        new LanguageSpec("ar", "arabic", LatexEngine.Lualatex, Provide: true, Rtl: true,
+        new LanguageSpec("el", "greek", LatexEngine.Lualatex, Native: "Ελληνικά", English: "Greek", Provide: true),
+        new LanguageSpec("ar", "arabic", LatexEngine.Lualatex, Native: "العربية", English: "Arabic", Provide: true, Rtl: true,
             // Amiri has no italic. Substituted by the upright face, italic and upright were one font, and babel's Latin
             // runs (onchar fonts) took the italic Latin face for both: after one \em every Latin word stayed italic,
             // a whole English reference among them (18 Nov 2026, launch-bot #154). Arabic has no true italic: emphasis (\em, \emph,
             // \textit) in Arabic prints in Amiri Bold, as Arabic typography emphasises (Oussama, 18 Nov 2026: "yes for bold arabic";
             // a slanted Amiri leaned against the reading direction). Latin text keeps its italics.
             Fonts: @"\babelfont[arabic]{rm}[BoldFont=Amiri-Bold.ttf,ItalicFont=Amiri-Bold.ttf,BoldItalicFont=Amiri-Bold.ttf]{Amiri-Regular.ttf}"),
-        new LanguageSpec("he", "hebrew", LatexEngine.Lualatex, Provide: true, Rtl: true,
+        // Persian (12 Dec 2026, the accessible-maths audit: "fa" was saved as "auto", so a Persian document printed as Arabic,
+        // lang=ar in the PDF and EPUB and the Arabic month names). Babel's own .ini, right to left like Arabic. Amiri is
+        // the face: it carries the Persian letters (پ چ ژ گ ی ک) and is the only Arabic-script face TeX Live and this server
+        // have (no Vazirmatn or XB Niloofar); emphasis in bold, as in Arabic. Babel's figure word is spelt with the Arabic
+        // kaf (شكل): the Persian one (شکل) here, the same letters on the page, the right ones for search and screen readers.
+        new LanguageSpec("fa", "persian", LatexEngine.Lualatex, Native: "فارسی", English: "Persian", Provide: true, Rtl: true,
+            Setup: @"\setlocalecaption{persian}{figure}{شکل}",
+            Fonts: @"\babelfont[persian]{rm}[BoldFont=Amiri-Bold.ttf,ItalicFont=Amiri-Bold.ttf,BoldItalicFont=Amiri-Bold.ttf]{Amiri-Regular.ttf}"),
+        new LanguageSpec("he", "hebrew", LatexEngine.Lualatex, Native: "עברית", English: "Hebrew", Provide: true, Rtl: true,
             Fonts: @"\babelfont[hebrew]{rm}[BoldFont=FreeSerifBold.otf,ItalicFont=FreeSerifItalic.otf]{FreeSerif.otf}"),
-        new LanguageSpec("zh", "chinese", LatexEngine.Xelatex, Provide: true, Cjk: true),
-        new LanguageSpec("ja", "japanese", LatexEngine.Xelatex, Provide: true, Cjk: true,
+        new LanguageSpec("zh", "chinese", LatexEngine.Xelatex, Native: "中文", English: "Chinese", Provide: true, Cjk: true),
+        new LanguageSpec("ja", "japanese", LatexEngine.Xelatex, Native: "日本語", English: "Japanese", Provide: true, Cjk: true,
             Fonts: @"\setCJKmainfont{ipaexm.ttf}" + "\n" + @"\setCJKsansfont{ipaexg.ttf}"),
-        new LanguageSpec("ko", "korean", LatexEngine.Xelatex, Provide: true, Cjk: true,
+        new LanguageSpec("ko", "korean", LatexEngine.Xelatex, Native: "한국어", English: "Korean", Provide: true, Cjk: true,
             Fonts: @"\xeCJKsetup{CJKspace=true}" + "\n" + @"\setCJKmainfont{UnBatang.ttf}"),
     }.ToDictionary(s => s.Code, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>One language as the pickers show it (GET /api/documents/languages).</summary>
+    public sealed record Choice(string Code, string Babel, bool Rtl, string NativeName, string EnglishName);
+
+    /// <summary>
+    /// The languages a document may be set to, in <see cref="Specs"/>' order, for the editor's pickers (12 Dec 2026, Oussama:
+    /// "the language is backend only"): the web held its own list, so a language added here (Persian) was missing there.
+    /// <c>auto</c> is not one: it is the setting that reads the language from the text.
+    /// </summary>
+    public static IReadOnlyList<Choice> Choices { get; } = Specs.Values
+        .Select(s => new Choice(s.Code, s.Babel, s.Rtl, s.Native, s.English)).ToList();
 
     /// <summary>The codes a document may hold, <c>auto</c> first.</summary>
     public static IReadOnlyList<string> Codes { get; } = new[] { Auto }.Concat(Specs.Keys).ToList();
@@ -112,7 +132,7 @@ public static class DocumentLanguage
     /// <summary>The script a language is written in, as far as typesetting cares.</summary>
     public static string Script(string code) => code switch
     {
-        "ar" => "arabic",
+        "ar" or "fa" => "arabic",
         "he" => "hebrew",
         "zh" or "ja" or "ko" => "cjk-" + code,
         "ru" => "cyrillic",
@@ -262,6 +282,7 @@ public static class DocumentLanguage
         ["ru"] = new Dictionary<string, string> { ["theorem"] = "Теорема", ["lemma"] = "Лемма", ["proposition"] = "Предложение", ["corollary"] = "Следствие", ["definition"] = "Определение", ["example"] = "Пример", ["remark"] = "Замечание", ["claim"] = "Утверждение", ["assumption"] = "Предположение", ["axiom"] = "Аксиома", ["conjecture"] = "Гипотеза", ["hypothesis"] = "Гипотеза", ["exercise"] = "Упражнение", ["problem"] = "Задача", ["question"] = "Вопрос", ["observation"] = "Наблюдение", ["fact"] = "Факт", ["notation"] = "Обозначение", ["property"] = "Свойство" },
         ["el"] = new Dictionary<string, string> { ["theorem"] = "Θεώρημα", ["lemma"] = "Λήμμα", ["proposition"] = "Πρόταση", ["corollary"] = "Πόρισμα", ["definition"] = "Ορισμός", ["example"] = "Παράδειγμα", ["remark"] = "Παρατήρηση", ["claim"] = "Ισχυρισμός", ["assumption"] = "Υπόθεση", ["axiom"] = "Αξίωμα", ["conjecture"] = "Εικασία", ["hypothesis"] = "Υπόθεση", ["exercise"] = "Άσκηση", ["problem"] = "Πρόβλημα", ["question"] = "Ερώτηση", ["observation"] = "Παρατήρηση", ["fact"] = "Γεγονός", ["notation"] = "Συμβολισμός", ["property"] = "Ιδιότητα" },
         ["ar"] = new Dictionary<string, string> { ["theorem"] = "مبرهنة", ["lemma"] = "تمهيدية", ["proposition"] = "قضية", ["corollary"] = "نتيجة", ["definition"] = "تعريف", ["example"] = "مثال", ["remark"] = "ملاحظة", ["claim"] = "ادعاء", ["assumption"] = "افتراض", ["axiom"] = "مسلّمة", ["conjecture"] = "حدسية", ["hypothesis"] = "فرضية", ["exercise"] = "تمرين", ["problem"] = "مسألة", ["question"] = "سؤال", ["observation"] = "ملاحظة", ["fact"] = "حقيقة", ["notation"] = "ترميز", ["property"] = "خاصية" },
+        ["fa"] = new Dictionary<string, string> { ["theorem"] = "قضیه", ["lemma"] = "لم", ["proposition"] = "گزاره", ["corollary"] = "نتیجه", ["definition"] = "تعریف", ["example"] = "مثال", ["remark"] = "تذکر", ["claim"] = "ادعا", ["assumption"] = "فرض", ["axiom"] = "اصل موضوع", ["conjecture"] = "حدس", ["hypothesis"] = "فرضیه", ["exercise"] = "تمرین", ["problem"] = "مسئله", ["question"] = "پرسش", ["observation"] = "مشاهده", ["fact"] = "واقعیت", ["notation"] = "نمادگذاری", ["property"] = "ویژگی" },
         ["he"] = new Dictionary<string, string> { ["theorem"] = "משפט", ["lemma"] = "למה", ["proposition"] = "טענה", ["corollary"] = "מסקנה", ["definition"] = "הגדרה", ["example"] = "דוגמה", ["remark"] = "הערה", ["claim"] = "טענה", ["assumption"] = "הנחה", ["axiom"] = "אקסיומה", ["conjecture"] = "השערה", ["hypothesis"] = "השערה", ["exercise"] = "תרגיל", ["problem"] = "בעיה", ["question"] = "שאלה", ["observation"] = "תצפית", ["fact"] = "עובדה", ["notation"] = "סימון", ["property"] = "תכונה" },
         ["zh"] = new Dictionary<string, string> { ["theorem"] = "定理", ["lemma"] = "引理", ["proposition"] = "命题", ["corollary"] = "推论", ["definition"] = "定义", ["example"] = "例", ["remark"] = "注", ["claim"] = "断言", ["assumption"] = "假设", ["axiom"] = "公理", ["conjecture"] = "猜想", ["hypothesis"] = "假说", ["exercise"] = "练习", ["problem"] = "问题", ["question"] = "提问", ["observation"] = "观察", ["fact"] = "事实", ["notation"] = "记号", ["property"] = "性质" },
         ["ja"] = new Dictionary<string, string> { ["theorem"] = "定理", ["lemma"] = "補題", ["proposition"] = "命題", ["corollary"] = "系", ["definition"] = "定義", ["example"] = "例", ["remark"] = "注意", ["claim"] = "主張", ["assumption"] = "仮定", ["axiom"] = "公理", ["conjecture"] = "予想", ["hypothesis"] = "仮説", ["exercise"] = "演習", ["problem"] = "問題", ["question"] = "質問", ["observation"] = "観察", ["fact"] = "事実", ["notation"] = "記法", ["property"] = "性質" },
@@ -289,6 +310,7 @@ public static class DocumentLanguage
         ["ru"] = new("Аннотация", "Рис.", "Таблица", "Список литературы", "Содержание"),
         ["el"] = new("Περίληψη", "Σχήμα", "Πίνακας", "Αναφορές", "Περιεχόμενα"),
         ["ar"] = new("ملخص", "شكل", "جدول", "المراجع", "المحتويات"),
+        ["fa"] = new("چکیده", "شکل", "جدول", "مرجع‌ها", "فهرست"),
         ["he"] = new("תקציר", "איור", "טבלה", "מקורות", "תוכן העניינים"),
         ["zh"] = new("摘要", "图", "表", "参考文献", "目录"),
         ["ja"] = new("概要", "図", "表", "参考文献", "目次"),
@@ -454,8 +476,33 @@ public static class DocumentLanguage
     private static HashSet<string> Words(string s) => new(s.Split(' '), StringComparer.Ordinal);
 
     /// <summary>
+    /// Whether Arabic-script text reads as Persian (12 Dec 2026): Persian writes ی and ک (U+06CC, U+06A9) where Arabic
+    /// writes ي and ك, and has four letters Arabic lacks (پ چ ژ گ). Conservative: Arabic stays Arabic with a Persian name
+    /// or two in it. Persian when its yeh and keheh clearly outnumber Arabic's (at least 3, and twice as many), or when the
+    /// four letters make at least 1% of the Arabic-script letters (Persian typed on an Arabic keyboard). Urdu shares those
+    /// letters and has its own (ٹ ڈ ڑ ں ے): a text with them is not called Persian; Lilia has no Urdu and prints it as Arabic.
+    /// </summary>
+    internal static bool PersianLetters(string text)
+    {
+        int script = 0, own = 0, yehKeheh = 0, arabicYehKaf = 0, urdu = 0;
+        foreach (var ch in text)
+        {
+            if (ch is >= '\u0600' and <= '\u06FF' or >= '\u0750' and <= '\u077F' or >= '\uFB50' and <= '\uFEFF' && char.IsLetter(ch)) script++;
+            switch (ch)
+            {
+                case '\u067E' or '\u0686' or '\u0698' or '\u06AF': own++; break;            // پ چ ژ گ
+                case '\u06CC' or '\u06A9': yehKeheh++; break;                               // ی ک
+                case '\u064A' or '\u0643': arabicYehKaf++; break;                           // ي ك
+                case '\u0679' or '\u0688' or '\u0691' or '\u06BA' or '\u06D2': urdu++; break; // ٹ ڈ ڑ ں ے
+            }
+        }
+        if (script == 0 || urdu > script * 0.005) return false;
+        return (yehKeheh >= 3 && yehKeheh >= arabicYehKaf * 2) || (own >= 3 && own >= script * 0.01);
+    }
+
+    /// <summary>
     /// The language <paramref name="text"/> is written in, as a code of <see cref="Specs"/>; "en" when
-    /// there is too little text or no clear winner. Scripts first (Arabic, Hebrew, kana, Hangul, Han,
+    /// there is too little text or no clear winner. Scripts first (Arabic or Persian, Hebrew, kana, Hangul, Han,
     /// Cyrillic, Greek), then the share of each Latin language's most frequent words.
     /// </summary>
     public static string Detect(string text)
@@ -480,7 +527,7 @@ public static class DocumentLanguage
         }
         if (letters < 10) return "en";
         bool Most(int n) => n > letters * 0.3;
-        if (Most(arabic)) return "ar";
+        if (Most(arabic)) return PersianLetters(text) ? "fa" : "ar";
         if (Most(hebrew)) return "he";
         if (kana > 0 && Most(kana + han)) return "ja";
         if (Most(hangul)) return "ko";
