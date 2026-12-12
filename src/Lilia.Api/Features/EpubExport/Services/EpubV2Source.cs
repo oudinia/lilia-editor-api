@@ -18,6 +18,9 @@ public sealed record EpubV2SourceDocument(
     public string? LatexPackages { get; init; }
     public string? LatexDocumentClass { get; init; }
     public string? Look { get; init; }
+    /// <summary>The publisher profile, whose BibTeX style decides the references' order in the PDF, and so in the book
+    /// (12 Dec 2026).</summary>
+    public string? PublisherProfile { get; init; }
 
     /// <summary>Who pays for the pictures' compiles (the TikZ drafts' per-person budget): the person exporting.</summary>
     public string BudgetKey { get; init; } = "epub-export";
@@ -76,7 +79,7 @@ public sealed class EpubV2DbDocumentSource : IEpubV2DocumentSource
             doc.CustomPreamble, doc.LabelNumbers, doc.HeadingNumbering, Lilia.Api.Services.DocumentExportService.IsChapterClass(doc), doc.UpdatedAt)
         {
             OwnerId = doc.OwnerId, LatexEngine = doc.LatexEngine, LatexPackages = doc.LatexPackages,
-            LatexDocumentClass = doc.LatexDocumentClass, Look = doc.Look,
+            LatexDocumentClass = doc.LatexDocumentClass, Look = doc.Look, PublisherProfile = doc.PublisherProfile,
             BudgetKey = string.IsNullOrEmpty(requestedBy) ? "epub-export" : requestedBy,
         };
         return new EpubV2DbDocumentSource(db, storage, source, assets);

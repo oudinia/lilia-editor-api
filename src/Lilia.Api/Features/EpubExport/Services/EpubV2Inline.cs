@@ -62,6 +62,23 @@ public sealed class EpubV2InlineParser
         ["textperthousand"] = "‰", ["textellipsis"] = "…", ["textregistered"] = "®", ["texttrademark"] = "™", ["textcopyright"] = "©",
         ["textsection"] = "§", ["textparagraph"] = "¶", ["P"] = "¶", ["textdagger"] = "†", ["dag"] = "†", ["textdaggerdbl"] = "‡",
         ["ddag"] = "‡", ["textbullet"] = "•", ["textohm"] = "Ω",
+        // A bibliography's block separator (thebibliography, BibTeX's .bbl): a space between the parts of a reference
+        // (12 Dec 2026, the tester's science EPUB: "Einstein. newblock Über…").
+        ["newblock"] = " ",
+        // The letters LaTeX writes as commands (Stra\ss e, {\o}, \ae): BibTeX fields and imported references hold them.
+        ["ss"] = "ß", ["o"] = "ø", ["O"] = "Ø", ["aa"] = "å", ["AA"] = "Å", ["ae"] = "æ", ["AE"] = "Æ",
+        ["oe"] = "œ", ["OE"] = "Œ", ["l"] = "ł", ["L"] = "Ł", ["i"] = "ı", ["j"] = "ȷ",
+    };
+
+    /// <summary>
+    /// LaTeX's accents (12 Dec 2026, the tester's science EPUB: <c>{\"U}ber</c> read <c>"Uber</c>): the symbol ones
+    /// (<c>\' \` \^ \" \~ \= \.</c>) and the one-letter ones (<c>\c{c}</c>, <c>\v{s}</c>…), as combining marks.
+    /// </summary>
+    private static readonly Dictionary<char, string> AccentMarks = new()
+    {
+        ['\''] = "\u0301", ['`'] = "\u0300", ['^'] = "\u0302", ['"'] = "\u0308", ['~'] = "\u0303", ['='] = "\u0304", ['.'] = "\u0307",
+        ['u'] = "\u0306", ['v'] = "\u030C", ['H'] = "\u030B", ['c'] = "\u0327", ['k'] = "\u0328", ['r'] = "\u030A",
+        ['d'] = "\u0323", ['b'] = "\u0331",
     };
 
     /// <summary>
@@ -75,6 +92,7 @@ public sealed class EpubV2InlineParser
         "textless", "textgreater", "slash", "textcelsius", "textmu", "texttimes", "textdiv", "textpm", "textminus",
         "textperthousand", "textellipsis", "textregistered", "texttrademark", "textcopyright", "textsection", "textparagraph",
         "P", "textdagger", "dag", "textdaggerdbl", "ddag", "textbullet", "textohm",
+        "newblock", "ss", "o", "O", "aa", "AA", "ae", "AE", "oe", "OE", "l", "L", "i", "j",
     };
 
     /// <summary>Between the two keys of a range reference (<see cref="EpubV2InlineXref"/> of form "range").</summary>
@@ -305,6 +323,13 @@ public sealed class EpubV2InlineParser
         }
         if (!char.IsAsciiLetter(next))
         {
+            // An accent on the letter after it ({\"U}ber, \'{e}, \^\i): the accented letter.
+            if (AccentMarks.ContainsKey(next) && Accented(s, i + 2, next) is { } accented)
+            {
+                text.Append(accented.Text);
+                i = accented.End;
+                return true;
+            }
             switch (next)
             {
                 case '\\':
@@ -351,6 +376,26 @@ public sealed class EpubV2InlineParser
         // A word-like command ends at a space it swallows ("\LaTeX is" keeps one space: the next one).
         i = j;
 
+        // A one-letter accent (\c{c}, \v{s}, \H{o}): its letter accented, any further group read as text.
+        if (name.Length == 1 && AccentMarks.ContainsKey(name[0]) && args.Count > 0 && Accented("{" + args[0] + "}", 0, name[0]) is { } letter)
+        {
+            text.Append(letter.Text);
+            foreach (var extra in args.Skip(1)) foreach (var n in ParseRange(extra)) add(n);
+            return true;
+        }
+        // …and its spaced form ({\c c}, {\u g}): the one letter after the space.
+        if (name.Length == 1 && AccentMarks.ContainsKey(name[0]) && args.Count == 0 && optional.Count == 0)
+        {
+            var k = i;
+            while (k < s.Length && s[k] == ' ') k++;
+            if (k > i && k < s.Length && char.IsLetter(s[k]) && (k + 1 >= s.Length || !char.IsLetter(s[k + 1])))
+            {
+                text.Append((s[k] + AccentMarks[name[0]]).Normalize(System.Text.NormalizationForm.FormC));
+                i = k + 1;
+                return true;
+            }
+        }
+
         if (LatexMarks.TryGetValue(name, out var mark) && args.Count > 0)
         {
             add(new EpubV2InlineMark(mark, mark == "code" ? new[] { new EpubV2InlineText(args[0]) } : ParseRange(args[0])));
@@ -359,7 +404,8 @@ public sealed class EpubV2InlineParser
         }
         if (Words.TryGetValue(name, out var word))
         {
-            text.Append(word);
+            // A space-like word after a space is that space (". \newblock X" reads ". X").
+            if (!(word == " " && text.Length > 0 && char.IsWhiteSpace(text[^1]))) text.Append(word);
             // An empty group ends the word ("\textdegree{}C"); otherwise a symbol swallows the spaces after it.
             if (optional.Count == 0 && string.CompareOrdinal(s, i, "{}", 0, 2) == 0) i += 2;
             else if (optional.Count == 0 && SymbolWords.Contains(name))
@@ -450,6 +496,42 @@ public sealed class EpubV2InlineParser
         // ("\enlargethispage{12pt}", "\raisebox{-12pt}{…}") is layout, not text.
         foreach (var arg in args.Where(a => !LengthArgument.IsMatch(a))) foreach (var n in ParseRange(arg)) add(n);
         return true;
+    }
+
+    /// <summary>
+    /// The letter an accent at <paramref name="from"/> puts its mark on: a braced letter (<c>{e}</c>, <c>{\i}</c>), a bare
+    /// one (<c>e</c>, <c>\i</c>), or nothing (<c>\^{}</c> is the mark alone, as LaTeX prints it). Null when what follows
+    /// isn't one of those (the command is then read as before).
+    /// </summary>
+    private static (string Text, int End)? Accented(string s, int from, char mark)
+    {
+        static string? Dotless(string s, int at, out int end)
+        {
+            end = at;
+            if (at + 1 < s.Length && s[at] == '\\' && s[at + 1] is 'i' or 'j' && (at + 2 >= s.Length || !char.IsAsciiLetter(s[at + 2])))
+            {
+                end = at + 2;
+                while (end < s.Length && s[end] == ' ') end++;
+                return s[at + 1].ToString();
+            }
+            return null;
+        }
+        string Compose(string letter) => (letter + AccentMarks[mark]).Normalize(System.Text.NormalizationForm.FormC);
+
+        var k = from;
+        if (k < s.Length && s[k] == '{')
+        {
+            var close = ClosingBrace(s, k);
+            if (close < 0) return null;
+            var inner = s[(k + 1)..close].Trim();
+            if (inner.Length == 0) return (mark is '"' ? "¨" : mark is '=' ? "¯" : mark.ToString(), close + 1);
+            if (inner.Length == 1 && char.IsLetter(inner[0])) return (Compose(inner), close + 1);
+            if (Dotless(inner, 0, out var e) is { } d && e == inner.Length) return (Compose(d), close + 1);
+            return null;
+        }
+        if (Dotless(s, k, out var end) is { } dotless) return (Compose(dotless), end);
+        if (k < s.Length && char.IsLetter(s[k])) return (Compose(s[k].ToString()), k + 1);
+        return null;
     }
 
     private static int ClosingBrace(string s, int open)

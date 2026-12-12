@@ -133,6 +133,27 @@ public static class EpubV2Fixtures
         })),
     };
 
+    /// <summary>The science document's references as its import left them: a thebibliography's \bibitem lines, as text.</summary>
+    public const string ScienceReferences =
+        "@cite[einstein1905] A.~Einstein. \\newblock {\\\"U}ber einen die Erzeugung und Verwandlung des Lichtes betreffenden heuristischen Gesichtspunkt. \\newblock \\emph{Annalen der Physik}, 17(6):132--148, 1905.\n" +
+        "@cite[knuth1984] D.~E. Knuth. \\newblock \\emph{The {\\TeX}book}. \\newblock Addison-Wesley, Reading, Massachusetts, 1984.\n" +
+        "@cite[goldstein2002] H.~Goldstein, C.~Poole, and J.~Safko. \\newblock \\emph{Classical Mechanics}. \\newblock Addison-Wesley, San Francisco, third edition, 2002.\n" +
+        "@cite[feynman1963] R.~P. Feynman, R.~B. Leighton, and M.~Sands. \\newblock \\emph{The Feynman Lectures on Physics}, volume~1. \\newblock Addison-Wesley, Reading, Massachusetts, 1963.\n" +
+        "@cite[landau1976] L.~D. Landau and E.~M. Lifshitz. \\newblock \\emph{Mechanics}, volume~1 of \\emph{Course of Theoretical Physics}. \\newblock Butterworth-Heinemann, Oxford, third edition, 1976.";
+
+    /// <summary>The tester's science document (12 Dec 2026), shortened: a contents block, numbered sections, and an imported
+    /// thebibliography cited out of its written order.</summary>
+    public static List<(string, string)> Science() => new()
+    {
+        ("title", J(new { title = "Damped oscillations", author = "Tester" })),
+        ("tableOfContents", J(new { })),
+        ("heading", J(new { text = "Introduction", level = 1 })),
+        ("paragraph", J(new { text = @"Mechanics~\cite{goldstein2002} and Feynman's lectures~\cite{feynman1963}." })),
+        ("heading", J(new { text = "Scope", level = 2 })),
+        ("paragraph", J(new { text = @"Radiation~\cite{einstein1905,landau1976}; computing~\cite{knuth1984}." })),
+        ("bibliography", J(new { text = ScienceReferences, title = "References" })),
+    };
+
     public static List<BibliographyEntry> Entries() => new()
     {
         new() { CiteKey = "knuth84", EntryType = "book", Data = JsonDocument.Parse(J(new { author = "Donald E. Knuth", title = "The {\\TeX}book", publisher = "Addison-Wesley", year = "1984" })) },

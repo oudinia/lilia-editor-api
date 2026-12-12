@@ -150,7 +150,7 @@ public sealed class EpubV2Exporter
         var (prepassHits, prepassMisses) = await PrepassAsync(source, catalog, target, math, macros, names, theoremNames, pictures, doc, language.Rtl, ct);
         timings["prepass"] = clock.ElapsedMilliseconds - mark;
 
-        var bibliography = await BibliographyAsync(source, outline, ct);
+        var bibliography = await BibliographyAsync(source, outline, renderer, ct);
         var state = new EpubV2WriteState(target, outline, doc, names, language, bibliography, source) { TocDepth = _tocDepth };
         if (bibliography.Count > 0 && outline.BibliographyBlock is null)
         {
@@ -205,7 +205,7 @@ public sealed class EpubV2Exporter
             var tag = row is null ? null : OpenTagFor(target, row, "references");
             if (tag is not null) s.Append(tag.Value.Open);
             s.Append("<h2>").Append(EpubV2Xml.Text(names.References)).Append("</h2>");
-            s.Append(state.BibliographyList());
+            s.Append(await state.BibliographyListAsync(ct));
             if (tag is not null) s.Append(tag.Value.Close);
             await state.EmitAsync(s.ToString());
             await state.CloseFileAsync(zip, ct);
@@ -311,37 +311,82 @@ public sealed class EpubV2Exporter
 
     // ── Bibliography ─────────────────────────────────────────────────
 
-    public sealed record EpubV2BibItem(string Key, string Anchor, int Number, string Html);
+    /// <summary>One reference: its anchor and number, its text as XHTML (which may hold tokens: a citation, a link), and
+    /// what writing it needs (manifest properties such as mathml) or said (warnings).</summary>
+    public sealed record EpubV2BibItem(string Key, string Anchor, int Number, string Html)
+    {
+        public IReadOnlyList<string> Properties { get; init; } = [];
+        public IReadOnlyList<string> Warnings { get; init; } = [];
+        public bool HasMath { get; init; }
+    }
 
     /// <summary>
-    /// The references, as the Word export lists them (MCP-98): the document's entries and the bibliography block's own
-    /// lines, the cited ones, ordered as BibTeX's plain style prints them, numbered.
+    /// The references, as the PDF lists them (MCP-98, then 12 Dec 2026): the document's entries and the bibliography
+    /// block's own lines, the cited ones, numbered in the order the PDF's BibTeX style prints them. The PDF writes them to
+    /// references.bib with the publisher's style or <c>plain</c> (<see cref="BibliographyStyle"/>): a style that keeps
+    /// citation order (unsrt, IEEEtran: <see cref="BibliographyOrder.KeepsCitationOrder"/>) lists them as first cited;
+    /// the others sort by author, year and title, and entries with none of those (a <c>thebibliography</c>'s
+    /// <c>\bibitem</c> lines, imported as text) tie and keep the order they are first cited in, as BibTeX leaves them.
+    /// Each entry's text is LaTeX, written by the reader the body's paragraphs go through (<see cref="EpubV2BlockRenderer.InlineAsync"/>):
+    /// <c>\newblock</c>, <c>\emph</c>, <c>{\TeX}</c> and accents read as the PDF prints them.
     /// </summary>
-    private static async Task<List<EpubV2BibItem>> BibliographyAsync(IEpubV2DocumentSource source, EpubV2Outline outline, CancellationToken ct)
+    private static async Task<List<EpubV2BibItem>> BibliographyAsync(IEpubV2DocumentSource source, EpubV2Outline outline, EpubV2BlockRenderer renderer,
+        CancellationToken ct)
     {
         var stored = (await source.BibliographyAsync(ct)).ToList();
         var all = Lilia.Api.Services.LaTeXExportService.WithTextEntries(outline.BibliographyBlocks, stored);
-        foreach (var b in outline.BibliographyBlocks) b.Content.Dispose();
         var cited = outline.CitedKeys;
         var firstCited = cited.Select((k, i) => (k, i)).GroupBy(x => x.k).ToDictionary(g => g.Key, g => g.First().i, StringComparer.Ordinal);
-        if (outline.BibliographyBlock is null && cited.Count == 0) return new List<EpubV2BibItem>();
-        var listed = all
+        if (outline.BibliographyBlock is null && cited.Count == 0)
+        {
+            foreach (var b in outline.BibliographyBlocks) b.Content.Dispose();
+            return new List<EpubV2BibItem>();
+        }
+        var candidates = all
             .Where(e => cited.Count == 0 || cited.Contains("*") || firstCited.ContainsKey(e.CiteKey))
-            .Select(e => (Entry: e, Fields: Fields(e)))
-            .OrderBy(e => BibTeXField.ShortAuthors(e.Fields.GetValueOrDefault("author")), StringComparer.CurrentCultureIgnoreCase)
-            .ThenBy(e => e.Fields.GetValueOrDefault("year") ?? "", StringComparer.Ordinal)
-            .ThenBy(e => e.Fields.GetValueOrDefault("title") ?? "", StringComparer.CurrentCultureIgnoreCase)
-            .ThenBy(e => firstCited.GetValueOrDefault(e.Entry.CiteKey, int.MaxValue))
+            .Select(e => (Entry: e, Raw: RawFields(e), Fields: Fields(e)))
             .ToList();
+        foreach (var b in outline.BibliographyBlocks) b.Content.Dispose();
+        // LINQ's OrderBy is stable: entries never cited (\nocite{*}) keep their order after the cited ones.
+        var listed = BibliographyOrder.KeepsCitationOrder(BibliographyStyle(source.Document))
+            ? candidates.OrderBy(e => firstCited.GetValueOrDefault(e.Entry.CiteKey, int.MaxValue)).ToList()
+            : candidates
+                .OrderBy(e => BibTeXField.ShortAuthors(e.Fields.GetValueOrDefault("author")), StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(e => e.Fields.GetValueOrDefault("year") ?? "", StringComparer.Ordinal)
+                .ThenBy(e => e.Fields.GetValueOrDefault("title") ?? "", StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(e => firstCited.GetValueOrDefault(e.Entry.CiteKey, int.MaxValue))
+                .ToList();
         var used = new HashSet<string>(StringComparer.Ordinal);
         var items = new List<EpubV2BibItem>();
-        foreach (var (entry, fields) in listed)
+        foreach (var (entry, raw, fields) in listed)
         {
+            ct.ThrowIfCancellationRequested();
             var anchor = EpubV2Xml.Id("bib-" + entry.CiteKey);
             for (var k = 2; !used.Add(anchor); k++) anchor = EpubV2Xml.Id($"bib-{entry.CiteKey}-{k}");
-            items.Add(new EpubV2BibItem(entry.CiteKey, anchor, items.Count + 1, FormatEntry(fields)));
+            var written = await FormatEntryAsync(raw, fields, renderer);
+            items.Add(new EpubV2BibItem(entry.CiteKey, anchor, items.Count + 1, written.Html)
+            {
+                Properties = written.Properties, Warnings = written.Warnings, HasMath = written.HasMath,
+            });
         }
         return items;
+    }
+
+    /// <summary>The BibTeX style the PDF export writes for this document: its publisher's (profile or class), else plain
+    /// (LaTeXExportService: <c>PublisherProfiles.BibliographyStyleFor(…) ?? BibStyleName("plain")</c>; natbib's
+    /// variants of plain and unsrt order the same way).</summary>
+    internal static string BibliographyStyle(EpubV2SourceDocument doc) =>
+        Lilia.Engines.Publishers.PublisherProfiles.BibliographyStyleFor(doc.PublisherProfile,
+            LaTeXPreambleBuilder.ResolveClassName(new Document { LatexDocumentClass = doc.LatexDocumentClass })) ?? "plain";
+
+    /// <summary>A field as stored (LaTeX), for the text; <see cref="Fields"/> is the plain reading, for sorting and links.</summary>
+    private static Dictionary<string, string> RawFields(BibliographyEntry e)
+    {
+        var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (e.Data?.RootElement.ValueKind == JsonValueKind.Object)
+            foreach (var p in e.Data.RootElement.EnumerateObject())
+                fields[p.Name] = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() ?? "" : p.Value.ToString();
+        return fields;
     }
 
     private static Dictionary<string, string> Fields(BibliographyEntry e)
@@ -353,33 +398,45 @@ public sealed class EpubV2Exporter
         return fields;
     }
 
-    private static string FormatEntry(Dictionary<string, string> f)
+    private sealed record EpubV2WrittenEntry(string Html, IReadOnlyList<string> Properties, IReadOnlyList<string> Warnings, bool HasMath);
+
+    private static async Task<EpubV2WrittenEntry> FormatEntryAsync(Dictionary<string, string> raw, Dictionary<string, string> plain,
+        EpubV2BlockRenderer renderer)
     {
-        string? F(params string[] names) => names.Select(n => f.GetValueOrDefault(n)).FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
+        string? F(params string[] names) => names.Select(n => raw.GetValueOrDefault(n)).FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
+        string? P(params string[] names) => names.Select(n => plain.GetValueOrDefault(n)).FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
         var sb = new StringBuilder();
-        void Part(string? text, bool italic = false)
+        var properties = new HashSet<string>(StringComparer.Ordinal);
+        var warnings = new List<string>();
+        var hasMath = false;
+        async Task Part(string? latex, bool italic = false)
         {
-            if (string.IsNullOrWhiteSpace(text)) return;
+            if (string.IsNullOrWhiteSpace(latex)) return;
+            var f = await renderer.InlineAsync(latex);
+            foreach (var p in f.Properties) properties.Add(p);
+            warnings.AddRange(f.Warnings);
+            hasMath |= f.HasMath;
+            var html = f.Xhtml.Trim().TrimEnd('.');
+            if (html.Length == 0) return;
             if (sb.Length > 0) sb.Append(' ');
-            var t = EpubV2Xml.Text(text.TrimEnd('.'));
-            sb.Append(italic ? $"<em>{t}</em>" : t).Append('.');
+            sb.Append(italic ? $"<em>{html}</em>" : html).Append('.');
         }
-        Part(F("author", "authors", "editor")?.Replace(" and ", ", "));
-        Part(F("title"));
-        Part(F("journal", "booktitle", "journaltitle"), italic: true);
+        await Part(F("author", "authors", "editor")?.Replace(" and ", ", "));
+        await Part(F("title"));
+        await Part(F("journal", "booktitle", "journaltitle"), italic: true);
         var vol = F("volume");
         var num = F("number", "issue");
         var pages = F("pages");
-        var details = string.Join(", ", new[] { vol is null ? null : num is null ? vol : $"{vol}({num})", pages is null ? null : $"pp. {pages}" }.Where(x => x is not null));
-        Part(details);
-        Part(F("publisher", "institution", "school", "organization"));
-        Part(F("year", "date"));
-        Part(F("note", "howpublished"));
-        var doi = F("doi");
-        var url = doi is not null ? (doi.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? doi : "https://doi.org/" + doi) : F("url");
+        var details = string.Join(", ", new[] { vol is null ? null : num is null ? vol : $"{vol}({num})", pages is null ? null : $"pp.~{pages}" }.Where(x => x is not null));
+        await Part(details);
+        await Part(F("publisher", "institution", "school", "organization"));
+        await Part(F("year", "date"));
+        await Part(F("note", "howpublished"));
+        var doi = P("doi");
+        var url = doi is not null ? (doi.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? doi : "https://doi.org/" + doi) : P("url");
         if (url is not null && Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme is "http" or "https")
             sb.Append(' ').Append("<a href=\"").Append(EpubV2Xml.Attr(u.AbsoluteUri)).Append("\">").Append(EpubV2Xml.Text(doi is not null ? "doi:" + doi : url)).Append("</a>");
-        return sb.Length == 0 ? "" : sb.ToString();
+        return new EpubV2WrittenEntry(sb.ToString(), properties.ToList(), warnings, hasMath);
     }
 
     // ── Writing state: the open chapter, the manifest, tokens ────────
@@ -448,6 +505,12 @@ public sealed class EpubV2Exporter
             Target = target; Outline = outline; Doc = doc; Names = names; Language = language; Bibliography = bibliography; Source = source;
             _bibByKey = bibliography.GroupBy(b => b.Key).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
             _bibAnchors = _bibByKey.ToDictionary(b => b.Key, b => b.Value.Anchor, StringComparer.Ordinal);
+            // The references' own warnings and maths (written by the inline reader before the book), counted once.
+            foreach (var item in bibliography)
+            {
+                Warnings.AddRange(item.Warnings);
+                HasMath |= item.HasMath;
+            }
         }
 
         public void Absorb(EpubV2Fragment f, bool writeWarnings)
@@ -604,7 +667,8 @@ public sealed class EpubV2Exporter
                     return fn.ToString();
                 case "xref": return Xref(arg);
                 case "cite": return Cite(arg);
-                case "bib": return BibliographyList();
+                // The references' text may hold tokens of its own (a citation, a picture): resolved here, in this file.
+                case "bib": return await ResolveAsync(BibliographyList(), block, ct);
                 case "img": return await ImageAsync(arg, ct);
                 // A label in text: its target, once, in the block the outline placed it in.
                 case "anchor":
@@ -695,9 +759,18 @@ public sealed class EpubV2Exporter
             return "[" + string.Join(", ", parts) + "]";
         }
 
+        /// <summary>The references for the file they close (the references file at the end, without a bibliography block).</summary>
+        public Task<string> BibliographyListAsync(CancellationToken ct) => ResolveAsync(BibliographyList(), Outline.FileOf.Count, ct);
+
+        /// <summary>
+        /// The references as a list (class <c>references</c>): each item starts with its label, "[1]", as the PDF prints
+        /// it. The list's own numbers are hidden by the stylesheet (12 Dec 2026, the tester's science EPUB read
+        /// "1. [1] …"); the list stays an ol, so a reader's count and the label agree.
+        /// </summary>
         public string BibliographyList()
         {
             if (Bibliography.Count == 0) return "<p class=\"no-references\">—</p>";
+            foreach (var p in Bibliography.SelectMany(b => b.Properties)) _fileProperties.Add(p);
             var row = Target.Catalog.Mapping(BlockTypes.Bibliography, "");
             var ol = (row is null ? null : Target.Element(row.InnerElementId)) ?? "ol";
             var entryType = Target.SemanticNamed("structural-semantic", "biblioentry");
@@ -1121,6 +1194,13 @@ public sealed class EpubV2Exporter
         return string.Join(" ", parts);
     }
 
+    /// <summary>
+    /// The book's stylesheet, the same for EPUB 3 and EPUB 2.0.1 (CSS 2 only). 12 Dec 2026 (the tester's science EPUB): the
+    /// Contents page (the nav's <c>ol</c>, required by EPUB 3) and the references list hide their list numbers, which
+    /// doubled the entries' own ("1. 1 Introduction", "2. 1.2 Scope", "1. [1] Einstein"); a reference hangs from its label.
+    /// A short table header (<c>γ (s⁻¹)</c>) may still wrap at phone width: <c>white-space: nowrap</c> on header cells would
+    /// make a table with several of them wider than the screen, so it is not set.
+    /// </summary>
     private const string Css = """
         body { font-family: serif; line-height: 1.5; margin: 0 1em; }
         h1, h2, h3, h4, h5, h6 { font-family: sans-serif; line-height: 1.25; }
@@ -1155,6 +1235,9 @@ public sealed class EpubV2Exporter
         .noteref { vertical-align: super; font-size: 0.75em; }
         .footnote { font-size: 0.9em; }
         .references li { margin-bottom: 0.4em; }
+        #toc ol, ol.references, ul.references { list-style: none; list-style-type: none; padding-left: 0; margin-left: 0; }
+        #toc ol ol { padding-left: 1.5em; }
+        .references li { padding-left: 2.2em; text-indent: -2.2em; }
         .lilia-unsupported { color: #a33; font-style: italic; }
         .lilia-missing-image { color: #555; border: 1px dashed #999; padding: 0.2em 0.5em; display: inline-block; font-size: 0.9em; }
         figure.inline-figure { margin: 0.8em 0; text-align: center; }

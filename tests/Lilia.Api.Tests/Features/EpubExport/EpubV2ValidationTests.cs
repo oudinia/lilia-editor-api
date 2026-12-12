@@ -50,6 +50,8 @@ public class EpubV2ValidationTests : IntegrationTestBase
         { "arxiv", "3.4" }, { "arxiv", "3.0" }, { "arxiv", "2.0.1" },
         // The reader's second pass (4 Dec 2026): Calculus Made Easy's \tag* displays, refused in EPUB 3 (RSC-005, mtd width).
         { "tags", "3.4" }, { "tags", "3.0" }, { "tags", "2.0.1" },
+        // The tester's science document (12 Dec 2026): references read through the inline reader, list numbers hidden.
+        { "science", "3.4" }, { "science", "2.0.1" },
     };
 
     private async Task<string> WriteSampleAsync(string sample, string version) => (await ExportSampleAsync(sample, version)).Path;
@@ -67,6 +69,7 @@ public class EpubV2ValidationTests : IntegrationTestBase
             "every-block-type" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Every block type"), EpubV2Fixtures.EveryBlockType()),
             "arabic" => new InMemoryEpubSource(EpubV2Fixtures.Doc("كتاب", "auto"), EpubV2Fixtures.Arabic()),
             "pictures" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Pictures and Tables"), EpubV2Fixtures.PicturesAndTables()),
+            "science" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Damped oscillations"), EpubV2Fixtures.Science()),
             "known-bad" => new InMemoryEpubSource(EpubV2Fixtures.Doc("Known bad cases"), EpubV2Fixtures.KnownBad()),
             "precision" => new InMemoryEpubSource(EpubV2Fixtures.PrecisionDoc(), EpubV2Fixtures.Precision(), EpubV2Fixtures.Entries()),
             "katex" => new InMemoryEpubSource(EpubV2Fixtures.Doc("KaTeX environments"), EpubV2Fixtures.KatexSample()),
