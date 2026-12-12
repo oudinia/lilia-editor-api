@@ -41,6 +41,37 @@ def patched_env(*a, **k):
 
 e2c.patched_env = patched_env
 
+# E2B_FONTRES=obj: pdftex-fontres.patch names font resources by object number (LILIA_PDF_FONTRES=obj), so the cold
+# reference is the patched pdfTeX with the same switch, and each edit also gets a stock compile that fontres-same.py
+# compares with it: the two must differ in the font resource names only.
+FONTRES = os.environ.get("E2B_FONTRES") == "obj"
+if FONTRES:
+    os.environ["LILIA_PDF_FONTRES"] = "obj"
+
+
+class engine:
+    """Inside: plain pdflatex is the patched build (E2C_BIN), when FONTRES."""
+    def __init__(self, patched):
+        self.patched = patched and FONTRES
+
+    def __enter__(self):
+        self.path = os.environ["PATH"]
+        if self.patched:
+            os.environ["PATH"] = e2c.BIN + ":" + self.path
+
+    def __exit__(self, *a):
+        os.environ["PATH"] = self.path
+
+
+def names_only(stock, patched):
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        open(d + "/a.pdf", "wb").write(stock)
+        open(d + "/b.pdf", "wb").write(patched)
+        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fontres-same.py"),
+                            d + "/a.pdf", d + "/b.pdf"], capture_output=True, text=True)
+        return r.returncode == 0, (r.stdout or r.stderr).strip()[:200]
+
 
 class Checkpoints(e2c.Checkpoints):
     def kill_after(self, line):
@@ -102,13 +133,16 @@ def main():
     end = max(k for k, l in enumerate(lines1) if l.lstrip().startswith(r"\end{document}")) + 1
     every = max(1, (end - begin) // e2c.SPREAD)
 
+    cfmt = pfmt if FONTRES else fmt            # the cold reference's format
     e2a.clean(wd)
-    e2a.cold_pass(wd, v1, fmt)
-    e2a.cold_pass(wd, v1, fmt)
+    with engine(True):
+        e2a.cold_pass(wd, v1, cfmt)
+        e2a.cold_pass(wd, v1, cfmt)
     kept = e2a.snap(wd)
     prev_lines = e2c.text_lines(wd + "/document.pdf")
     e2c.reset(wd, kept, v1)
-    c1, _ = e2a.cold_pass(wd, v1, fmt)
+    with engine(True):
+        c1, _ = e2a.cold_pass(wd, v1, cfmt)
     ck = Checkpoints(base + "/ck")
     e2c.reset(wd, kept, v1)
     t = time.perf_counter()
@@ -142,7 +176,12 @@ def main():
             v2 = "\n".join(ls)
             L = line + 1
 
-            ct, cp, crc = e2a.compile_like_production(wd, v2, fmt, kept, warm=False)
+            stock = None
+            if FONTRES:                             # stock pdfTeX, for the names-only check
+                e2a.compile_like_production(wd, v2, fmt, kept, warm=False)
+                stock = open(wd + "/document.pdf", "rb").read() if os.path.exists(wd + "/document.pdf") else None
+            with engine(True):
+                ct, cp, crc = e2a.compile_like_production(wd, v2, cfmt, kept, warm=False)
             cold_pdf = open(wd + "/document.pdf", "rb").read() if os.path.exists(wd + "/document.pdf") else None
             cold_kept = e2a.snap(wd)
             cur_lines = e2c.text_lines(wd + "/document.pdf") if cold_pdf else None
@@ -198,6 +237,9 @@ def main():
                          "identical": cold_pdf is not None and cold_pdf == ck_pdf, "bg": bg, "bg_identical": bg_same,
                          "kept_same": e2a.snap(wd) == cold_kept, "checkpoints": len(ck.live),
                          "pss_mb": round(ck.pss_kb() / 1024, 1), "pdf_bytes": len(cold_pdf or b"")})
+            if FONTRES:
+                rows[-1]["stock_names_only"], rows[-1]["stock_check"] = (
+                    names_only(stock, cold_pdf) if stock and cold_pdf else (False, "no PDF"))
             print(json.dumps(rows[-1]), flush=True)
             kept, prev, prev_lines = cold_kept, v2, cur_lines
     finally:

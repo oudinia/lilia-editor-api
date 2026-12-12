@@ -1,22 +1,23 @@
-# #318 E2b: reuse the old run's pages after an edit (parked, 8 Dec 2026)
+# #318 E2b: reuse the old run's pages after an edit (paused, 12 Dec 2026)
 
 Research only. A local pdfTeX build (TeX Live untouched, nothing upstream, nothing shipped). It builds on E2
 (`../tex-e2`, PR #787): checkpoints forked at line boundaries, so a compile resumes from the last checkpoint
 before the edit. E2 still typesets everything after the edit again. E2b tries to stop early: once the new run's
 state matches the old run's, the old run's pages are reused.
 
-**Parked** on 8 Dec at Oussama's request, so a deliverable can come first. This branch holds the work as it stood.
-No more engine work is planned on it until then.
+**Parked** on 8 Dec at Oussama's request, resumed on 12 Dec, and **paused again on 12 Dec** for Lilia for Typst
+(proof of concept 2). This branch holds the work as it stood; the one step left open is the 15-edit rerun after the
+last fix (see "Next, not built").
 
 ## In short
 
 | | |
 |---|---|
 | **Does the splice work?** | Yes, on thesisd (130 pages, pdfLaTeX). |
-| **For which edits?** | Since 12 Dec, ordinary one-word edits too, with the address-free digest (mode 2). With font copies matched by what they are (later on 12 Dec): **13 of 15** random edits handed off. Median 0.75 s against 3.09 s cold (**−76%**); the 13 that handed off took 0.32–1.22 s. All 15 PDFs byte-identical to cold, and the 15 re-laid runs too. Before the font work: 8 of 15, median 0.78 s. |
+| **For which edits?** | Since 12 Dec, ordinary one-word edits too, with the address-free digest (mode 2). With font copies matched by what they are: **13 of 15** random edits handed off, median 0.75 s against 3.09 s cold (**−76%**), all 15 PDFs byte-identical to cold. With font resources named by object (`LILIA_PDF_FONTRES=obj`, a 3-line pdfTeX patch, end of 12 Dec): **14 and 15 of 15** in three runs, median 0.59–0.64 s against 3.00–3.28 s (**−80%**), every PDF identical to the patched engine's cold compile and different from stock pdfTeX's in the `/F` names only. |
 | **Before (byte digest, mode 1)** | The same 15 edits: 0 handoffs, median 2.00 s against 2.94 s (−32%, plain E2). Only a same-length word swap handed off (0.17–0.21 s). |
-| **Which edits still miss?** | 2 of 15: the edit made pdfTeX create an expanded font earlier than the old run did, and a font loaded after that got another internal number. That number is in the PDF (`/F<n>` resource names), so these really differ byte for byte; matching them would mean renumbering fonts at the handoff. A miss costs what plain E2 costs (2.5–2.7 s here). |
-| **Cost** | A digest is a walk of TeX's memory, about 25 ms on thesisd. With one every 20 lines the first run takes 8.2–9.3 s instead of 3.4 s. Memory: 227–253 MB for 34 checkpoints (244 MB with mode 1's canonicalisation). Not optimised. |
+| **Which edits still miss?** | With stock names, 2 of 15: a font got another internal number, and stock pdfTeX writes that number into the PDF. With names by object, none for a reason of state: the one miss in two runs (edit 3497) came from a flaw in the digest (a C pointer's half read as a TeX address), fixed after; 3497 then handed off 3 times in 3. The full 15-edit rerun after that fix was stopped when #318 was paused. A miss costs what plain E2 costs (2–2.7 s). |
+| **Cost** | A digest is a walk of TeX's memory, about 25 ms on thesisd. With one every 20 lines the first run takes 9.3–9.6 s instead of 3.0 s. Memory: 226 MB for 34 checkpoints (the digest's scratch arrays are mapped and unmapped, so checkpoints don't keep copies of them). Not optimised. |
 | **Short documents** | C-003 (74 body lines): 0 handoffs in 15, nothing ships between the edit and the end. Checkpoints alone give 0.21 s against 0.60 s. |
 | **Scope** | pdfTeX only. Research only: a local build, nothing upstream, nothing shipped. LuaTeX untried: the Lua heap may never converge. |
 
@@ -163,6 +164,50 @@ The five new handoffs include the edit that changed the number of lines (1581) a
 old one, and the fonts loaded after it (`ts1-lmr12` at 606; `ec-lmr10`, `lmmi10` and others around line 2064 at
 1055) are numbered one apart until the end. C-003 is unchanged: nothing ships between the edit and the end.
 
+### Font resources named by object (end of 12 Dec, `results/e2b-fontres-*.jsonl`)
+
+The last 2 misses were real differences under stock pdfTeX: it names a font resource `/F<internal font number>`, in
+the page streams, the resource dictionaries and `\pdffontname`. A font loaded after a copy that the edit moved gets
+another number, so its name differs on every later page. Renumbering at the handoff can't fix that: the old run's
+pages, which the splice reuses, already carry the old names.
+
+- **`engine/pdftex-fontres.patch`** (3 lines in `pdftex.web`, applied by `rebuild-pdftex.sh`): with
+  `LILIA_PDF_FONTRES=obj`, the name is the font's PDF object number instead (`liliafontres` in `lilia-ckpt.c`).
+  Without the variable the engine names fonts as stock does. The object number is fixed when the font is first
+  used, in the same order in both runs, so it is the same where the internal number is not.
+- **In the digest, under the switch,** fonts that are not copies are known by rank (their place among the
+  non-copies), and copies are left out entirely: a copy is computed from its base alone, writes nothing of its
+  own, and its glyph bits are merged into its base's object. The counters the answer compares first (fonts,
+  strings, pool, font memory) count without the copies.
+- **The PDF changes**, so the byte check changes too: each edit is compiled cold three ways. The patched engine's
+  cold PDF is the reference (the splice must equal it byte for byte), and `fontres-same.py` checks that it differs
+  from stock pdfTeX's only by the names: it maps each stock `/F<k>` to its object through the resource
+  dictionaries, inflates every stream and compares object by object.
+- **Unreached words (the orphan rule).** Edit 1055 then still missed on one word in a list pdfTeX had lost, whose
+  pointer led to memory since freed in one run and reused in the other. Words in use that the walk didn't reach
+  were hashed with the ordinals of their targets. Now, when nothing holds an unreached word's address (no reached
+  word, eqtb, the save stack, nest, the input stack, PDF memory, the object table, the fonts' glue, the hyphenation
+  lists or a 4-byte value in `.data`/`.bss`, directly or through other unreached words), it can never be read again
+  and only its place and contents are hashed. Any unreached word something holds keeps the full rule.
+- **Two flaws found on the way, fixed:** the digest's scratch arrays, freed into the heap, were rewritten by the
+  main run at each digest and copied into every checkpoint (memory 253 → 424 MB; now mapped and unmapped: 226 MB).
+  And the orphan rule's sweep of `.data`/`.bss` read halves of C pointers, placed at random by ASLR, as possible
+  mem addresses, so the orphans could differ from run to run (edit 3497's miss). The sweep now skips the places
+  the digest leaves out and any 8-byte slot holding an address mapped in the process.
+
+| Run (thesisd, every 20 lines) | Handoffs | Median | Cold median | Identical to cold | Names only vs stock | First run |
+|---|---|---|---|---|---|---|
+| names by object, orphan rule | **15 of 15** | 0.64 s | 3.07 s | 15 of 15 (re-laid: 15) | 15 of 15 | 9.5 s, 424 MB |
+| the same, scratch arrays mapped (run 1) | 14 of 15 | 0.59 s | 3.00 s | 15 of 15 (re-laid: 15) | 15 of 15 | 9.6 s, 226 MB |
+| the same (run 2) | 14 of 15 | 0.63 s | 3.28 s | 15 of 15 (re-laid: 15) | 15 of 15 | 9.5 s, 226 MB |
+| stock names, same engine | 13 of 15 | 0.65 s | 2.95 s | 15 of 15 (re-laid: 15) | (stock) | 9.4 s, 226 MB |
+| C-003, names by object, every 10 lines | 0 of 15 | 0.34 s | 0.63 s | 15 of 15 (re-laid: 15) | 15 of 15 | 1.4 s, 116 MB |
+
+The handoffs took 0.28–1.51 s. The miss in runs 1 and 2 is edit 3497 (the pointer flaw above). After the fix,
+edits 3497 and 1055 were run alone three times: both handed off every time (3540 and 1105), identical to cold
+(`results/e2b-fontres-repeat.jsonl`). The full 15-edit rerun after the fix was not done: #318 was paused for Typst on
+12 Dec.
+
 ### Judgments the byte check can't prove in general
 
 The byte check covers the 30 edits above, not every document. These are choices, written here so they can be
@@ -177,13 +222,17 @@ challenged:
 - TeX's behaviour is assumed not to depend on addresses in mem;
 - a copy's number is assumed never to reach the PDF or TeX's behaviour except through the places hashed by identity
   (checked in `pdftex.web` for the resource names, the font objects and the glyph bits, not for every reader);
-- only a copy's font record is assumed to point at its name string (every copy's name maps to one marker).
+- only a copy's font record is assumed to point at its name string (every copy's name maps to one marker);
+- under `LILIA_PDF_FONTRES=obj`: a copy is assumed to be fully determined by its base and its step (it is left out
+  of the digest), and the object number assumed to be the only font number that reaches the PDF;
+- the orphan rule assumes the roots listed there are every place TeX reads a mem address from; a 4-byte global equal
+  to an address counts as holding it, but two 4-byte globals that together spell a mapped address are skipped.
 
 ### Next, not built
 
-- Fonts loaded after the copies diverged (the 2 remaining misses): renumber the old run's fonts to the new run's
-  numbers at the handoff (every font reference in mem, eqtb and the font arrays), or allocate copies outside the
-  numbers ordinary fonts take. Both are real engine surgery.
+- The 15-edit reruns after the pointer fix (thesisd twice, C-003, stock names), stopped on 12 Dec.
+- Names by object changes the PDF (the `/F` names): fine for a client that only ever shows its own output, but it
+  would need a decision before anything ships.
 - The digest's cost: most of the 1.2 million words are the format's macros, which never change; hash them once per
   checkpoint lineage, or compute digests in a forked child.
 - Edits that add or remove source lines (line numbers shift: out of scope so far).
@@ -209,6 +258,7 @@ challenged:
 | `e2b-diff.py` | The memory diff after an edit (needs the unstripped `pdftex.debug` next to it). |
 | `engine/rebuild-pdftex.sh` | Rebuilds only pdftex after a change to `lilia-ckpt.c` and installs it unstripped (mode 2 needs the symbols). |
 | `e2b-why.py`, `e2b-memwhy.py` | Why a digest didn't match: by region and symbol, and by memory word and owning macro. `LILIA_CKPT_PIECES=4` names single globals. |
+| `engine/pdftex-fontres.patch`, `fontres-same.py` | Font resources named by object, and the check that a PDF differs from stock's by those names only. |
 | `results/` | The runs above. |
 
 ```bash
@@ -225,6 +275,7 @@ E2B_MODE=2 E2B_DIG_EVERY=20 python3 tools/research/tex-e2b/e2b.py thesisd.tex 15
 ```
 
 Environment: as E2 (`E2C_BIN`, `E2_WORK`, `E2_CPUS`), plus `E2B_MODE` (1 bytes, 2 address-free), `E2B_DIG_EVERY`,
+`E2B_FONTRES=obj` (font resources named by object, and the three-way cold check),
 `E2B_EDITS` (forced edits), `E2B_KEEP` (keep the state files), `LILIA_CKPT_DEBUG` (the answer writes its own state
 files to compare), `LILIA_CKPT_TRACE` (objects, nodes, fonts, destination names and per-font hashes in the state
 files; 2 adds eqtb), `LILIA_CKPT_STRS=<n>` (with the trace: strings from number n), `LILIA_CKPT_UNCLAIMED`

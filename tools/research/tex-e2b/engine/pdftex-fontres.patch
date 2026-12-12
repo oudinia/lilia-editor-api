@@ -1,0 +1,52 @@
+--- a/texk/web2c/pdftexdir/pdftex.web
++++ b/texk/web2c/pdftexdir/pdftex.web
+@@ -11359,7 +11359,7 @@
+ pdf_font_name_code, pdf_font_objnum_code: begin
+     set_ff(cur_val);
+     if c = pdf_font_name_code then
+-        print_int(obj_info(pdf_font_num[ff]))
++        print_int(lilia_font_res(obj_info(pdf_font_num[ff])))
+     else
+         print_int(pdf_font_num[ff]);
+ end;
+@@ -16196,7 +16196,7 @@
+     if (k = pdf_last_f) and (font_size[f] = pdf_last_fs) then
+         return;
+     pdf_print("/F");
+-    pdf_print_int(k);
++    pdf_print_int(lilia_font_res(k)); {Lilia \#318 research: \.{LILIA\_PDF\_FONTRES=obj} names it by its object}
+     pdf_print_resname_prefix;
+     pdf_out(" ");
+     pdf_print_real(divide_scaled(font_size[f], one_hundred_bp, 6), 4);
+@@ -19330,7 +19330,7 @@
+     while k <> null do begin
+         pdf_print("/F");
+         set_ff(info(k));
+-        pdf_print_int(ff);
++        pdf_print_int(lilia_font_res(ff));
+         pdf_print_resname_prefix;
+         pdf_out(" ");
+         pdf_print_int(pdf_font_num[ff]);
+--- a/texk/web2c/texmfmp.h
++++ b/texk/web2c/texmfmp.h
+@@ -119,6 +119,10 @@
+ /* Hacks for TeX that are better not to #ifdef, see lib/openclose.c.  */
+ extern int tfmtemp, texinputtype;
+ 
++#if defined (pdfTeX)
++extern integer liliafontres(integer f); /* Lilia #318 research: lib/lilia-ckpt.c */
++#endif
++
+ /* pdfTeX routines also used for e-pTeX, e-upTeX, and XeTeX */
+ #if defined (pdfTeX) || defined (epTeX) || defined (eupTeX) || defined(XeTeX)
+ #if !defined (pdfTeX)
+--- a/texk/web2c/pdftexdir/pdftex.defines
++++ b/texk/web2c/pdftexdir/pdftex.defines
+@@ -21,6 +21,7 @@
+ { pdftex.defines: additions for pdfTeX }
+ 
+ { macros from pdftex.h }
++@define function liliafontres(); { Lilia #318 research: lib/lilia-ckpt.c }
+ @define function pdfcharmarked();
+ @define function getlpcode();
+ @define function getrpcode();

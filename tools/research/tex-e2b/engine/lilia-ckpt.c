@@ -328,6 +328,7 @@ static FILE *lck_tr LCK_S;          /* LILIA_CKPT_TRACE: one line per step of th
 #define LCK_HISTAT(p) ((p) >= memtop - 14 && (p) <= memtop)
 
 static long lck_fid(long f);
+static long lck_tokv(long t);
 
 static int lck_claim(halfword p, int n, int lo)
 {
@@ -408,7 +409,7 @@ static void lck_tok(halfword p)     /* a token list with its reference count */
     for (p = LCK_RH(p); p != LCK_NULL; p = LCK_RH(p)) {
         if (!lck_claim(p, 1, 0))
             return;
-        LCK_TH(LCK_LH(p));
+        LCK_TH(lck_tokv(LCK_LH(p)));
     }
     LCK_TH('t');
 }
@@ -688,20 +689,124 @@ static void lck_nodes(halfword p)   /* a node list */
 #define LCK_FPERM(f) ((f) > 0 && (f) <= fontptr && pdffontexpandratio[f] != 0 && pdffontautoexpand[f] \
                       && pdffontblink[f] > 0 && pdffontblink[f] <= fontptr && pdffontexpandratio[pdffontblink[f]] == 0)
 
+/* Font resource names (LILIA_PDF_FONTRES=obj). pdfTeX names a font in the PDF /F<n>, n its internal number, and a
+   font loaded after the two runs made their copies at other moments has another number. With this switch the name
+   is the font object's number instead (pdftex-fontres.patch calls this), and the internal number of a font that is
+   not a copy reaches the PDF nowhere else: the digest then knows such a font by its rank among those fonts. Without
+   the switch the internal number stays in the digest. The PDF differs from stock pdfTeX's in these names only. */
+static int lck_fontres_on LCK_S = -1;
+static int lck_fontres(void)
+{
+    if (lck_fontres_on < 0) {
+        const char *v = getenv("LILIA_PDF_FONTRES");
+        lck_fontres_on = v && !strcmp(v, "obj");
+    }
+    return lck_fontres_on;
+}
+
+integer liliafontres(integer f)
+{
+    return lck_fontres() && f > 0 && f <= fontptr && pdffontnum[f] > 0 ? pdffontnum[f] : f;
+}
+
+static long *lck_frk LCK_S;         /* rank of each font that is not a copy; -1 for a copy */
+static long lck_frk_n LCK_S = -1, lck_frk_m LCK_S = -1;
+static long lck_frank(long f)
+{
+    long k, n = 0;
+    if (lck_frk_n != fontptr || lck_frk_m != fmemptr) {
+        free(lck_frk);
+        lck_frk = malloc(((size_t) fontptr + 1) * sizeof *lck_frk);
+        if (!lck_frk) {
+            lck_frk_n = -1;
+            return f;
+        }
+        for (k = 0; k <= fontptr; k++)
+            lck_frk[k] = LCK_FPERM(k) ? -1 : n++;
+        lck_frk_n = fontptr;
+        lck_frk_m = fmemptr;
+    }
+    return lck_frk[f];
+}
+
+static long lck_fbase(long f)       /* a font that is not a copy: its number, or its rank with the switch */
+{
+    return lck_fontres() && f >= 0 && f <= fontptr ? lck_frank(f) : f;
+}
+
 static long lck_fid(long f)
 {
-    return LCK_FPERM(f) ? 1000000L + (long) pdffontblink[f] * 8192 + pdffontexpandratio[f] + 4096 : f;
+    if (LCK_FPERM(f))
+        return 1000000L + lck_fbase(pdffontblink[f]) * 8192 + pdffontexpandratio[f] + 4096;
+    return f < 0 || f > fontptr ? -1000L - f : lck_fbase(f);
+}
+
+static long lck_font_of(long id);
+#define LCK_FID0 17626              /* font_id_base: eqtb and hash entries of the font identifiers */
+/* A token: a control sequence that is a font identifier by the font's identity. */
+static long lck_tokv(long t)
+{
+    if (t >= 4095 + LCK_FID0 && t <= 4095 + LCK_FID0 + fontptr)
+        return 2000000000L + lck_fid(t - 4095 - LCK_FID0);
+    return t;
+}
+static long lck_eqloc(long loc)     /* an eqtb place, by the font's identity in the font identifiers' region */
+{
+    if (loc >= LCK_FID0 && loc <= LCK_FID0 + fontptr)
+        return 2000000000L + lck_fid(loc - LCK_FID0);
+    return loc;
 }
 
 static long lck_font_of(long id)    /* this run's font for an identity, or -1 */
 {
     long k;
-    if (id < 1000000L)
-        return id >= 0 && id <= fontptr && !LCK_FPERM(id) ? id : -1;
-    for (k = 1; k <= fontptr; k++)
-        if (LCK_FPERM(k) && lck_fid(k) == id)
+    for (k = 0; k <= fontptr; k++)
+        if (lck_fid(k) == id)
             return k;
     return -1;
+}
+
+/* Is font k's name string (or the twin load_expand_font left before it) a copy's? */
+static int lck_twin(long s)
+{
+    return s > 0 && strstart[s] - strstart[s - 1] == strstart[s + 1] - strstart[s]
+           && !memcmp(strpool + strstart[s - 1], strpool + strstart[s], (size_t) (strstart[s + 1] - strstart[s]));
+}
+
+static long lck_copy_words(long k)  /* a copy's own words in font memory: widths, italic corrections, kerns */
+{
+    long b = pdffontblink[k];
+    return (heightbase[b] - widthbase[b]) + (ligkernbase[b] - italicbase[b]) + (extenbase[b] - (kernbase[b] + 32768));
+}
+
+/* Copies left out (mode 2 with LILIA_PDF_FONTRES=obj). A copy is computed from its base font alone, writes nothing to
+   the PDF (it shares its base's object and, with the switch, no number of a font reaches the PDF), and its glyph
+   bits are compared per object (lck_cu_union). So a copy one run has made and the other not yet changes nothing
+   ahead: the run that lacks it makes the same one when a line needs it. The copies are then left out of the digest,
+   and the counters below do not count them, their names or their words. */
+static int lck_nocopies(void)
+{
+    return lck_e2b == 2 && lck_fontres();
+}
+
+static void lck_counts(long q[4])   /* fontptr, strptr, poolptr, fmemptr, without the copies when they are left out */
+{
+    long k;
+    q[0] = fontptr; q[1] = strptr; q[2] = poolptr; q[3] = fmemptr;
+    if (!lck_nocopies())
+        return;
+    for (k = 0; k <= fontptr; k++)
+        if (LCK_FPERM(k)) {
+            long s = fontname[k];
+            q[0]--;
+            q[3] -= lck_copy_words(k);
+            q[1]--;
+            q[2] -= strstart[s + 1] - strstart[s];
+            if (lck_twin(s)) {
+                q[1]--;
+                q[2] -= strstart[s] - strstart[s - 1];
+            }
+        }
 }
 
 static int lck_cmp_fid(const void *a, const void *b)
@@ -714,10 +819,28 @@ static int lck_cmp_fid(const void *a, const void *b)
    that made the same copies at other moments number every later string differently, and string numbers sit in the
    hash table (control sequence names), the font records and the PDF destination names. Set by lck_fonts, for the
    rest of the digest. A copy's name maps to a marker: only its font record points at it, and hashes it by content. */
-static long *lck_scanon;
+static long *lck_scanon LCK_S;
+static long lck_snon LCK_S;         /* strings that are not a copy's name */
+static size_t lck_scanon_n LCK_S;
+
+/* The digest's large scratch arrays come straight from mmap and go back with munmap: freed into malloc's heap,
+   the main run would write them again at the next digest, and every checkpoint forked in between would keep its
+   own copy of those pages. */
+static void *lck_mm(size_t n)
+{
+    void *p = mmap(NULL, n ? n : 1, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void lck_unmm(void *p, size_t n)
+{
+    if (p)
+        munmap(p, n ? n : 1);
+}
 static long lck_sno(long s)
 {
-    return lck_scanon && s >= 0 && s < strptr ? lck_scanon[s] : s;
+    if (!lck_scanon || s < 0)
+        return s;
+    return s < strptr ? lck_scanon[s] : 1000000000L + lck_snon + (s - strptr);  /* past the end: a flushed string */
 }
 
 static void lck_str(long s)
@@ -742,16 +865,14 @@ static void lck_fmem(long lo, long n, unsigned char *cov)
 }
 
 static void lck_font_rec1(long k, unsigned char *cov);
+static void lck_eq(memoryword *w, long loc);
 static void lck_font_rec(long k, unsigned char *cov)
 {
-    lck_u64 before = lck_th;
-    if (!lck_tr) {
-        lck_font_rec1(k, cov);
-        return;
-    }
+    lck_u64 before = lck_th;        /* a record's own hash, folded in: the same with or without the trace */
     lck_th = 0;
     lck_font_rec1(k, cov);
-    fprintf(lck_tr, "fontrec %ld %llx\n", lck_fid(k), (unsigned long long) lck_th);
+    if (lck_tr)
+        fprintf(lck_tr, "fontrec %ld %llx\n", lck_fid(k), (unsigned long long) lck_th);
     lck_th = lck_h(before, &lck_th, 8);
 }
 
@@ -762,6 +883,7 @@ static void lck_font_rec1(long k, unsigned char *cov)
     lck_str(fontname[k]);
     LCK_TH(lck_sno(fontarea[k]));
     LCK_TH(hash[17626 + k].v.LH); LCK_TH(lck_sno(hash[17626 + k].v.RH));
+    lck_eq(&zeqtb[LCK_FID0 + k], LCK_FID0 + k);     /* its identifier (set_font, the font itself) */
     lck_th = lck_h(lck_th, &fontcheck[k], sizeof fontcheck[k]);
 #define LCK_V(a) LCK_TH(a[k])
     LCK_V(fontsize); LCK_V(fontdsize); LCK_V(fontparams); LCK_V(fontbc); LCK_V(fontec); LCK_V(fontused);
@@ -778,10 +900,11 @@ static void lck_font_rec1(long k, unsigned char *cov)
         LCK_TH(italicbase[k] - own); LCK_TH(kernbase[k] - own);
         lck_fmem(own, n, cov);
     }
-    LCK_V(pdffonttype); LCK_V(pdffontattr); LCK_V(pdffontnobuiltintounicode); LCK_V(pdffontsize); LCK_V(pdffontnum);
+    LCK_V(pdffonttype); LCK_V(pdffontattr); LCK_V(pdffontnobuiltintounicode); LCK_V(pdffontsize);
+    LCK_TH(pdffontnum[k] < 0 ? -1 - lck_fid(-pdffontnum[k]) : pdffontnum[k]);  /* < 0: the font whose object it shares */
     LCK_TH((uintptr_t) pdffontmap[k]);
     LCK_V(vfpacketbase); LCK_V(vfdefaultfont); LCK_V(vflocalfontnum); LCK_V(vfefnts); LCK_V(vfifnts);
-    LCK_V(pdffontblink); LCK_V(pdffonthasspacechar); LCK_V(pdffontstep); LCK_V(pdffontexpandratio);
+    LCK_TH(pdffontblink[k] > 0 ? lck_fid(pdffontblink[k]) : pdffontblink[k]); LCK_V(pdffonthasspacechar); LCK_V(pdffontstep); LCK_V(pdffontexpandratio);
     LCK_V(pdffontautoexpand); LCK_V(pdffontlpbase); LCK_V(pdffontrpbase); LCK_V(pdffontefbase);
     LCK_V(pdffontknbsbase); LCK_V(pdffontstbsbase); LCK_V(pdffontshbsbase); LCK_V(pdffontknbcbase);
     LCK_V(pdffontknacbase);
@@ -795,27 +918,42 @@ static void lck_font_rec1(long k, unsigned char *cov)
 static void lck_fonts(void)
 {
     long k, n = 0, *perm = malloc(((size_t) fontptr + 2) * sizeof *perm);
-    unsigned char *cov = calloc((size_t) fmemptr + 1, 1), *skip = calloc((size_t) strptr + 2, 1);
+    size_t ncov = (size_t) fmemptr + 1, nskip = (size_t) strptr + 2;
+    unsigned char *cov = lck_mm(ncov), *skip = lck_mm(nskip);
     if (!perm || !cov || !skip) {
         LCK_BLOCK("no memory for the fonts", 0);
         goto done;
     }
-    LCK_TH(fontptr); LCK_TH(fmemptr); LCK_TH(strptr); LCK_TH(poolptr);
+    {
+        long q[4];
+        lck_counts(q);
+        LCK_TH(q[0]); LCK_TH(q[3]); LCK_TH(q[1]); LCK_TH(q[2]);
+    }
     for (k = 0; k <= fontptr; k++)
         if (LCK_FPERM(k)) {
             long s = fontname[k];
             skip[s] = 1;
-            if (s > 0 && strstart[s] - strstart[s - 1] == strstart[s + 1] - strstart[s]
-                && !memcmp(strpool + strstart[s - 1], strpool + strstart[s], (size_t) (strstart[s + 1] - strstart[s])))
+            if (lck_twin(s))
                 skip[s - 1] = 1;    /* the name load_expand_font made for its lookup and left */
+            if (lck_nocopies()) {   /* its own words: neither hashed nor counted as unclaimed */
+                long w, own = widthbase[k], nw = lck_copy_words(k);
+                if (own < 0 || own + nw > fmemptr) {
+                    LCK_BLOCK("a copy's words are outside font memory", k);
+                    goto done;
+                }
+                for (w = 0; w < nw; w++)
+                    cov[own + w] = 2;
+            }
         }
-    free(lck_scanon);
-    if (!(lck_scanon = malloc(((size_t) strptr + 1) * sizeof *lck_scanon))) {
+    lck_unmm(lck_scanon, lck_scanon_n);
+    lck_scanon_n = ((size_t) strptr + 1) * sizeof *lck_scanon;
+    if (!(lck_scanon = lck_mm(lck_scanon_n))) {
         LCK_BLOCK("no memory for the strings", 0);
         goto done;
     }
     for (k = 0, n = 0; k < strptr; k++)
         lck_scanon[k] = skip[k] ? -7 : n++;
+    lck_snon = n;
     n = 0;
     for (k = 0; k <= fontptr && !lck_block; k++) {
         if (LCK_FPERM(k))           /* a copy: hashed below, by identity, not by its place */
@@ -827,18 +965,21 @@ static void lck_fonts(void)
     for (k = 0; k < n && !lck_block; k++) {
         if (k > 0 && lck_fid(perm[k]) == lck_fid(perm[k - 1]))
             LCK_BLOCK("two copies of one font at one step", perm[k]);
-        lck_font_rec(perm[k], cov);
+        if (!lck_nocopies())
+            lck_font_rec(perm[k], cov);
     }
     if (lck_tr)
         fprintf(lck_tr, "fontpart recs %llx\n", (unsigned long long) lck_th);
-    for (k = 0; k < fmemptr; k++)   /* font memory no font claimed: with its place */
-        if (!cov[k]) {
-            LCK_TH(k); LCK_TH(fontinfo[k].cint);
+    for (k = 0, n = 0; k < fmemptr; k++)    /* font memory no font claimed: with its place (copies' words not counted) */
+        if (cov[k] == 2)
+            n++;
+        else if (!cov[k]) {
+            LCK_TH(k - n); LCK_TH(fontinfo[k].cint);
         }
     if (lck_tr)
         fprintf(lck_tr, "fontpart fmem %llx\n", (unsigned long long) lck_th);
     for (k = 514; k <= hashtop; k++)     /* the hash table, names by canonical number; font ids are in the records */
-        if (k < 17627 || k >= 17627 + fontptr) {
+        if (k < LCK_FID0 || k > LCK_FID0 + 9000) {
             LCK_TH(hash[k].v.LH); LCK_TH(lck_sno(hash[k].v.RH));
         }
     if (lck_tr)
@@ -858,8 +999,8 @@ static void lck_fonts(void)
         }
 done:
     free(perm);
-    free(cov);
-    free(skip);
+    lck_unmm(cov, ncov);
+    lck_unmm(skip, nskip);
 }
 
 /* e-TeX's sparse arrays: four levels of index nodes (9 words, 16 pointers), then the elements. */
@@ -963,6 +1104,8 @@ static void lck_eq(memoryword *w, long loc)
             LCK_TH(e);
     } else if (t == 87)             /* set_font */
         LCK_TH(lck_fid(e));
+    else if (loc == 27689 || (loc >= 27693 && loc < 27693 + 48))
+        LCK_TH(lck_fid(e));         /* cur_font and the math fonts: font numbers */
     else if (t <= 123)
         LCK_TH(e);
     else
@@ -974,6 +1117,13 @@ static void lck_eq(memoryword *w, long loc)
 /* The functions main_control, get_x_token and get_next, from the binary's own symbol table. */
 static uintptr_t lck_fn[3][2] LCK_S;
 static int lck_fn_ok LCK_S;
+/* utils.c's \pdfsave stack (static there): the pointer and the capacity are left out of the digest, and a line with
+   an entry in use is not quiet. Found in the symbol table like the functions. */
+static uintptr_t lck_pos[4] LCK_S;  /* pos_stack, pos_stack_size, pos_stack_used; avlfindobj's search key */
+static size_t lck_tmp1_n LCK_S;
+struct lck_ex;
+static struct lck_ex *lck_exl LCK_S;  /* the places of .data/.bss left out of the digest, sorted (lck_digest) */
+static int lck_exn LCK_S;
 
 static void lck_symbols(void)
 {
@@ -1002,21 +1152,31 @@ static void lck_symbols(void)
         s = (Elf64_Sym *) (m + sh[i].sh_offset);
         str = m + sh[sh[i].sh_link].sh_offset;
         n = (long) (sh[i].sh_size / sizeof *s);
-        for (j = 0; j < n; j++)
+        for (j = 0; j < n; j++) {
+            static const char *data[4] = { "pos_stack", "pos_stack_size", "pos_stack_used", "tmp.1" };
             for (k = 0; k < 3; k++)
                 if (ELF64_ST_TYPE(s[j].st_info) == STT_FUNC && !strcmp(str + s[j].st_name, want[k])) {
                     lck_fn[k][0] = s[j].st_value;
                     lck_fn[k][1] = s[j].st_value + s[j].st_size;
                 }
+            for (k = 0; k < 4; k++)
+                if (ELF64_ST_TYPE(s[j].st_info) == STT_OBJECT && !strcmp(str + s[j].st_name, data[k])) {
+                    lck_pos[k] = s[j].st_value;
+                    if (k == 3)
+                        lck_tmp1_n = s[j].st_size;
+                }
+        }
     }
     munmap(m, (size_t) st.st_size);
-    if (!lck_fn[0][0] || !lck_fn[1][0] || !lck_fn[2][0])
+    if (!lck_fn[0][0] || !lck_fn[1][0] || !lck_fn[2][0] || !lck_pos[0] || !lck_pos[1] || !lck_pos[2] || !lck_pos[3])
         return;
     bias = (uintptr_t) (void *) maincontrol - lck_fn[0][0];
     for (k = 0; k < 3; k++) {
         lck_fn[k][0] += bias;
         lck_fn[k][1] += bias;
+        lck_pos[k] += bias;
     }
+    lck_pos[3] += bias;
     lck_fn_ok = 1;
 }
 
@@ -1050,6 +1210,8 @@ static void lck_quiet(void)
         LCK_BLOCK("no symbol table in the binary", 0);
         return;
     }
+    if (*(int *) lck_pos[2] != 0)
+        LCK_BLOCK("a \\pdfsave without its \\pdfrestore", *(int *) lck_pos[2]);
     n = backtrace(bt, 12);
     for (i = 0; i < n && i < 6; i++)
         if ((uintptr_t) bt[i] >= lck_fn[2][0] && (uintptr_t) bt[i] < lck_fn[2][1])
@@ -1097,6 +1259,129 @@ static void lck_mark(const char *name, FILE *out)
 }
 
 /* The walk. Returns its hash; lck_block says whether the line may hand off. */
+/* Orphans. Words in use the walk did not reach are hashed with what their pointers lead to, in case a root is
+   missing from the walk. That guard is kept for every unreached word something still holds the address of: a word
+   in use in mem, eqtb, the save stack, nest, the input stack, PDF memory, the object table, the fonts' glue, the
+   hyphenation lists, or any 4-byte value in .data/.bss (a number that happens to equal the address counts too), and
+   then the unreached words those lead to. The rest (orphans) can never be read again: no pointer to them is left.
+   Their own pointers may lead to memory since freed and reused, so for them only their places and contents are
+   hashed. Returns per word: 0 not unreached, 1 orphan, 2 unreached but held; NULL if out of memory. */
+/* The process's mapped ranges (/proc/self/maps), to tell a real pointer from two 4-byte values. */
+static int lck_maps(uintptr_t (*r)[2], int cap)
+{
+    FILE *m = fopen("/proc/self/maps", "r");
+    char l[512];
+    int n = 0;
+    if (!m)
+        return 0;
+    while (n < cap && fgets(l, sizeof l, m)) {
+        unsigned long a, b;
+        if (sscanf(l, "%lx-%lx", &a, &b) == 2) {
+            r[n][0] = a;
+            r[n][1] = b;
+            n++;
+        }
+    }
+    fclose(m);
+    return n;
+}
+
+static unsigned char *lck_orphans(size_t words)
+{
+    unsigned char *st = lck_mm(words);
+    long *stk, n = 0, k;
+    size_t cap = 1 << 16;
+    int *g;
+    if (!st)
+        return NULL;
+    stk = malloc(cap * sizeof *stk);
+    if (!stk) {
+        lck_unmm(st, words);
+        return NULL;
+    }
+    for (k = lck_lostat + 1; k <= memend; k++) {
+        if (k == lomemmax)
+            k = himemmin;
+        if (!lck_map[k - membot] && !LCK_HISTAT(k))
+            st[k - membot] = 1;
+    }
+#define LCK_REF(v) do { long v_ = (long) (v); if (v_ > lck_lostat && v_ <= memend && st[v_ - membot] == 1) { \
+        st[v_ - membot] = 2; if ((size_t) n == cap) { cap *= 2; stk = realloc(stk, cap * sizeof *stk); } \
+        if (stk) stk[n++] = v_; } } while (0)
+    for (k = membot; k <= memend && stk; k++) {   /* words in use the walk reached, and the static ones */
+        if (k == lomemmax)
+            k = himemmin;
+        if (st[k - membot] || lck_map[k - membot] == -2)
+            continue;
+        LCK_REF(LCK_LH(k)); LCK_REF(LCK_RH(k));
+    }
+    for (k = 0; k <= eqtbtop && stk; k++) {
+        LCK_REF(zeqtb[k].hh.v.LH); LCK_REF(zeqtb[k].hh.v.RH);
+    }
+    for (k = 0; k < saveptr && stk; k++) {
+        LCK_REF(savestack[k].hh.v.LH); LCK_REF(savestack[k].hh.v.RH);
+    }
+    for (k = 0; k <= nestptr && stk; k++) {
+        LCK_REF(nest[k].headfield); LCK_REF(nest[k].tailfield); LCK_REF(nest[k].eTeXauxfield);
+        LCK_REF(nest[k].auxfield.hh.v.LH); LCK_REF(nest[k].auxfield.hh.v.RH);
+    }
+    for (k = 0; k <= inputptr && stk; k++) {
+        LCK_REF(inputstack[k].startfield); LCK_REF(inputstack[k].locfield);
+    }
+    for (k = 0; k < pdfmemptr && stk; k++)
+        LCK_REF(pdfmem[k]);
+    for (k = 0; k <= objptr && stk; k++) {
+        LCK_REF(objtab[k].int0); LCK_REF(objtab[k].int1); LCK_REF(objtab[k].int3); LCK_REF(objtab[k].int4);
+    }
+    for (k = 0; k <= fontptr && stk; k++)
+        LCK_REF(fontglue[k]);
+    for (k = 0; k <= hyphsize && stk; k++)
+        LCK_REF(hyphlist[k]);
+    {   /* .data and .bss, without the places the digest leaves out (pointers of arrays that grow, leftovers that are
+           set again before they are read, this file's own section), and without 8-byte slots holding an address
+           mapped in this process: a C pointer, placed at random (ASLR), whose halves can equal a mem address by
+           chance and would make the orphans differ from run to run. A TeX value is 4 bytes; two of them side by side
+           would have to spell a mapped address to be skipped. */
+        static uintptr_t mr[1024][2] LCK_S;
+        int seg, i, nm = lck_maps(mr, 1024);
+        for (seg = 0; seg < 2 && stk; seg++) {
+            char *a = seg ? __bss_start : __data_start, *b = seg ? _end : _edata, *c = a;
+            for (i = 0; i <= lck_exn && stk; i++) {
+                char *stop = i < lck_exn ? lck_exl[i].a : b;
+                if (stop > b)
+                    stop = b;
+                for (g = (int *) (((uintptr_t) c + 3) & ~(uintptr_t) 3); (char *) (g + 1) <= stop && stk; g++) {
+                    if (((uintptr_t) g & 7) == 0 && (char *) (g + 2) <= stop) {
+                        uintptr_t v;
+                        int j;
+                        memcpy(&v, g, sizeof v);
+                        for (j = 0; j < nm && !(v >= mr[j][0] && v < mr[j][1]); j++)
+                            ;
+                        if (j < nm) {
+                            g++;        /* both halves */
+                            continue;
+                        }
+                    }
+                    LCK_REF(*g);
+                }
+                if (i < lck_exn && lck_exl[i].a + lck_exl[i].n > c)
+                    c = lck_exl[i].a + lck_exl[i].n;
+            }
+        }
+    }
+    while (n > 0 && stk) {          /* and what those lead to */
+        long w = stk[--n];
+        LCK_REF(LCK_LH(w)); LCK_REF(LCK_RH(w));
+    }
+#undef LCK_REF
+    if (!stk) {
+        lck_unmm(st, words);
+        return NULL;
+    }
+    free(stk);
+    return st;
+}
+
 static lck_u64 lck_walk(FILE *out)
 {
     long k, free_lo = 0, free_hi = 0, guard, want_lo, want_hi;
@@ -1130,8 +1415,9 @@ static lck_u64 lck_walk(FILE *out)
     LCK_TH(LCK_LH(memtop - 9)); LCK_TH(LCK_RH(memtop - 9));
     LCK_TH(LCK_LH(memtop - 10)); LCK_TH(LCK_RH(memtop - 10));
     LCK_TH(LCK_LH(memtop - 11)); LCK_TH(LCK_RH(memtop - 11));
-    for (k = 1; k < 29277 && !lck_block; k++)   /* eqtb regions 1 to 4 */
-        lck_eq(&zeqtb[k], k);
+    for (k = 1; k < 29277 && !lck_block; k++)   /* eqtb regions 1 to 4; the font identifiers are in the fonts */
+        if (k < LCK_FID0 || k > LCK_FID0 + 9000)  /* max_font_max: the region is fixed; unused entries are empty */
+            lck_eq(&zeqtb[k], k);
     for (k = 29277; k <= 30192; k++)            /* regions 5 and 6: integers and dimensions */
         LCK_TH(zeqtb[k].cint);
     for (k = 30193; k <= eqtbtop && !lck_block; k++)
@@ -1147,7 +1433,7 @@ static lck_u64 lck_walk(FILE *out)
         LCK_TH(w->hh.v.LH);
         switch (t) {
         case 0:                     /* restore_old_value: the saved word is below */
-            LCK_TH(idx);
+            LCK_TH(lck_eqloc(idx));
             if (--k < 0) {
                 LCK_BLOCK("save stack", k);
                 break;
@@ -1157,8 +1443,11 @@ static lck_u64 lck_walk(FILE *out)
             else
                 LCK_TH(savestack[k].cint);
             break;
-        case 1: case 2:             /* restore_zero, insert_token */
-            LCK_TH(idx);
+        case 1:                     /* restore_zero */
+            LCK_TH(lck_eqloc(idx));
+            break;
+        case 2:                     /* insert_token */
+            LCK_TH(lck_tokv(idx));
             break;
         case 3:                     /* level_boundary */
             LCK_TH(idx);
@@ -1249,7 +1538,8 @@ static lck_u64 lck_walk(FILE *out)
             if (e.int3 == -1 && e.int2 > -1)
                 e.int2 = -7;
             /* A named destination's obj_info is minus its name's string number: by canonical number. */
-            LCK_TH((otype[k] == 5 || otype[k] == 6) && e.int0 < 0 ? -lck_sno(-(long) e.int0) - 1 : e.int0);
+            LCK_TH((otype[k] == 5 || otype[k] == 6) && e.int0 < 0 ? -lck_sno(-(long) e.int0) - 1
+                   : otype[k] == 3 ? lck_fid(e.int0) : e.int0);    /* a font object's obj_info is its font */
             LCK_TH(e.int2); LCK_TH(e.int3);
             if (otype[k] != 0)          /* obj_link is never set for an object outside the lists */
                 LCK_TH(e.int1);
@@ -1323,6 +1613,7 @@ static lck_u64 lck_walk(FILE *out)
         fprintf(out, "walk nodes %ld lo %ld of %ld hi %ld of %ld\n", lck_nid, lck_cl_lo, want_lo, lck_cl_hi, want_hi);
     if (!lck_block && (lck_cl_lo != want_lo || lck_cl_hi != want_hi)) {
         long seen = 0;
+        unsigned char *st = lck_orphans(words);
         for (k = lck_lostat + 1; k <= memend; k++) {
             halfword a, b;
             if (k == lomemmax)
@@ -1332,12 +1623,23 @@ static lck_u64 lck_walk(FILE *out)
             a = LCK_LH(k);
             b = LCK_RH(k);
             LCK_TH(k); LCK_TH(a); LCK_TH(b);
+            if (st && st[k - membot] == 1) {   /* an orphan: never read again, its old pointers lead nowhere */
+                if (lck_tr)
+                    fprintf(lck_tr, "unr %ld %d %d orphan\n", k, a, b);
+                seen++;
+                continue;
+            }
             if (a > lck_lostat && a <= memend && lck_map[a - membot] > 0)
                 LCK_TH(lck_map[a - membot]);
             if (b > lck_lostat && b <= memend && lck_map[b - membot] > 0)
                 LCK_TH(lck_map[b - membot]);
+            if (lck_tr)
+                fprintf(lck_tr, "unr %ld %d %d %d %d\n", k, a, b,
+                        a > lck_lostat && a <= memend ? lck_map[a - membot] : 0,
+                        b > lck_lostat && b <= memend ? lck_map[b - membot] : 0);
             seen++;
         }
+        lck_unmm(st, words);
         if (seen != (want_lo - lck_cl_lo) + (want_hi - lck_cl_hi))
             LCK_BLOCK("the allocator's count and the walk disagree", seen);
         lck_mark("unreached", out);
@@ -1382,6 +1684,51 @@ static lck_u64 lck_digest(FILE *out)
         if (out) fprintf(out, "region %s %llx\n", name, h); tot = lck_h(tot, &h, 8); } while (0)
 #define LCK_X(var) do { ex[nex].a = (char *) &(var); ex[nex].n = sizeof(var); nex++; } while (0)
     int walk = lck_e2b == 2;
+    if (lck_fn_ok == 0)             /* the symbol table: lck_pos for the list below */
+        lck_symbols();
+    /* .data and .bss, without: the PDF byte offsets, the pointers of arrays that grow by realloc (their contents are
+       above), the name buffer (reallocated for every file name), and this file's own section. */
+    LCK_X(pdfgone); LCK_X(pdfsaveoffset); LCK_X(pdfstreamlengthoffset);
+    LCK_X(objtab); LCK_X(pdfmem); LCK_X(destnames); LCK_X(pdfosbuf); LCK_X(pdfopbuf); LCK_X(pdfbuf);
+    LCK_X(pdfosobjnum); LCK_X(pdfosobjoff); LCK_X(nameoffile);
+    LCK_X(last_tex_string);         /* maketexstring's last string, flushed right after it is made */
+    if (walk && lck_nocopies()) {   /* counted by lck_fonts without the copies */
+        LCK_X(fontptr); LCK_X(fmemptr); LCK_X(strptr); LCK_X(poolptr);
+    }
+    if (lck_pos[0]) {               /* the \pdfsave stack's place and capacity (in use: not quiet) */
+        ex[nex].a = (char *) lck_pos[0]; ex[nex].n = sizeof(void *); nex++;
+        ex[nex].a = (char *) lck_pos[1]; ex[nex].n = sizeof(int); nex++;
+        ex[nex].a = (char *) lck_pos[3]; ex[nex].n = lck_tmp1_n; nex++;   /* avlfindobj's key, set before each search */
+    }
+    if (walk) {                     /* a string number and a font number: by canonical number, below */
+        LCK_X(curname); LCK_X(lasttokensstring); LCK_X(hf);
+    }
+    if (walk) {                     /* hashed by the walk, or the allocator's own */
+        LCK_X(curlist); LCK_X(saroot); LCK_X(sachain); LCK_X(curmark); LCK_X(discptr); LCK_X(condptr);
+        LCK_X(pagetail); LCK_X(bestpagebreak); LCK_X(lastglue); LCK_X(pdfinfotoks); LCK_X(pdfcatalogtoks);
+        LCK_X(pdfnamestoks); LCK_X(pdftrailertoks); LCK_X(pdftraileridtoks); LCK_X(altrule);
+        LCK_X(avail); LCK_X(rover); LCK_X(memend); LCK_X(lomemmax); LCK_X(himemmin); LCK_X(varused); LCK_X(dynused);
+        LCK_X(prevtail); LCK_X(savetail);
+        /* Pointers left over by a finished job, set again before they are next read: macro arguments, the token
+           list just scanned, the sparse array lookup, the line breaker's and the hyphenator's places in a paragraph
+           that is gone, the main loop's ligature work, and the lists of the page that has shipped. */
+        LCK_X(pstack); LCK_X(defref); LCK_X(curptr); LCK_X(tempptr);
+        LCK_X(lastleftmostchar); LCK_X(lastrightmostchar); LCK_X(hliststack); LCK_X(prevcharp); LCK_X(nextcharp);
+        LCK_X(firstp); LCK_X(prevp); LCK_X(prevlegal); LCK_X(prevprevlegal); LCK_X(rejectedcurp); LCK_X(curp);
+        LCK_X(passive); LCK_X(printednode); LCK_X(bestplace); LCK_X(bestbet); LCK_X(justbox); LCK_X(lastlinefill);
+        LCK_X(ha); LCK_X(hb); LCK_X(initlist); LCK_X(curq); LCK_X(ligstack);
+        LCK_X(hc); LCK_X(hn); LCK_X(hu); LCK_X(hyf); LCK_X(bestplline); LCK_X(curbox); LCK_X(curmlist); LCK_X(mainp);
+        LCK_X(curval); LCK_X(pdflinkstack);
+        LCK_X(pdffontlist); LCK_X(pdfobjlist); LCK_X(pdfxformlist); LCK_X(pdfximagelist); LCK_X(pdfannotlist);
+        LCK_X(pdflinklist); LCK_X(pdfdestlist); LCK_X(pdfbeadlist); LCK_X(lastthread);
+    }
+#undef LCK_X
+    ex[nex].a = __start_lilia_state;
+    ex[nex].n = (size_t) (__stop_lilia_state - __start_lilia_state);
+    nex++;
+    qsort(ex, nex, sizeof ex[0], lck_cmp_ex);
+    lck_exl = ex;                   /* the walk's orphan rule skips these places too */
+    lck_exn = nex;
     if (walk) {                     /* mem, eqtb, the save stack and the PDF objects by the walk */
         h = lck_walk(out);
         if (out)
@@ -1469,35 +1816,6 @@ static lck_u64 lck_digest(FILE *out)
         LCK_R("hyphlist", hyphlist, hyphsize + 1);
     LCK_R("hyphlink", hyphlink, hyphsize + 1);
 #undef LCK_R
-    /* .data and .bss, without: the PDF byte offsets, the pointers of arrays that grow by realloc (their contents are
-       above), the name buffer (reallocated for every file name), and this file's own section. */
-    LCK_X(pdfgone); LCK_X(pdfsaveoffset); LCK_X(pdfstreamlengthoffset);
-    LCK_X(objtab); LCK_X(pdfmem); LCK_X(destnames); LCK_X(pdfosbuf); LCK_X(pdfopbuf); LCK_X(pdfbuf);
-    LCK_X(pdfosobjnum); LCK_X(pdfosobjoff); LCK_X(nameoffile);
-    if (walk) {                     /* hashed by the walk, or the allocator's own */
-        LCK_X(curlist); LCK_X(saroot); LCK_X(sachain); LCK_X(curmark); LCK_X(discptr); LCK_X(condptr);
-        LCK_X(pagetail); LCK_X(bestpagebreak); LCK_X(lastglue); LCK_X(pdfinfotoks); LCK_X(pdfcatalogtoks);
-        LCK_X(pdfnamestoks); LCK_X(pdftrailertoks); LCK_X(pdftraileridtoks); LCK_X(altrule);
-        LCK_X(avail); LCK_X(rover); LCK_X(memend); LCK_X(lomemmax); LCK_X(himemmin); LCK_X(varused); LCK_X(dynused);
-        LCK_X(prevtail); LCK_X(savetail);
-        /* Pointers left over by a finished job, set again before they are next read: macro arguments, the token
-           list just scanned, the sparse array lookup, the line breaker's and the hyphenator's places in a paragraph
-           that is gone, the main loop's ligature work, and the lists of the page that has shipped. */
-        LCK_X(pstack); LCK_X(defref); LCK_X(curptr); LCK_X(tempptr);
-        LCK_X(lastleftmostchar); LCK_X(lastrightmostchar); LCK_X(hliststack); LCK_X(prevcharp); LCK_X(nextcharp);
-        LCK_X(firstp); LCK_X(prevp); LCK_X(prevlegal); LCK_X(prevprevlegal); LCK_X(rejectedcurp); LCK_X(curp);
-        LCK_X(passive); LCK_X(printednode); LCK_X(bestplace); LCK_X(bestbet); LCK_X(justbox); LCK_X(lastlinefill);
-        LCK_X(ha); LCK_X(hb); LCK_X(initlist); LCK_X(curq); LCK_X(ligstack);
-        LCK_X(hc); LCK_X(hn); LCK_X(hu); LCK_X(hyf); LCK_X(bestplline); LCK_X(curbox); LCK_X(curmlist); LCK_X(mainp);
-        LCK_X(curval); LCK_X(pdflinkstack);
-        LCK_X(pdffontlist); LCK_X(pdfobjlist); LCK_X(pdfxformlist); LCK_X(pdfximagelist); LCK_X(pdfannotlist);
-        LCK_X(pdflinklist); LCK_X(pdfdestlist); LCK_X(pdfbeadlist); LCK_X(lastthread);
-    }
-#undef LCK_X
-    ex[nex].a = __start_lilia_state;
-    ex[nex].n = (size_t) (__stop_lilia_state - __start_lilia_state);
-    nex++;
-    qsort(ex, nex, sizeof ex[0], lck_cmp_ex);
     h = lck_h_ex(0x55ULL, __data_start, _edata, ex, nex, pieces, "data");
     if (out)
         fprintf(out, "region data %llx\n", h);
@@ -1506,7 +1824,14 @@ static lck_u64 lck_digest(FILE *out)
     if (out)
         fprintf(out, "region bss %llx\n", h);
     tot = lck_h(tot, &h, 8);
-    free(lck_scanon);
+    if (walk) {
+        long v[3] = { lck_sno(curname), lck_sno(lasttokensstring), lck_fid(hf) };
+        h = lck_h(0x77ULL, v, sizeof v);
+        if (out)
+            fprintf(out, "region canon %llx\n", h);
+        tot = lck_h(tot, &h, 8);
+    }
+    lck_unmm(lck_scanon, lck_scanon_n);
     lck_scanon = NULL;
     return tot;
 }
@@ -1575,8 +1900,11 @@ static int lck_write_state(const char *path, long line, int with_objs)
                 fprintf(o, " s%ld c%ld\n", sn, sn - below);
             }
         }
-    fprintf(o, "quick %ld %ld %ld %ld %ld\n", (long) fontptr, (long) strptr, (long) poolptr, (long) objptr,
-            (long) pdfmemptr);
+    {
+        long q[4];
+        lck_counts(q);
+        fprintf(o, "quick %ld %ld %ld %ld %ld\n", q[0], q[1], q[2], (long) objptr, (long) pdfmemptr);
+    }
     d = lck_digest(o);
     if (lck_e2b == 2 && lck_block)
         fprintf(o, "blocked %s (%ld)\ndigest -\n", lck_block, lck_block_at);
@@ -2166,7 +2494,9 @@ static void lilia_ckpt_hook(FILE *f)
                     else if (!strncmp(l, "quick ", 6)) {
                         long a = -1, b = -1, c = -1, d = -1, e = -1;
                         sscanf(l + 6, "%ld %ld %ld %ld %ld", &a, &b, &c, &d, &e);
-                        quick = a == fontptr && b == strptr && c == poolptr && d == objptr && e == pdfmemptr;
+                        long q[4];
+                        lck_counts(q);
+                        quick = a == q[0] && b == q[1] && c == q[2] && d == objptr && e == pdfmemptr;
                     }
                 fclose(g);
             }
@@ -2175,6 +2505,9 @@ static void lilia_ckpt_hook(FILE *f)
                 snprintf(ans, sizeof ans, "%s/%ld.ans", lck_dir, lck_line);
                 lck_write_state(ans, lck_line, 0);
             }
+            if (getenv("LILIA_CKPT_DEBUG"))
+                fprintf(stderr, "lilia-ckpt: answer line %ld want %s covered %d quick %d tried %ld\n", lck_line,
+                        want[0] ? want : "(none)", covered, quick, lck_tried);
             if (want[0] && strcmp(want, "-") && covered && quick && (lck_tries <= 0 || lck_tried++ < lck_tries)) {
                 char got[40];
                 snprintf(got, sizeof got, "%llx", lck_digest(NULL));
