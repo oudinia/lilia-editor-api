@@ -70,6 +70,20 @@ public class DevelopmentAuthMiddleware
     private static bool IsPlainEmail(string? s) =>
         !string.IsNullOrEmpty(s) && s.Length <= 200 && System.Text.RegularExpressions.Regex.IsMatch(s, @"^[^\s@]+@[^\s@]+\.[^\s@]+$");
 
+    /// <summary>A typed address's account on the test copy: id, address and name, or null when it has none.</summary>
+    public sealed record AddressHolder(string Id, string Email, string? Name);
+
+    /// <summary>Test people who typed an address another account holds, by the id the web sends.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, AddressHolder> HolderByPerson = new();
+
+    private static async Task<AddressHolder?> HolderOfAsync(HttpContext context, string email)
+    {
+        if (context.RequestServices?.GetService(typeof(IUserService)) is not IUserService users) return null;
+        var found = await users.GetUserByEmailAsync(email);
+        if (found is null && email != email.ToLowerInvariant()) found = await users.GetUserByEmailAsync(email.ToLowerInvariant());
+        return found is null ? null : new AddressHolder(found.Id, found.Email, found.Name);
+    }
+
     public async Task InvokeAsync(HttpContext context)
     {
         // Not over a desktop sign-in that came in the address (/hubs?access_token=lda_…).
@@ -89,13 +103,28 @@ public class DevelopmentAuthMiddleware
             // Any address for a test person (the test copy's "Sign in as… Other", 11 Oct), so an
             // invitation sent to friend@gmail.com matches the person signing in as it.
             var emailHeader = context.Request.Headers["X-Development-User-Email"].FirstOrDefault()?.Trim();
+            // An address that already has an account signs in as that account (12 Dec 2026), as a real
+            // sign-in would. Typing the owner's address into "Other…" made a second person (oussama-dinia)
+            // with an address the owner's row holds; addresses are unique, so that person's row was never
+            // made: /api/me/* answered 404 and every import failed with a database error.
+            var holder = userId != DevUserId && IsPlainEmail(emailHeader)
+                ? await HolderOfAsync(context, emailHeader!)
+                : hubs && queryUser is not null && HolderByPerson.TryGetValue(queryUser, out var known) ? known
+                : null;
+            if (holder is not null && holder.Id != userId)
+            {
+                HolderByPerson[userId] = holder;   // its live stream (/hubs) carries the id only
+                userId = holder.Id;
+            }
             var userEmail = userId == DevUserId ? DevUserEmail
+                          : holder is not null ? holder.Email
                           : IsPlainEmail(emailHeader) ? emailHeader!
                           : $"{userId}@dev.liliaeditor.com";
             // A display name for test people (the test copy's "Sign in as…", 11 Oct).
             var nameHeader = (context.Request.Headers["X-Development-User-Name"].FirstOrDefault()
                               ?? (queryUser is not null ? context.Request.Query["dev_name"].FirstOrDefault() : null))?.Trim();
             var userName  = userId == DevUserId ? DevUserName
+                          : holder is not null && !string.IsNullOrEmpty(holder.Name) ? holder.Name
                           : !string.IsNullOrEmpty(nameHeader) && nameHeader.Length <= 80 ? nameHeader
                           : $"Dev User ({userId})";
 
