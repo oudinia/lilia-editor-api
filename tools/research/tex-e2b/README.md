@@ -13,10 +13,10 @@ No more engine work is planned on it until then.
 | | |
 |---|---|
 | **Does the splice work?** | Yes, on thesisd (130 pages, pdfLaTeX). |
-| **For which edits?** | Since 12 Dec, ordinary one-word edits too, with the address-free digest (mode 2): **8 of 15** random edits handed off. Median 0.78 s against 3.00 s cold (**−74%**); the 8 that handed off took 0.35–1.32 s. All 15 PDFs byte-identical to cold, and the 15 re-laid runs too. |
+| **For which edits?** | Since 12 Dec, ordinary one-word edits too, with the address-free digest (mode 2). With font copies matched by what they are (later on 12 Dec): **13 of 15** random edits handed off. Median 0.75 s against 3.09 s cold (**−76%**); the 13 that handed off took 0.32–1.22 s. All 15 PDFs byte-identical to cold, and the 15 re-laid runs too. Before the font work: 8 of 15, median 0.78 s. |
 | **Before (byte digest, mode 1)** | The same 15 edits: 0 handoffs, median 2.00 s against 2.94 s (−32%, plain E2). Only a same-length word swap handed off (0.17–0.21 s). |
-| **Which edits still miss?** | Edits that make pdfTeX create a font in another order (microtype's font expansion makes one per stretch step, on first use: 2 diagnosed), edits that change the number of lines or pages after them, and edits with no page shipped after them. A miss costs what plain E2 costs (0.3–2.5 s here). |
-| **Cost** | A digest is a walk of TeX's memory, about 25 ms on thesisd. With one every 20 lines the first run takes 8.2–8.8 s instead of 3.4 s. Memory: 227 MB for 34 checkpoints (244 MB with mode 1's canonicalisation). Not optimised. |
+| **Which edits still miss?** | 2 of 15: the edit made pdfTeX create an expanded font earlier than the old run did, and a font loaded after that got another internal number. That number is in the PDF (`/F<n>` resource names), so these really differ byte for byte; matching them would mean renumbering fonts at the handoff. A miss costs what plain E2 costs (2.5–2.7 s here). |
+| **Cost** | A digest is a walk of TeX's memory, about 25 ms on thesisd. With one every 20 lines the first run takes 8.2–9.3 s instead of 3.4 s. Memory: 227–253 MB for 34 checkpoints (244 MB with mode 1's canonicalisation). Not optimised. |
 | **Short documents** | C-003 (74 body lines): 0 handoffs in 15, nothing ships between the edit and the end. Checkpoints alone give 0.21 s against 0.60 s. |
 | **Scope** | pdfTeX only. Research only: a local build, nothing upstream, nothing shipped. LuaTeX untried: the Lua heap may never converge. |
 
@@ -133,6 +133,36 @@ ended with fonts in another order (the font arrays, the string pool and the hash
 them (lines 966 and 1055) were not diagnosed; 2 were in the last pages (lines 3964 and 4072) and took 0.34–0.44 s
 anyway.
 
+### Font copies (later on 12 Dec, `results/e2b-fonts-*.jsonl`)
+
+With font expansion (microtype), pdfTeX makes a copy of a font for each stretch or shrink step, the first time a
+line needs it (`auto_expand_font`). An edit changes which line needs which step first, so the two runs make the
+same copies in another order, under other internal numbers. Four things change in mode 2:
+
+- **A copy is known by (base font, step)**, not by its number. Copies are hashed in that order; a character, a
+  ligature, a margin kern and a `\font` identifier in eqtb hash a copy's identity. A copy's widths, italic
+  corrections and kerns are hashed where they sit in font memory; the rest of its record is its base's. This is
+  safe because a copy's number never reaches the PDF: a copy shares its base's font object and resource name.
+  **Fonts that are not copies keep their number** in the digest: that number names the font in the PDF (`/F<n>`).
+- **Strings get a canonical number**: their place among the strings that are not a copy's name (the name and the
+  twin `load_expand_font` leaves behind). It is used wherever the digest meets a string number: the hash table,
+  the fonts' identifiers, the PDF destination names and the named destinations' objects.
+- **Glyphs used are compared by PDF font object**: the union of the bits of every font that shares the object.
+  That is all pdfTeX reads ("Output fonts definition" ORs a sharing font's bits into the owner at the end, and
+  nothing reads them before).
+- **A copy only one run has made blocks the line** (the counters differ). Allowing it would be safe for the copy
+  itself but not for a font loaded after it, whose number would differ.
+
+| Document | Handoffs | Median | Cold median | Identical to cold | First run |
+|---|---|---|---|---|---|
+| thesisd, every 20 lines | **13 of 15** (8 before) | 0.75 s | 3.09 s | 15 of 15 (re-laid: 15) | 9.3 s, 253 MB |
+| C-003, every 10 lines | 0 of 15 | 0.25 s | 0.59 s | 15 of 15 (re-laid: 15) | 1.3 s, 118 MB |
+
+The five new handoffs include the edit that changed the number of lines (1581) and both edits in the last pages
+(3964, 4072). The two misses (606, 1055) are the case above: the new run created a copy earlier or later than the
+old one, and the fonts loaded after it (`ts1-lmr12` at 606; `ec-lmr10`, `lmmi10` and others around line 2064 at
+1055) are numbered one apart until the end. C-003 is unchanged: nothing ships between the edit and the end.
+
 ### Judgments the byte check can't prove in general
 
 The byte check covers the 30 edits above, not every document. These are choices, written here so they can be
@@ -144,12 +174,16 @@ challenged:
 - `best_page_break`, `prev_tail` and `save_tail` count only while they point into a list the walk met;
 - fields a node type never sets (a destination's rule unless `fitr`, its zoom unless `xyz`, an annotation's fourth
   word) are not hashed;
-- TeX's behaviour is assumed not to depend on addresses in mem.
+- TeX's behaviour is assumed not to depend on addresses in mem;
+- a copy's number is assumed never to reach the PDF or TeX's behaviour except through the places hashed by identity
+  (checked in `pdftex.web` for the resource names, the font objects and the glyph bits, not for every reader);
+- only a copy's font record is assumed to point at its name string (every copy's name maps to one marker).
 
 ### Next, not built
 
-- Font numbers: hash fonts by content and first use, so that two runs that created the same expanded fonts in
-  another order match (the largest group of misses).
+- Fonts loaded after the copies diverged (the 2 remaining misses): renumber the old run's fonts to the new run's
+  numbers at the handoff (every font reference in mem, eqtb and the font arrays), or allocate copies outside the
+  numbers ordinary fonts take. Both are real engine surgery.
 - The digest's cost: most of the 1.2 million words are the format's macros, which never change; hash them once per
   checkpoint lineage, or compute digests in a forked child.
 - Edits that add or remove source lines (line numbers shift: out of scope so far).
@@ -192,5 +226,6 @@ E2B_MODE=2 E2B_DIG_EVERY=20 python3 tools/research/tex-e2b/e2b.py thesisd.tex 15
 
 Environment: as E2 (`E2C_BIN`, `E2_WORK`, `E2_CPUS`), plus `E2B_MODE` (1 bytes, 2 address-free), `E2B_DIG_EVERY`,
 `E2B_EDITS` (forced edits), `E2B_KEEP` (keep the state files), `LILIA_CKPT_DEBUG` (the answer writes its own state
-files to compare), `LILIA_CKPT_TRACE` (objects and nodes in the state files; 2 adds eqtb), `LILIA_CKPT_UNCLAIMED`
+files to compare), `LILIA_CKPT_TRACE` (objects, nodes, fonts, destination names and per-font hashes in the state
+files; 2 adds eqtb), `LILIA_CKPT_STRS=<n>` (with the trace: strings from number n), `LILIA_CKPT_UNCLAIMED`
 (the words the walk did not reach, and who points at them), `LILIA_CKPT_TRIES`.
