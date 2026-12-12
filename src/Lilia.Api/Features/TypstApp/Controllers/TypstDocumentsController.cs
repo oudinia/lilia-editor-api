@@ -1,0 +1,121 @@
+using System.Text;
+using Lilia.Api.Features.Platform.Contracts;
+using Lilia.Api.Features.TypstApp.Contracts;
+using Lilia.Api.Features.TypstApp.Services;
+using Lilia.Core.Entities;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Lilia.Api.Features.TypstApp.Controllers;
+
+/// <summary>
+/// <c>api/typst/documents</c> (12 Dec 2026, Lilia for Typst PoC 1; the contract: oudinia/lilia-app#4). Exists only with
+/// <c>Features:TypstApp</c> on (404 otherwise, before sign-in). Rights as <c>BlocksController</c>: the owner or a
+/// collaborator (or the document's team), read to see, write to change; a LaTeX document is "not found" here.
+/// </summary>
+[ApiController]
+[Route("api/typst/documents")]
+[Authorize]
+[FeatureGate(TypstAppSetting.Name)]
+public sealed class TypstDocumentsController : ControllerBase
+{
+    private readonly TypstDocumentStore _store;
+    private readonly TypstLiveWorker _worker;
+    private readonly TypstSandbox _sandbox;
+
+    public TypstDocumentsController(TypstDocumentStore store, TypstLiveWorker worker, TypstSandbox sandbox)
+    {
+        _store = store;
+        _worker = worker;
+        _sandbox = sandbox;
+    }
+
+    private string? UserId() => User.FindFirst("sub")?.Value
+        ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+    [HttpPost]
+    public async Task<ActionResult<TypstDocumentCreated>> Create([FromBody] CreateTypstDocumentRequest? body, CancellationToken ct)
+    {
+        if (UserId() is not { } userId) return Unauthorized();
+        var id = await _store.CreateAsync(userId, body?.Title, Lilia.Api.Services.TypstCompileService.ExpectedVersion, ct);
+        return CreatedAtAction(nameof(Get), new { id }, new TypstDocumentCreated(id));
+    }
+
+    [HttpGet]
+    public async Task<ActionResult<IReadOnlyList<TypstDocumentListItem>>> List(CancellationToken ct)
+    {
+        if (UserId() is not { } userId) return Unauthorized();
+        return Ok(await _store.ListAsync(userId, ct));
+    }
+
+    [HttpGet("{id:guid}")]
+    public async Task<ActionResult<TypstDocumentDto>> Get(Guid id, CancellationToken ct)
+    {
+        if (await Denied(id, Permissions.Read, ct) is { } no) return no;
+        return await _store.GetAsync(id, ct) is { } doc ? Ok(doc) : NotFound();
+    }
+
+    [HttpPost("{id:guid}/blocks")]
+    public async Task<ActionResult<TypstBlockDto>> AddBlock(Guid id, [FromBody] CreateTypstBlockRequest body, CancellationToken ct)
+    {
+        if (await Denied(id, Permissions.Write, ct) is { } no) return no;
+        var kind = string.IsNullOrWhiteSpace(body.Kind) ? "paragraph" : body.Kind.Trim();
+        if (!TypstDocumentStore.Kinds.Contains(kind))
+            return BadRequest(new { error = $"kind must be one of: {string.Join(", ", TypstDocumentStore.Kinds)}" });
+        var source = body.Source ?? "";
+        if (source.Length > TypstDocumentStore.MaxSourceLength)
+            return BadRequest(new { error = $"a block holds at most {TypstDocumentStore.MaxSourceLength} characters" });
+        var block = await _store.AddBlockAsync(id, body.AfterBlockId, kind, source, UserId()!, ct);
+        if (block is null) return NotFound(new { error = "afterBlockId is not a block of this document" });
+        _worker.RequestCompile(id, null);
+        return Ok(block);
+    }
+
+    [HttpDelete("{id:guid}/blocks/{blockId:guid}")]
+    public async Task<ActionResult> DeleteBlock(Guid id, Guid blockId, CancellationToken ct)
+    {
+        if (await Denied(id, Permissions.Write, ct) is { } no) return no;
+        if (!await _store.DeleteBlockAsync(id, blockId, ct)) return NotFound();
+        _worker.RequestCompile(id, null);
+        return NoContent();
+    }
+
+    /// <summary>The PDF: a one-off <c>typst compile</c> of the joined file, in the same sandbox and with the same Typst as the preview.</summary>
+    [HttpGet("{id:guid}/pdf")]
+    public async Task<ActionResult> Pdf(Guid id, CancellationToken ct)
+    {
+        if (await Denied(id, Permissions.Read, ct) is { } no) return no;
+        if (await _store.JoinAsync(id, ct) is not { } joined) return NotFound();
+        var result = await _sandbox.CompileOnceAsync(joined.Map.Text, "pdf", TimeSpan.FromSeconds(60), ct);
+        if (result.Output is null)
+            return UnprocessableEntity(new
+            {
+                error = result.Failure,
+                diagnostics = TypstWatchOutput.Place(result.Diagnostics, joined.Map),
+            });
+        return File(result.Output, "application/pdf", FileName(joined.Title, "pdf"));
+    }
+
+    /// <summary>The joined <c>.typ</c>: the setup and every block, in order, one empty line between blocks.</summary>
+    [HttpGet("{id:guid}/typ")]
+    public async Task<ActionResult> Typ(Guid id, CancellationToken ct)
+    {
+        if (await Denied(id, Permissions.Read, ct) is { } no) return no;
+        if (await _store.JoinAsync(id, ct) is not { } joined) return NotFound();
+        return File(new UTF8Encoding(false).GetBytes(joined.Map.Text), "text/plain; charset=utf-8", FileName(joined.Title, "typ"));
+    }
+
+    /// <summary>401 without a user, 404 for no such Typst document, 403 without the right; null when allowed.</summary>
+    private async Task<ActionResult?> Denied(Guid id, string permission, CancellationToken ct)
+    {
+        if (UserId() is not { } userId) return Unauthorized();
+        if (!await _store.IsTypstAsync(id, ct)) return NotFound();
+        return await _store.CanAsync(id, userId, permission, ct) ? null : Forbid();
+    }
+
+    private static string FileName(string title, string ext)
+    {
+        var safe = new string(title.Select(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_' ? c : '_').ToArray()).Trim();
+        return $"{(safe.Length == 0 ? "document" : safe[..Math.Min(safe.Length, 80)])}.{ext}";
+    }
+}

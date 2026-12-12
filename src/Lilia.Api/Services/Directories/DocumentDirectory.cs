@@ -15,7 +15,8 @@ public sealed class DocumentDirectory(LiliaDbContext db) : IDocumentDirectory
 
     public async Task<IReadOnlyList<OwnedDocumentCard>> ShareableOwnedByAsync(string ownerId, CancellationToken ct = default) =>
         await db.Documents.AsNoTracking()
-            .Where(d => d.OwnerId == ownerId && d.DeletedAt == null && !d.IsTemplate && !d.IsPlayground)
+            .Where(d => d.OwnerId == ownerId && d.DeletedAt == null && !d.IsTemplate && !d.IsPlayground
+                && d.App == Lilia.Core.Entities.DocumentApps.Latex) // Lilia for Typst (12 Dec 2026): not the LaTeX app's
             .Select(d => new OwnedDocumentCard(d.Id, d.Title, d.UpdatedAt, d.LastOpenedAt, d.IsPublic, d.ShareLink != null))
             .ToListAsync(ct);
 
@@ -29,7 +30,7 @@ public sealed class DocumentDirectory(LiliaDbContext db) : IDocumentDirectory
             .Include(d => d.Owner)
             .Include(d => d.DocumentLabels)
                 .ThenInclude(dl => dl.Label)
-            .Where(d => d.TeamId == teamId)
+            .Where(d => d.TeamId == teamId && d.App == Lilia.Core.Entities.DocumentApps.Latex)
             .OrderByDescending(d => d.UpdatedAt)
             .ToListAsync(ct);
 

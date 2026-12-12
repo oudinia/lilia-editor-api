@@ -1,0 +1,211 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using Lilia.Api.Directories;
+using Lilia.Api.Features.TypstApp.Contracts;
+using Lilia.Api.Services;
+using Lilia.Core.Entities;
+using Lilia.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
+
+namespace Lilia.Api.Features.TypstApp.Services;
+
+/// <summary>What became of an edit: written at <see cref="Rev"/>, refused because the block moved on, or no such block.</summary>
+public sealed record TypstCommit(TypstCommitOutcome Outcome, int Rev, string? Source, double CommitMs);
+
+public enum TypstCommitOutcome { Committed, Conflict, NotFound }
+
+/// <summary>
+/// Typst documents and blocks in Postgres (12 Dec 2026, Lilia for Typst PoC 1). Rights are the documents' own
+/// (<see cref="IDocumentAccess"/>: the owner, a collaborator, a team), as <c>BlocksController</c> checks them, and only
+/// for a document whose <see cref="Document.App"/> is <c>typst</c>.
+/// </summary>
+public sealed class TypstDocumentStore
+{
+    /// <summary>The block kinds of PoC 1 (the design's five, plus figure and table for later).</summary>
+    public static readonly IReadOnlySet<string> Kinds = new HashSet<string>(StringComparer.Ordinal)
+        { "heading", "paragraph", "equation", "list", "code", "figure", "table" };
+
+    /// <summary>A block's source is refused above this (characters).</summary>
+    public const int MaxSourceLength = 200_000;
+
+    private readonly LiliaDbContext _db;
+    private readonly IDocumentAccess _access;
+    private readonly ISharingDirectory _sharing;
+
+    public TypstDocumentStore(LiliaDbContext db, IDocumentAccess access, ISharingDirectory sharing)
+    {
+        _db = db;
+        _access = access;
+        _sharing = sharing;
+    }
+
+    public static string Hash(string source) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant();
+
+    public Task<bool> IsTypstAsync(Guid docId, CancellationToken ct = default) =>
+        _db.Documents.AsNoTracking().AnyAsync(d => d.Id == docId && d.App == DocumentApps.Typst, ct);
+
+    /// <summary>A Typst document the user may read (or write, …): false for a LaTeX one, a trashed one, or no rights.</summary>
+    public async Task<bool> CanAsync(Guid docId, string userId, string permission, CancellationToken ct = default) =>
+        await IsTypstAsync(docId, ct) && await _access.CanAsync(docId, userId, permission, ct);
+
+    /// <summary>A new document: its <c>documents</c> row (app "typst"), its <c>typst_documents</c> row, a heading and a paragraph.</summary>
+    public async Task<Guid> CreateAsync(string userId, string? title, string typstVersion, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var name = string.IsNullOrWhiteSpace(title) ? "Untitled" : title.Trim();
+        if (name.Length > 255) name = name[..255];
+        var doc = new Document { Id = Guid.NewGuid(), OwnerId = userId, Title = name, App = DocumentApps.Typst, CreatedAt = now, UpdatedAt = now };
+        _db.Documents.Add(doc);
+        _db.TypstDocuments.Add(new TypstDocument { DocumentId = doc.Id, TypstVersion = typstVersion, Setup = "", StructureRev = 0 });
+        var keys = FractionalKey.Sequence(2);
+        var heading = $"= {EscapeHeading(name)}";
+        const string paragraph = "Start writing here. Inline maths: $a^2 + b^2 = c^2$.";
+        _db.TypstBlocks.Add(NewBlock(doc.Id, keys[0], "heading", heading, userId, now));
+        _db.TypstBlocks.Add(NewBlock(doc.Id, keys[1], "paragraph", paragraph, userId, now));
+        await _db.SaveChangesAsync(ct);
+        return doc.Id;
+    }
+
+    /// <summary>The Typst documents the user owns or has been given (directly or through a group), newest first.</summary>
+    public async Task<IReadOnlyList<TypstDocumentListItem>> ListAsync(string userId, CancellationToken ct = default)
+    {
+        var shared = await _sharing.DocumentsSharedWithAsync(userId, throughGroups: true, ct);
+        return await _db.Documents.AsNoTracking()
+            .Where(d => d.App == DocumentApps.Typst && (d.OwnerId == userId || shared.Contains(d.Id)))
+            .OrderByDescending(d => d.UpdatedAt)
+            .Select(d => new TypstDocumentListItem(d.Id, d.Title, d.UpdatedAt))
+            .ToListAsync(ct);
+    }
+
+    public async Task<TypstDocumentDto?> GetAsync(Guid docId, CancellationToken ct = default)
+    {
+        var title = await _db.Documents.AsNoTracking().Where(d => d.Id == docId && d.App == DocumentApps.Typst)
+            .Select(d => d.Title).FirstOrDefaultAsync(ct);
+        if (title is null) return null;
+        var blocks = await OrderedBlocksAsync(docId, ct);
+        return new TypstDocumentDto(docId, title, blocks.Select(ToDto).ToList());
+    }
+
+    /// <summary>A new block after <paramref name="afterBlockId"/> (null: first). Null when that block isn't in the document.</summary>
+    public async Task<TypstBlockDto?> AddBlockAsync(Guid docId, Guid? afterBlockId, string kind, string source, string userId, CancellationToken ct = default)
+    {
+        var keys = (await OrderedBlocksAsync(docId, ct)).Select(b => (b.Id, b.SortKey)).ToList();
+        string? before, after;
+        if (afterBlockId is { } a)
+        {
+            var i = keys.FindIndex(k => k.Id == a);
+            if (i < 0) return null;
+            before = keys[i].SortKey;
+            after = i + 1 < keys.Count ? keys[i + 1].SortKey : null;
+            // Two blocks that were given the same key (two inserts at once): go after both.
+            while (after is not null && string.CompareOrdinal(after, before) <= 0)
+            {
+                i++;
+                before = keys[i].SortKey;
+                after = i + 1 < keys.Count ? keys[i + 1].SortKey : null;
+            }
+        }
+        else
+        {
+            // No block named: the new block goes first (what the web half sends for "insert at the top").
+            before = null;
+            after = keys.Count > 0 ? keys[0].SortKey : null;
+        }
+        var block = NewBlock(docId, FractionalKey.Between(before, after), kind, source, userId, DateTime.UtcNow);
+        _db.TypstBlocks.Add(block);
+        await _db.SaveChangesAsync(ct);
+        await TouchAsync(docId, structure: true, ct);
+        return ToDto(block);
+    }
+
+    public async Task<bool> DeleteBlockAsync(Guid docId, Guid blockId, CancellationToken ct = default)
+    {
+        var n = await _db.TypstBlocks.Where(b => b.Id == blockId && b.DocumentId == docId).ExecuteDeleteAsync(ct);
+        if (n > 0) await TouchAsync(docId, structure: true, ct);
+        return n > 0;
+    }
+
+    /// <summary>
+    /// The edit, committed first (Oussama's rule, 12 Dec 2026): one guarded update,
+    /// <c>UPDATE typst_blocks SET source=…, rev=rev+1 WHERE id=@id AND document_id=@doc AND rev=@baseRev</c>. One row:
+    /// committed at <c>baseRev + 1</c>. None: the block is elsewhere (a conflict, with the stored rev and source) or gone.
+    /// <see cref="TypstCommit.CommitMs"/> is the update's own time.
+    /// </summary>
+    public async Task<TypstCommit> CommitEditAsync(Guid docId, Guid blockId, int baseRev, string source, string userId, CancellationToken ct = default)
+    {
+        var hash = Hash(source);
+        var now = DateTime.UtcNow;
+        var clock = Stopwatch.StartNew();
+        var n = await _db.TypstBlocks.IgnoreQueryFilters()
+            .Where(b => b.Id == blockId && b.DocumentId == docId && b.Rev == baseRev)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(b => b.Source, source)
+                .SetProperty(b => b.SourceHash, hash)
+                .SetProperty(b => b.Rev, b => b.Rev + 1)
+                .SetProperty(b => b.UpdatedAt, now)
+                .SetProperty(b => b.UpdatedBy, userId), ct);
+        clock.Stop();
+        var ms = Math.Round(clock.Elapsed.TotalMilliseconds, 2);
+        if (n == 1)
+        {
+            await TouchAsync(docId, structure: false, ct);
+            return new TypstCommit(TypstCommitOutcome.Committed, baseRev + 1, null, ms);
+        }
+        var current = await _db.TypstBlocks.AsNoTracking().IgnoreQueryFilters()
+            .Where(b => b.Id == blockId && b.DocumentId == docId)
+            .Select(b => new { b.Rev, b.Source }).FirstOrDefaultAsync(ct);
+        return current is null
+            ? new TypstCommit(TypstCommitOutcome.NotFound, 0, null, ms)
+            : new TypstCommit(TypstCommitOutcome.Conflict, current.Rev, current.Source, ms);
+    }
+
+    /// <summary>The document's setup and blocks joined into <c>main.typ</c>, with the join map; null when it isn't a Typst document.</summary>
+    public async Task<(string Title, TypstJoinMap Map)?> JoinAsync(Guid docId, CancellationToken ct = default)
+    {
+        var head = await _db.Documents.AsNoTracking().Where(d => d.Id == docId && d.App == DocumentApps.Typst)
+            .Select(d => new { d.Title }).FirstOrDefaultAsync(ct);
+        if (head is null) return null;
+        var setup = await _db.TypstDocuments.AsNoTracking().Where(t => t.DocumentId == docId).Select(t => t.Setup).FirstOrDefaultAsync(ct);
+        var blocks = await OrderedBlocksAsync(docId, ct);
+        return (head.Title, TypstJoinMap.Build(setup, blocks.Select(b => (b.Id, b.Source)).ToList()));
+    }
+
+    private async Task<List<TypstBlock>> OrderedBlocksAsync(Guid docId, CancellationToken ct)
+    {
+        var blocks = await _db.TypstBlocks.AsNoTracking().Where(b => b.DocumentId == docId).ToListAsync(ct);
+        // Byte order, whatever the database's collation; the id breaks a tie (two inserts given one key).
+        blocks.Sort((x, y) => string.CompareOrdinal(x.SortKey, y.SortKey) is var c and not 0 ? c : x.Id.CompareTo(y.Id));
+        return blocks;
+    }
+
+    private async Task TouchAsync(Guid docId, bool structure, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        await _db.Documents.Where(d => d.Id == docId).ExecuteUpdateAsync(s => s.SetProperty(d => d.UpdatedAt, now), ct);
+        if (structure)
+            await _db.TypstDocuments.Where(t => t.DocumentId == docId)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.StructureRev, t => t.StructureRev + 1), ct);
+    }
+
+    private static TypstBlock NewBlock(Guid docId, string key, string kind, string source, string userId, DateTime now) => new()
+    {
+        Id = Guid.NewGuid(), DocumentId = docId, SortKey = key, Kind = kind, Source = source, SourceHash = Hash(source),
+        Rev = 1, UpdatedAt = now, UpdatedBy = userId,
+    };
+
+    private static TypstBlockDto ToDto(TypstBlock b) => new(b.Id, b.Kind, b.Source, b.Rev, b.SortKey);
+
+    /// <summary>A title as heading text: Typst markup characters escaped, on one line.</summary>
+    internal static string EscapeHeading(string title)
+    {
+        var sb = new StringBuilder();
+        foreach (var c in title.Replace('\n', ' ').Replace('\r', ' '))
+        {
+            if ("\\#$*_`<>@=[]~/".Contains(c)) sb.Append('\\');
+            sb.Append(c);
+        }
+        return sb.ToString();
+    }
+}

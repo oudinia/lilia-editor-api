@@ -278,7 +278,9 @@ public class EntitlementService : IEntitlementService
         var cap = ReadCap(plan.Caps, "maxDocs");
         if (cap < 0) return NoneLocked;
         var owned = await _context.Documents.AsNoTracking()
-            .Where(d => d.OwnerId == ownerId && !d.IsPlayground && !d.IsTemplate && !d.IsHelpContent && d.ExampleSlug == null)
+            // Lilia for Typst (12 Dec 2026, PoC 1, test copy only): its documents neither count nor get locked here.
+            .Where(d => d.OwnerId == ownerId && !d.IsPlayground && !d.IsTemplate && !d.IsHelpContent && d.ExampleSlug == null
+                && d.App == DocumentApps.Latex)
             .OrderByDescending(d => d.UpdatedAt).Select(d => d.Id).ToListAsync(ct);
         if (owned.Count <= cap) return NoneLocked;
         var downgraded = await _context.UserPlans.AnyAsync(
@@ -512,7 +514,8 @@ public class EntitlementService : IEntitlementService
         // the Trash are filtered out by the query filter, and documents shared with you aren't yours.
         // Nor a blog example's copy (29 Nov 2026): at most one per example, by the unique index on (owner, slug).
         _context.Documents.AsNoTracking().CountAsync(
-            d => d.OwnerId == userId && !d.IsPlayground && !d.IsTemplate && !d.IsHelpContent && d.ExampleSlug == null, ct);
+            d => d.OwnerId == userId && !d.IsPlayground && !d.IsTemplate && !d.IsHelpContent && d.ExampleSlug == null
+                && d.App == DocumentApps.Latex, ct); // Lilia for Typst (12 Dec 2026): not counted
 
     /// <summary>
     /// The Ask Lilia credits last months left for this one (<see cref="AskRollover"/>). Only months since the current

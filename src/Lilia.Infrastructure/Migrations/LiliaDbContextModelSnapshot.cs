@@ -2306,6 +2306,14 @@ namespace Lilia.Infrastructure.Migrations
                     b.Property<DateTime?>("AiSummaryGeneratedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("App")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("latex")
+                        .HasColumnName("app");
+
                     b.Property<bool>("BalancedColumns")
                         .HasColumnType("boolean");
 
@@ -9147,6 +9155,98 @@ namespace Lilia.Infrastructure.Migrations
                     b.ToTable("two_step_session_passes", (string)null);
                 });
 
+            modelBuilder.Entity("Lilia.Core.Entities.TypstBlock", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("document_id");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("kind");
+
+                    b.Property<int>("Rev")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("rev");
+
+                    b.Property<string>("SortKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("sort_key")
+                        .UseCollation("C");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("")
+                        .HasColumnName("source");
+
+                    b.Property<string>("SourceHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("source_hash");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("NOW()");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentId", "SortKey");
+
+                    b.ToTable("typst_blocks", (string)null);
+                });
+
+            modelBuilder.Entity("Lilia.Core.Entities.TypstDocument", b =>
+                {
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("document_id");
+
+                    b.Property<string>("Setup")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("")
+                        .HasColumnName("setup");
+
+                    b.Property<int>("StructureRev")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("structure_rev");
+
+                    b.Property<string>("TypstVersion")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("typst_version");
+
+                    b.HasKey("DocumentId");
+
+                    b.ToTable("typst_documents", (string)null);
+                });
+
             modelBuilder.Entity("Lilia.Core.Entities.TypstTranslationGap", b =>
                 {
                     b.Property<Guid>("Id")
@@ -11371,6 +11471,28 @@ namespace Lilia.Infrastructure.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Lilia.Core.Entities.TypstBlock", b =>
+                {
+                    b.HasOne("Lilia.Core.Entities.Document", "Document")
+                        .WithMany()
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+                });
+
+            modelBuilder.Entity("Lilia.Core.Entities.TypstDocument", b =>
+                {
+                    b.HasOne("Lilia.Core.Entities.Document", "Document")
+                        .WithOne()
+                        .HasForeignKey("Lilia.Core.Entities.TypstDocument", "DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
                 });
 
             modelBuilder.Entity("Lilia.Core.Entities.User", b =>
