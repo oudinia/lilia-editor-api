@@ -78,6 +78,22 @@ public class AdminPromotionsTests(AdminFixture fx)
         await using var after = fx.CreateDbContext();
         (await after.Promotions.AsNoTracking().SingleAsync(x => x.Id == w.Id)).EndsAt.Should().BeOnOrBefore(DateTime.UtcNow);
         (await p.ListAsync()).Single(x => x.Id == w.Id).State.Should().Be("ended");
+
+        // Ended now, the rest of its days are free: a new window may start today (review of #822).
+        (await p.SaveAsync(Admin, null, "Open again", today, today.AddDays(3), 100, 400, "a new window the same day")).Ok.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Two_saves_at_the_same_moment_never_make_overlapping_windows()
+    {
+        var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(async i =>
+        {
+            using var scope = fx.Factory.Services.CreateScope();
+            return await Promotions(scope).SaveAsync(Admin, null, $"Race {i}", new DateOnly(2097, 9, 1), new DateOnly(2097, 9, 30), 100, 400, "september window");
+        }));
+        results.Count(r => r.Ok).Should().Be(1);
+        await using var db = fx.CreateDbContext();
+        (await db.Promotions.CountAsync(x => x.StartsAt == new DateTime(2097, 9, 1, 0, 0, 0, DateTimeKind.Utc))).Should().Be(1);
     }
 
     [Fact]

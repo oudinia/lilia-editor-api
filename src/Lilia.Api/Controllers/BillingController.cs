@@ -75,9 +75,11 @@ public class BillingController : ControllerBase
         // monthly credits while Connector:MonthlyCredits is on, else the daily actions.
         var monthly = config.GetValue("Connector:MonthlyCredits", false);
         var hidden = monthly ? Lilia.Api.Mcp.ConnectorAllowance.CapKey : Lilia.Api.Mcp.ConnectorCredits.CapKey;
+        // Pro's year is the 12-month pass, paid once (the owner, 12 Dec 2026; GET /api/billing/pass), not a yearly price.
         var plans = rows.Select(p => new
         {
-            p.id, p.slug, p.displayName, p.monthlyPrice, p.yearlyPrice,
+            p.id, p.slug, p.displayName, p.monthlyPrice,
+            yearlyPrice = p.slug == "pro" ? null : p.yearlyPrice,
             caps = WithoutKey(p.caps, hidden),
             p.features,
         }).ToList();

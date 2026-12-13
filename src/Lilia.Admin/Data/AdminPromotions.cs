@@ -60,7 +60,14 @@ public sealed class AdminPromotions(IDbContextFactory<LiliaDbContext> factory, A
 
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        if (await db.Promotions.AnyAsync(p => p.Id != id && p.StartsAt < ends && starts < p.EndsAt, ct))
+        // One save at a time (review of #822: two saves at the same moment could both pass the overlap check). The lock
+        // lets the API keep reading the windows; it ends with the transaction.
+        await db.Database.ExecuteSqlRawAsync("LOCK TABLE promotions IN SHARE ROW EXCLUSIVE MODE", ct);
+        // Only what is still to come can overlap: a window ended now ("End now") leaves the rest of its day free, so a new
+        // window may start that same day.
+        var now = Now;
+        var from = starts > now ? starts : now;
+        if (from < ends && await db.Promotions.AnyAsync(p => p.Id != id && p.StartsAt < ends && from < p.EndsAt, ct))
             return new(false, "This window overlaps another one: change or end that one first.");
         Promotion? row;
         if (id is { } existing)

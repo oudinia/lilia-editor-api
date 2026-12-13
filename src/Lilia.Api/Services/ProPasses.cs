@@ -39,8 +39,12 @@ public sealed record ProPassQuote(
 /// <summary>An open promotion window, as the app shows it: its price, and the day it ends.</summary>
 public sealed record ProPassPromotionQuote(string Name, long PriceCents, DateTime EndsAt, DateOnly LastDay);
 
-/// <summary>A pass just granted by the webhook: whose, which offer, and the months it now runs to.</summary>
-public sealed record ProPassGrant(string UserId, string Offer, DateTime StartsAt, DateTime EndsAt);
+/// <summary>
+/// A pass just granted by the webhook: whose, the terms it got, and the months it now runs to.
+/// <see cref="ReplacedSubscription"/>: a renewing Stripe subscription that was running when the pass was paid (a race
+/// the checkout's refusal can't close); the caller cancels it at Stripe.
+/// </summary>
+public sealed record ProPassGrant(string UserId, string Offer, DateTime StartsAt, DateTime EndsAt, string? ReplacedSubscription = null);
 
 public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe, ILogger<ProPasses> logger)
 {
@@ -64,16 +68,28 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
     private Task<bool> HadPassAsync(string userId, CancellationToken ct) =>
         db.ProPasses.AsNoTracking().AnyAsync(p => p.UserId == userId && p.Status == ProPass.Paid, ct);
 
-    /// <summary>The account's live plan row: active, and not past its end.</summary>
+    /// <summary>
+    /// The account's live plan row: active, and, for a pass, not past its end. Only a pass ends at its EndsAt here;
+    /// any other row is as before (a subscription's row ends when Stripe says so).
+    /// </summary>
     private Task<UserPlan?> LivePlanAsync(string userId, DateTime now, bool track, CancellationToken ct)
     {
-        var q = db.UserPlans.Include(p => p.Plan).Where(p => p.UserId == userId && p.Status == "active" && (p.EndsAt == null || p.EndsAt > now));
+        var q = db.UserPlans.Include(p => p.Plan).Where(p => p.UserId == userId && p.Status == "active"
+            && (p.EndsAt == null || p.EndsAt > now || p.ExternalRef == null || !p.ExternalRef.StartsWith("cs_")));
         return (track ? q : q.AsNoTracking()).OrderByDescending(p => p.StartedAt).FirstOrDefaultAsync(ct);
     }
 
-    /// <summary>A Stripe subscription row (sub_…) renews by itself: a pass on top of it would be paid twice.</summary>
-    private static bool IsSubscription(UserPlan? plan) =>
+    /// <summary>A Stripe subscription row (sub_…) that renews by itself: a pass on top of it would be paid twice.</summary>
+    public static bool IsSubscription(UserPlan? plan) =>
         plan?.ExternalRef?.StartsWith("sub_", StringComparison.Ordinal) == true && !plan.CancelAtPeriodEnd;
+
+    /// <summary>
+    /// Why this account can't buy a pass now (review of #822, 13 Dec 2026: a pass replaced the plan the account had):
+    /// "subscription" while a monthly Pro renews by itself; "plan" while any other paid plan runs (a monthly plan set to
+    /// cancel, Pro Plus, a plan an admin gave). Null: Free, or a pass (which a new pass extends).
+    /// </summary>
+    private static string? BlockedBy(UserPlan? live) =>
+        live is null || IsPass(live) || live.Plan?.Slug == "free" ? null : IsSubscription(live) ? "subscription" : "plan";
 
     /// <summary>A pass row: its ExternalRef is the Checkout session that last paid for it.</summary>
     public static bool IsPass(UserPlan? plan) => plan?.ExternalRef?.StartsWith("cs_", StringComparison.Ordinal) == true;
@@ -89,7 +105,7 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
         {
             var live = await LivePlanAsync(userId, now, track: false, ct);
             if (IsPass(live)) currentEnd = live!.EndsAt;
-            if (IsSubscription(live)) blockedBy = "subscription";
+            blockedBy = BlockedBy(live);
             eligible = !await HadPassAsync(userId, ct);
         }
         ProPassPromotionQuote? promo = null;
@@ -102,6 +118,15 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
 
     /// <summary>The window's last day: the day before its (exclusive) end, as the app writes "until 6 January".</summary>
     public static DateOnly LastDayOf(Promotion window) => DateOnly.FromDateTime(window.EndsAt.AddTicks(-1));
+
+    /// <summary>
+    /// The account's reserved pass whose Checkout may still be open (review of #822: a second click opened a second
+    /// Checkout while the first stayed payable, and both were paid at the promotion price). The caller asks Stripe
+    /// whether it is open and, if so, sends the buyer back to it instead of opening another.
+    /// </summary>
+    public Task<ProPass?> OpenReservationAsync(string userId, DateTime now, CancellationToken ct = default) =>
+        db.ProPasses.AsNoTracking().Where(p => p.UserId == userId && p.Status == ProPass.Reserved && p.StripeSessionId != null && p.ReservedUntil > now)
+            .OrderByDescending(p => p.CreatedAt).FirstOrDefaultAsync(ct);
 
     /// <summary>
     /// Opens a pass for this account's Checkout: a promotion seat when a window is open, a seat is left and the
@@ -164,6 +189,9 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
     {
         var o = Options;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // The account first (review of #822: two payments at the same moment both read the same end and gave 12 months,
+        // not 24): one grant at a time per account, whatever its plan rows.
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM users WHERE id = {userId} FOR UPDATE", ct);
         // Locked, not composed over (EF would wrap the FOR UPDATE in a subquery): the session's row first.
         var found = await db.ProPasses
             .FromSqlInterpolated($"SELECT * FROM pro_passes WHERE stripe_session_id = {sessionId} OR id = {passId ?? Guid.Empty} FOR UPDATE")
@@ -179,6 +207,28 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
             db.ProPasses.Add(pass);
         }
 
+        // The promotion's terms only for a seat still held, in an account that holds no other paid pass, while the window
+        // has a seat for it (review of #822). Anything else that was sold at the promotion price (a Checkout released by
+        // a second click and paid anyway, a second promotion pass) is granted at the regular terms, and logged as an
+        // error for the admins: the buyer paid the promotion price for a regular pass.
+        var promotionTerms = false;
+        if (pass.Offer == ProPass.PromotionOffer && pass.PromotionId is { } windowId)
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM promotions WHERE id = {windowId} FOR UPDATE", ct);
+            var seats = await db.Promotions.Where(p => p.Id == windowId).Select(p => (int?)p.Seats).FirstOrDefaultAsync(ct) ?? 0;
+            var paidSeats = await db.ProPasses.CountAsync(p => p.PromotionId == windowId && p.Status == ProPass.Paid && p.Id != pass.Id, ct);
+            var otherPass = await db.ProPasses.AnyAsync(p => p.UserId == userId && p.Status == ProPass.Paid && p.Id != pass.Id, ct);
+            promotionTerms = pass.Status == ProPass.Reserved && !otherPass && paidSeats < seats;
+            if (!promotionTerms)
+            {
+                logger.LogError("Pro pass {SessionId}: sold at the promotion price to {UserId} but granted at the regular terms ({Why}); " +
+                    "consider refunding the difference or the payment", sessionId, userId,
+                    pass.Status != ProPass.Reserved ? "its Checkout had been released" : otherPass ? "the account already holds a paid pass" : "the window's seats are all paid");
+                pass.Offer = ProPass.Regular;
+                pass.PromotionId = null;
+            }
+        }
+
         var pro = await db.Plans.FirstOrDefaultAsync(p => p.Slug == "pro", ct)
             ?? throw new BillingException("The Pro plan is missing.");
         var live = await LivePlanAsync(userId, now, track: true, ct);
@@ -187,15 +237,25 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
         var end = start.AddMonths(Math.Max(1, o.Months));
 
         UserPlan row;
+        string? replacedSubscription = null;
         if (extending)
         {
             row = live!;
         }
         else
         {
+            // The checkout refuses a pass while another paid plan runs; reaching here with one is a race (a Checkout opened
+            // before that plan started). The pass is paid, so it is granted; a renewing subscription is handed back to
+            // be cancelled at Stripe, and anything else replaced is logged for the admins.
             if (IsSubscription(live))
-                logger.LogError("Pro pass {SessionId}: paid while subscription {Sub} is active for {UserId}; cancel the subscription in Stripe",
-                    sessionId, live!.ExternalRef, userId);
+            {
+                replacedSubscription = live!.ExternalRef;
+                logger.LogError("Pro pass {SessionId}: paid while subscription {Sub} renews for {UserId}; the pass replaces it and the subscription is cancelled at Stripe",
+                    sessionId, live.ExternalRef, userId);
+            }
+            else if (live is not null && !IsPass(live) && live.Plan?.Slug != "free")
+                logger.LogError("Pro pass {SessionId}: paid while plan {Plan} ({Ref}) runs for {UserId}; the pass replaces it",
+                    sessionId, live.Plan?.Slug, live.ExternalRef, userId);
             // Whatever plan row is still marked active (a plan past its end included) ends now: one active row per account.
             var stale = await db.UserPlans.Where(p => p.UserId == userId && p.Status == "active").ToListAsync(ct);
             foreach (var s in stale)
@@ -215,7 +275,7 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
         row.CancelAtPeriodEnd = false;
         row.ExternalRef = sessionId;
         row.UpdatedAt = now;
-        if (pass.Offer == ProPass.PromotionOffer && pass.PromotionId is { } promotionId)
+        if (promotionTerms && pass.PromotionId is { } promotionId)
         {
             var credits = await db.Promotions.Where(p => p.Id == promotionId).Select(p => (int?)p.AiCreditsPerMonth).FirstOrDefaultAsync(ct);
             row.AiCreditsPerMonth = credits ?? 400;
@@ -237,7 +297,7 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
         pass.Currency = currency?.Trim() is { Length: 3 } code ? code.ToLowerInvariant() : null;
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return new ProPassGrant(userId, pass.Offer, start, end);
+        return new ProPassGrant(userId, pass.Offer, start, end, replacedSubscription);
     }
 
     /// <summary>Marks the passes past their end cancelled, so every reader of "active" plans sees them ended.</summary>

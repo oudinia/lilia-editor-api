@@ -116,6 +116,8 @@ namespace Lilia.Infrastructure.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            // Before rolling back: delete the admin_actions rows whose action is promotion_add, promotion_change,
+            // promotion_end or promotion_remove, or the narrower check constraint below refuses to be added.
             migrationBuilder.DropCheckConstraint(
                 name: "ck_admin_action_action",
                 table: "admin_actions");

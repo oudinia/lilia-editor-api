@@ -94,6 +94,21 @@ public sealed class StripeCheckout : IStripeCheckout
         new SessionService().CreateAsync(options, request, ct);
 }
 
+/// <summary>
+/// Cancels a subscription at Stripe (review of #822, 13 Dec 2026: a monthly Pro and a 12-month pass running together
+/// charged for months already paid). Its own service so the tests answer in Stripe's place.
+/// </summary>
+public interface IStripeSubscriptions
+{
+    Task CancelAsync(string subscriptionId, RequestOptions request, CancellationToken ct = default);
+}
+
+public sealed class StripeSubscriptions : IStripeSubscriptions
+{
+    public Task CancelAsync(string subscriptionId, RequestOptions request, CancellationToken ct = default) =>
+        new SubscriptionService().CancelAsync(subscriptionId, null, request, ct);
+}
+
 /// <summary>Billing can't proceed — not configured, bad request, or signature failure.</summary>
 public class BillingException(string message) : Exception(message);
 
@@ -114,12 +129,15 @@ public class BillingService : IBillingService
     private readonly IMemoryCache _cache;
     private readonly ProPasses _passes;
     private readonly IStripeCheckout _checkout;
+    private readonly IStripeSubscriptions _subscriptions;
 
     public BillingService(LiliaDbContext db, IOptions<StripeOptions> opts, ILogger<BillingService> logger, OperationPacks packs,
-        IEmailService email, IStripeSessionReader sessions, IMemoryCache cache, ProPasses passes, IStripeCheckout checkout)
+        IEmailService email, IStripeSessionReader sessions, IMemoryCache cache, ProPasses passes, IStripeCheckout checkout,
+        IStripeSubscriptions subscriptions)
     {
         _passes = passes;
         _checkout = checkout;
+        _subscriptions = subscriptions;
         _db = db;
         _opts = opts.Value;
         _logger = logger;
@@ -376,11 +394,43 @@ public class BillingService : IBillingService
         if (!o.OnSale(_opts)) throw new BillingException("The 12-month Pro pass has no Stripe price configured.");
         var now = DateTime.UtcNow;
         var quote = await _passes.QuoteAsync(userId, now, ct);
+        // Review of #822: a pass never replaces another paid plan. It is bought once that plan has ended.
         if (quote.BlockedBy == "subscription")
             throw new BillingConflictException("PASS_HAS_SUBSCRIPTION",
-                "Your Pro subscription renews by itself. Cancel it in Manage plan first; the 12 months can start when it ends.");
+                "Your monthly Pro renews by itself. Cancel it in Manage plan; Pro for 12 months can be bought once it has ended.");
+        if (quote.BlockedBy == "plan")
+            throw new BillingConflictException("PASS_HAS_PLAN",
+                "Your current plan is still running. Pro for 12 months can be bought once it has ended.");
         var user = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct)
             ?? throw new BillingException("User not found.");
+
+        // A Checkout of this account's still open: the buyer goes back to it, never to a second one (review of #822: two
+        // open Checkouts were both paid at the promotion price, and a one-seat window sold twice).
+        if (await _passes.OpenReservationAsync(userId, now, ct) is { StripeSessionId: { } openId })
+        {
+            StripeCheckoutSession? open = null;
+            try
+            {
+                open = await _sessions.GetAsync(openId, ct);
+            }
+            catch (StripeException ex) when (ex.HttpStatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                // Unknown to Stripe: nothing can pay it; a new Checkout replaces it below.
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Pro pass checkout for {UserId}: Stripe couldn't say whether {SessionId} is open", userId, openId);
+                throw new BillingException("Stripe couldn't be asked about your open payment page. Try again in a minute.");
+            }
+            if (open is { Status: "open" } && !string.IsNullOrEmpty(open.Url))
+            {
+                _logger.LogInformation("Stripe Pro pass checkout {SessionId} reused for {UserId}", openId, userId);
+                return open.Url;
+            }
+            if (open is { Status: "complete" })
+                throw new BillingConflictException("PASS_PAYMENT_PENDING",
+                    "Your payment for Pro for 12 months is being confirmed. Your plan changes as soon as it is.");
+        }
 
         // The seat (or the regular price) is decided and held before Stripe is asked.
         var pass = await _passes.ReserveAsync(userId, now, ct);
@@ -440,12 +490,42 @@ public class BillingService : IBillingService
             _logger.LogInformation("Pro pass checkout {SessionId}: payment {Status}, not granted yet", session.Id, session.PaymentStatus);
             return;
         }
+        // What was paid, against what was sold (review of #822): a mismatch is granted all the same (the money is taken)
+        // and logged as an error for the admins.
+        var o = _opts.ProPass;
+        var sold = session.Metadata?.GetValueOrDefault("offer");
+        var expected = sold == Core.Entities.ProPass.PromotionOffer ? o.PromotionCents : o.RegularCents;
+        if (session.AmountTotal != expected || !string.Equals(session.Currency, o.Currency, StringComparison.OrdinalIgnoreCase))
+            _logger.LogError("Pro pass checkout {SessionId}: {UserId} paid {Amount} {Currency} for the {Offer} pass, which costs {Expected} {ExpectedCurrency}",
+                session.Id, userId, session.AmountTotal, session.Currency, sold ?? "(unknown)", expected, o.Currency);
         var grant = await _passes.GrantAsync(userId, session.Id, passId, session.AmountTotal ?? session.AmountSubtotal, session.Currency,
             DateTime.UtcNow, ct);
         await KeepCustomerAsync(userId, session.CustomerId, ct);
+        if (grant?.ReplacedSubscription is { } replaced)
+            await CancelConflictingSubscriptionAsync(replaced, userId, "a 12-month pass was paid while it renewed", ct);
         if (grant is null) _logger.LogInformation("Pro pass checkout {SessionId}: already granted", session.Id);
         else _logger.LogInformation("Pro pass checkout {SessionId}: {Offer} pass for {UserId}, Pro until {EndsAt:yyyy-MM-dd}",
             session.Id, grant.Offer, userId, grant.EndsAt);
+    }
+
+    /// <summary>
+    /// Cancels at Stripe a subscription that would charge for months a 12-month pass already covers (review of #822),
+    /// with an error in the log for the admins (its last payment may be owed back). A failure is logged, not thrown:
+    /// the webhook must still answer, and the admins act on the log.
+    /// </summary>
+    private async Task CancelConflictingSubscriptionAsync(string subscriptionId, string userId, string why, CancellationToken ct)
+    {
+        try
+        {
+            await _subscriptions.CancelAsync(subscriptionId, RequestOpts(), ct);
+            _logger.LogError("Stripe subscription {SubId} of {UserId} cancelled at Stripe: {Why}. Check whether its last payment is owed back",
+                subscriptionId, userId, why);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Stripe subscription {SubId} of {UserId} could NOT be cancelled at Stripe ({Why}): cancel it in the Stripe dashboard",
+                subscriptionId, userId, why);
+        }
     }
 
     /// <summary>The Stripe customer a Checkout made, kept on the account (the portal needs it).</summary>
@@ -465,6 +545,11 @@ public class BillingService : IBillingService
     public async Task<string> CreateCheckoutSessionAsync(
         string userId, string planSlug, string billingInterval, CancellationToken ct = default)
     {
+        // The owner, 12 Dec 2026: Pro's year is the 12-month pass, paid once (€89), in place of the €99 yearly subscription.
+        if (string.Equals(planSlug, "pro", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(billingInterval, "year", StringComparison.OrdinalIgnoreCase))
+            throw new BillingConflictException("PRO_YEARLY_REPLACED",
+                "Pro's yearly subscription is replaced by Pro for 12 months, paid once, with no automatic renewal.");
         RequireConfigured();
 
         var plan = await _db.Plans.AsNoTracking()
@@ -685,8 +770,13 @@ public class BillingService : IBillingService
             if (await _db.UserPlans.AnyAsync(up => up.UserId == userId && up.Status == "active" && up.EndsAt > now
                     && up.ExternalRef != null && up.ExternalRef.StartsWith("cs_"), ct))
             {
-                _logger.LogWarning("Stripe subscription {SubId}: {UserId} holds a running 12-month pass; the subscription event is not applied",
-                    sub.Id, userId);
+                // A subscription that would charge on top of a running pass (a monthly Checkout finished after the pass,
+                // review of #822) is cancelled at Stripe; one already ending or ended is only logged.
+                if (sub.Status is "active" or "trialing" or "past_due" or "unpaid" or "incomplete" && !sub.CancelAtPeriodEnd)
+                    await CancelConflictingSubscriptionAsync(sub.Id, userId, "it started while a 12-month pass runs", ct);
+                else
+                    _logger.LogWarning("Stripe subscription {SubId} ({Status}): {UserId} holds a running 12-month pass; the event is not applied",
+                        sub.Id, sub.Status, userId);
                 return;
             }
             userPlan = await _db.UserPlans.OrderByDescending(up => up.Status == "active").ThenByDescending(up => up.UpdatedAt)

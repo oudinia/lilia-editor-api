@@ -34,20 +34,45 @@ public class ProPassTests : IntegrationTestBase, IDisposable
     private const int ProAllowance = 500;
     private readonly List<WebApplicationFactory<Program>> _factories = [];
     private readonly FakeCheckout _checkout = new();
+    private readonly FakeSubscriptions _subscriptions = new();
     public ProPassTests(TestDatabaseFixture fixture) : base(fixture) { }
     public void Dispose() { foreach (var f in _factories) f.Dispose(); }
 
-    /// <summary>Stripe's Checkout, answered here: the options it was asked with, and a session id for each.</summary>
-    private sealed class FakeCheckout : IStripeCheckout
+    /// <summary>
+    /// Stripe's Checkout, answered here: the options it was asked with, and a session id for each; and what Stripe says
+    /// of a session later (open until a test says otherwise).
+    /// </summary>
+    private sealed class FakeCheckout : IStripeCheckout, IStripeSessionReader
     {
         public List<SessionCreateOptions> Asked { get; } = [];
+        public Dictionary<string, Stripe.Checkout.Session> Sessions { get; } = [];
         public Exception? Fails { get; set; }
         public Task<Stripe.Checkout.Session> CreateAsync(SessionCreateOptions options, RequestOptions request, CancellationToken ct = default)
         {
             lock (Asked) Asked.Add(options);
             if (Fails is not null) throw Fails;
             var id = "cs_test_" + Guid.NewGuid().ToString("N");
-            return Task.FromResult(new Stripe.Checkout.Session { Id = id, Url = "https://checkout.stripe.test/" + id });
+            var session = new Stripe.Checkout.Session { Id = id, Url = "https://checkout.stripe.test/" + id, Status = "open", Mode = "payment" };
+            lock (Sessions) Sessions[id] = session;
+            return Task.FromResult(session);
+        }
+        public Task<Stripe.Checkout.Session> GetAsync(string sessionId, CancellationToken ct = default)
+        {
+            lock (Sessions)
+                return Sessions.TryGetValue(sessionId, out var s)
+                    ? Task.FromResult(s)
+                    : throw new StripeException(HttpStatusCode.NotFound, new StripeError { Code = "resource_missing" }, "No such checkout.session");
+        }
+    }
+
+    /// <summary>Stripe's subscriptions, answered here: the ones cancelled.</summary>
+    private sealed class FakeSubscriptions : IStripeSubscriptions
+    {
+        public List<string> Cancelled { get; } = [];
+        public Task CancelAsync(string subscriptionId, RequestOptions request, CancellationToken ct = default)
+        {
+            lock (Cancelled) Cancelled.Add(subscriptionId);
+            return Task.CompletedTask;
         }
     }
 
@@ -63,6 +88,10 @@ public class ProPassTests : IntegrationTestBase, IDisposable
             {
                 s.RemoveAll<IStripeCheckout>();
                 s.AddSingleton<IStripeCheckout>(_checkout);
+                s.RemoveAll<IStripeSessionReader>();
+                s.AddSingleton<IStripeSessionReader>(_checkout);
+                s.RemoveAll<IStripeSubscriptions>();
+                s.AddSingleton<IStripeSubscriptions>(_subscriptions);
             });
             b.UseSetting("Stripe:SecretKey", configured ? "sk_test_not_a_key" : "");
             b.UseSetting("Stripe:WebhookSecret", Secret);
@@ -116,6 +145,7 @@ public class ProPassTests : IntegrationTestBase, IDisposable
                     {
                         ["user_id"] = userId, ["kind"] = Lilia.Api.Services.BillingService.ProPassKind,
                         ["pass_id"] = (passId ?? Guid.Empty).ToString(),
+                        ["offer"] = amountTotal == 4900 ? ProPass.PromotionOffer : ProPass.Regular,
                     },
                 },
             },
@@ -460,6 +490,187 @@ public class ProPassTests : IntegrationTestBase, IDisposable
 
         var after = await ActiveRowAsync(user);
         (after.Id, after.ExternalRef, after.EndsAt).Should().Be((before.Id, session, before.EndsAt));
+    }
+
+    // ── Review of #822 (13 Dec 2026) ──────────────────────────────────
+
+    /// <summary>Stripe's word on a subscription: a signed event of this type for this account.</summary>
+    private static string SubscriptionEvent(string subId, string userId, string status, bool cancelAtPeriodEnd = false, string type = "customer.subscription.updated")
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        return JsonSerializer.Serialize(new
+        {
+            id = "evt_" + Guid.NewGuid().ToString("N"), @object = "event", api_version = StripeConfiguration.ApiVersion, created = now, type,
+            data = new
+            {
+                @object = new
+                {
+                    id = subId, @object = "subscription", status, cancel_at_period_end = cancelAtPeriodEnd,
+                    customer = "cus_test_pass", metadata = new Dictionary<string, string> { ["user_id"] = userId },
+                    items = new
+                    {
+                        @object = "list",
+                        data = new[] { new { id = "si_test", @object = "subscription_item", current_period_start = now - 86400, current_period_end = now + 86400 * 29,
+                            price = new { id = "price_pro_monthly_test", @object = "price" } } },
+                    },
+                },
+            },
+        });
+    }
+
+    private async Task GivePlanAsync(string userId, string slug, string externalRef, bool cancelAtPeriodEnd = false, DateTime? endsAt = null)
+    {
+        await using var db = CreateDbContext();
+        var plan = await db.Plans.SingleAsync(p => p.Slug == slug);
+        db.UserPlans.Add(new UserPlan { Id = Guid.NewGuid(), UserId = userId, PlanId = plan.Id, Status = "active", ExternalRef = externalRef,
+            CancelAtPeriodEnd = cancelAtPeriodEnd, EndsAt = endsAt, StartedAt = DateTime.UtcNow.AddDays(-3) });
+        await db.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task Clicking_twice_goes_back_to_the_open_Checkout_and_one_account_never_gets_two_promotions()
+    {
+        // The reviewer's case: two open Checkouts of one account, both paid at €49, sold a one-seat window twice.
+        var window = await WindowAsync(DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(5), seats: 1);
+        var user = NewId("twotabs");
+        await SeedUserAsync(user);
+        var factory = Factory();
+        var c = As(factory, user);
+
+        var first = (await (await c.PostAsync("/api/billing/pass/checkout", null)).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("url").GetString();
+        var second = (await (await c.PostAsync("/api/billing/pass/checkout", null)).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("url").GetString();
+        second.Should().Be(first, "the open Checkout is reused");
+        _checkout.Asked.Count(o => o.ClientReferenceId == user).Should().Be(1, "Stripe was asked for one Checkout only");
+
+        // Its Checkout expired at Stripe: the next click opens a new one, and the old one can no longer be paid.
+        var a = _checkout.Asked.Last(o => o.ClientReferenceId == user);
+        var aId = Guid.Parse(a.Metadata["pass_id"]);
+        string aSession;
+        await using (var db = CreateDbContext()) aSession = (await db.ProPasses.AsNoTracking().SingleAsync(p => p.Id == aId)).StripeSessionId!;
+        lock (_checkout.Sessions) _checkout.Sessions[aSession].Status = "expired";
+        (await c.PostAsync("/api/billing/pass/checkout", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        var b = _checkout.Asked.Last(o => o.ClientReferenceId == user);
+        b.LineItems.Single().Price.Should().Be("price_pass_49");
+        var bId = Guid.Parse(b.Metadata["pass_id"]);
+        string bSession;
+        await using (var db = CreateDbContext()) bSession = (await db.ProPasses.AsNoTracking().SingleAsync(p => p.Id == bId)).StripeSessionId!;
+
+        // Even if both were paid (Stripe would refuse the expired one), the account gets one promotion at most and the
+        // window sells no more than its seat: the released Checkout and any second pass get the regular terms.
+        (await SendAsync(factory.CreateClient(), Event(aSession, user, aId, amountTotal: 4900))).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await SendAsync(factory.CreateClient(), Event(bSession, user, bId, amountTotal: 4900))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        await using var after = CreateDbContext();
+        var paid = await after.ProPasses.AsNoTracking().Where(p => p.UserId == user && p.Status == ProPass.Paid).ToListAsync();
+        paid.Should().HaveCount(2, "both payments were taken, so both give 12 months");
+        paid.Count(p => p.Offer == ProPass.PromotionOffer).Should().BeLessThanOrEqualTo(1);
+        (await after.ProPasses.CountAsync(p => p.PromotionId == window.Id && p.Status == ProPass.Paid)).Should().BeLessThanOrEqualTo(1);
+        (await ActiveRowAsync(user)).EndsAt.Should().BeCloseTo(DateTime.UtcNow.AddMonths(24), TimeSpan.FromMinutes(5));
+    }
+
+    [Fact]
+    public async Task A_payment_being_confirmed_is_not_opened_again()
+    {
+        await NoWindowAsync();
+        var user = NewId("pending");
+        await SeedUserAsync(user);
+        var c = As(Factory(), user);
+        (await c.PostAsync("/api/billing/pass/checkout", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        var a = _checkout.Asked.Last(o => o.ClientReferenceId == user);
+        await using (var db = CreateDbContext())
+        {
+            var session = (await db.ProPasses.AsNoTracking().SingleAsync(p => p.Id == Guid.Parse(a.Metadata["pass_id"]))).StripeSessionId!;
+            lock (_checkout.Sessions) _checkout.Sessions[session].Status = "complete";
+        }
+        var r = await c.PostAsync("/api/billing/pass/checkout", null);
+        r.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString().Should().Be("PASS_PAYMENT_PENDING");
+    }
+
+    [Fact]
+    public async Task A_pass_never_replaces_another_paid_plan()
+    {
+        var factory = Factory();
+        foreach (var (slug, reference, cancelling) in new[] { ("pro", "sub_test_ending", true), ("pro", "admin", false), ("beta", "admin", false) })
+        {
+            var user = NewId("other" + slug);
+            await SeedUserAsync(user);
+            await GivePlanAsync(user, slug, reference, cancelling, cancelling ? DateTime.UtcNow.AddDays(20) : null);
+            (await As(factory, user).GetFromJsonAsync<JsonElement>("/api/billing/pass")).GetProperty("blockedBy").GetString().Should().Be("plan");
+            var r = await As(factory, user).PostAsync("/api/billing/pass/checkout", null);
+            r.StatusCode.Should().Be(HttpStatusCode.Conflict, $"{slug} by {reference} is still running");
+            (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString().Should().Be("PASS_HAS_PLAN");
+        }
+    }
+
+    [Fact]
+    public async Task A_pass_paid_while_a_subscription_renews_cancels_that_subscription_at_Stripe()
+    {
+        var user = NewId("racesub");
+        await SeedUserAsync(user);
+        await GivePlanAsync(user, "pro", "sub_test_renewing");
+        await SendAsync(Factory().CreateClient(), Event("cs_test_" + Guid.NewGuid().ToString("N"), user));
+        _subscriptions.Cancelled.Should().Contain("sub_test_renewing");
+        (await ActiveRowAsync(user)).ExternalRef.Should().StartWith("cs_test_");
+    }
+
+    [Fact]
+    public async Task A_subscription_started_while_a_pass_runs_is_cancelled_at_Stripe_and_one_already_ending_is_left()
+    {
+        var user = NewId("subafter");
+        await SeedUserAsync(user);
+        await using (var db = CreateDbContext())
+            await db.Plans.Where(p => p.Slug == "pro").ExecuteUpdateAsync(s => s.SetProperty(p => p.StripeMonthlyPriceId, "price_pro_monthly_test"));
+        var stripe = Factory().CreateClient();
+        await SendAsync(stripe, Event("cs_test_" + Guid.NewGuid().ToString("N"), user));
+        var before = await ActiveRowAsync(user);
+
+        (await SendAsync(stripe, SubscriptionEvent("sub_test_new", user, "active", type: "customer.subscription.created"))).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await SendAsync(stripe, SubscriptionEvent("sub_test_ending", user, "active", cancelAtPeriodEnd: true))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        _subscriptions.Cancelled.Should().Contain("sub_test_new").And.NotContain("sub_test_ending");
+        (await ActiveRowAsync(user)).Id.Should().Be(before.Id, "the pass's row is untouched");
+    }
+
+    [Fact]
+    public async Task Two_payments_at_the_same_moment_give_twenty_four_months()
+    {
+        await NoWindowAsync();
+        var user = NewId("together");
+        await SeedUserAsync(user);
+        var factory = Factory();
+        var now = DateTime.UtcNow;
+        await Task.WhenAll(Enumerable.Range(0, 2).Select(async _ =>
+        {
+            using var scope = factory.Services.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<ProPasses>().GrantAsync(user, "cs_test_" + Guid.NewGuid().ToString("N"), null, 8900, "eur", now);
+        }));
+        (await ActiveRowAsync(user)).EndsAt.Should().BeCloseTo(now.AddMonths(24), TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task Only_a_pass_ends_at_its_end_date_other_rows_are_left_as_they_were()
+    {
+        // A subscription set to cancel whose last Stripe event hasn't arrived: as before #822, the account keeps Pro.
+        var user = NewId("oldsub");
+        await SeedUserAsync(user);
+        await GivePlanAsync(user, "pro", "sub_test_late", cancelAtPeriodEnd: true, endsAt: DateTime.UtcNow.AddDays(-1));
+        using var scope = Factory().Services.CreateScope();
+        (await scope.ServiceProvider.GetRequiredService<IEntitlementService>().GetActivePlanAsync(user))!.Slug.Should().Be("pro");
+    }
+
+    [Fact]
+    public async Task Pros_yearly_subscription_is_no_longer_sold()
+    {
+        var user = NewId("yearly");
+        await SeedUserAsync(user);
+        var factory = Factory();
+        var plans = await factory.CreateClient().GetFromJsonAsync<JsonElement>("/api/billing/plans");
+        var pro = plans.GetProperty("plans").EnumerateArray().Single(p => p.GetProperty("slug").GetString() == "pro");
+        (pro.TryGetProperty("yearlyPrice", out var y) && y.ValueKind != JsonValueKind.Null).Should().BeFalse();
+        var r = await As(factory, user).PostAsJsonAsync("/api/billing/checkout", new { planSlug = "pro", interval = "year" });
+        r.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString().Should().Be("PRO_YEARLY_REPLACED");
     }
 
     // ── Refusals ──────────────────────────────────────────────────────

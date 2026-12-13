@@ -138,12 +138,14 @@ public class EntitlementService : IEntitlementService
                     Status: "active", CurrentPeriodEnd: null, CancelAtPeriodEnd: false);
         }
 
-        // A plan past its end (a 12-month pass, 12 Dec 2026) is over at that minute, before the hourly sweep marks it.
+        // A 12-month pass (12 Dec 2026) past its end is over at that minute, before the hourly sweep marks it. Only a pass
+        // (ExternalRef cs_…): every other row ends when its own source says so, as before (review of #822).
         var now = DateTime.UtcNow;
         var userPlan = await _context.UserPlans
             .AsNoTracking()
             .Include(up => up.Plan)
-            .Where(up => up.UserId == userId && up.Status == "active" && (up.EndsAt == null || up.EndsAt > now))
+            .Where(up => up.UserId == userId && up.Status == "active"
+                && (up.EndsAt == null || up.EndsAt > now || up.ExternalRef == null || !up.ExternalRef.StartsWith("cs_")))
             .OrderByDescending(up => up.StartedAt)
             .FirstOrDefaultAsync(ct);
 
@@ -241,7 +243,8 @@ public class EntitlementService : IEntitlementService
         {
             // Free is "no active paid plan": the same rule GetActivePlanAsync falls back on.
             var now = DateTime.UtcNow;
-            var paid = _context.UserPlans.Where(p => p.Status == "active" && (p.EndsAt == null || p.EndsAt > now) && p.Plan!.Slug != "free")
+            var paid = _context.UserPlans.Where(p => p.Status == "active"
+                    && (p.EndsAt == null || p.EndsAt > now || p.ExternalRef == null || !p.ExternalRef.StartsWith("cs_")) && p.Plan!.Slug != "free")
                 .Select(p => p.UserId);
             var staff = _options.StaffUserIds;
             var free = -(await spends.Where(l => !paid.Contains(l.UserId) && !staff.Contains(l.UserId))
@@ -307,7 +310,8 @@ public class EntitlementService : IEntitlementService
         // A plan that ended: cancelled, or a 12-month pass past its end (12 Dec 2026) not yet marked so.
         var now = DateTime.UtcNow;
         var downgraded = await _context.UserPlans.AnyAsync(
-            p => p.UserId == ownerId && (p.Status != "active" || (p.EndsAt != null && p.EndsAt <= now)) && p.Plan!.Slug != "free", ct);
+            p => p.UserId == ownerId && (p.Status != "active"
+                || (p.EndsAt != null && p.EndsAt <= now && p.ExternalRef != null && p.ExternalRef.StartsWith("cs_"))) && p.Plan!.Slug != "free", ct);
         if (!downgraded) return NoneLocked;
         var chosen = await _context.UserPreferences.AsNoTracking()
             .Where(p => p.UserId == ownerId).Select(p => p.EditableDocumentIds).FirstOrDefaultAsync(ct);
@@ -552,8 +556,9 @@ public class EntitlementService : IEntitlementService
         var monthStart = MonthStart();
         var from = monthStart.AddMonths(-AskRollover.LookBackMonths);
         var plans = await _context.UserPlans.AsNoTracking().Where(p => p.UserId == userId)
-            .Select(p => new { p.Status, p.StartedAt, p.EndsAt, p.UpdatedAt }).ToListAsync(ct);
-        var active = plans.Where(p => p.Status == "active" && (p.EndsAt == null || p.EndsAt > DateTime.UtcNow))
+            .Select(p => new { p.Status, p.StartedAt, p.EndsAt, p.UpdatedAt, p.ExternalRef }).ToListAsync(ct);
+        var active = plans.Where(p => p.Status == "active"
+                && (p.EndsAt == null || p.EndsAt > DateTime.UtcNow || p.ExternalRef?.StartsWith("cs_", StringComparison.Ordinal) != true))
             .OrderByDescending(p => p.StartedAt).FirstOrDefault();
         DateTime? since = active is not null ? active.StartedAt
             : plans.Count > 0 ? plans.Max(p => p.EndsAt ?? p.UpdatedAt) : null;
