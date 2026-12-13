@@ -164,10 +164,13 @@ public class BillingController : ControllerBase
     /// </summary>
     [HttpGet("pass")]
     [AllowAnonymous]
-    public async Task<IActionResult> Pass([FromServices] ProPasses passes, CancellationToken ct)
+    public async Task<IActionResult> Pass([FromServices] ProPasses passes, [FromServices] Microsoft.Extensions.Options.IOptions<StripeOptions> stripe,
+        CancellationToken ct)
     {
-        var quote = await passes.QuoteAsync(GetUserId(), DateTime.UtcNow, ct);
+        // Dollars for the United States, euros elsewhere (13 Dec 2026): the same rule the checkout uses.
+        var quote = await passes.QuoteAsync(GetUserId(), DateTime.UtcNow, ct, ProPassCurrency.For(Request, stripe.Value.ProPass));
         Response.Headers.CacheControl = "private, no-store";
+        Response.Headers.Vary = "CF-IPCountry, Accept-Language";
         return Ok(new
         {
             onSale = quote.OnSale,
@@ -186,13 +189,13 @@ public class BillingController : ControllerBase
     /// <summary>Start a Stripe Checkout for the 12-month Pro pass, at the price <c>GET /api/billing/pass</c> showed.</summary>
     [HttpPost("pass/checkout")]
     [Authorize]
-    public async Task<IActionResult> PassCheckout(CancellationToken ct)
+    public async Task<IActionResult> PassCheckout([FromServices] Microsoft.Extensions.Options.IOptions<StripeOptions> stripe, CancellationToken ct)
     {
         var userId = GetUserId();
         if (string.IsNullOrEmpty(userId)) return Unauthorized();
         try
         {
-            return Ok(new { url = await _billing.CreateProPassCheckoutAsync(userId, ct) });
+            return Ok(new { url = await _billing.CreateProPassCheckoutAsync(userId, ct, ProPassCurrency.For(Request, stripe.Value.ProPass)) });
         }
         catch (BillingConflictException ex)
         {

@@ -120,7 +120,7 @@ public class ProPassTests : IntegrationTestBase, IDisposable
     private static string NewId(string what) => $"pass_{what}_{Guid.NewGuid():N}"[..36];
 
     private static string Event(string sessionId, string userId, Guid? passId = null, string type = "checkout.session.completed",
-        string paymentStatus = "paid", long amountTotal = 8900) =>
+        string paymentStatus = "paid", long amountTotal = 8900, string currency = "eur") =>
         JsonSerializer.Serialize(new
         {
             id = "evt_" + Guid.NewGuid().ToString("N"),
@@ -138,7 +138,7 @@ public class ProPassTests : IntegrationTestBase, IDisposable
                     payment_status = paymentStatus,
                     amount_subtotal = amountTotal,
                     amount_total = amountTotal,
-                    currency = "eur",
+                    currency,
                     customer = "cus_test_pass",
                     client_reference_id = userId,
                     metadata = new Dictionary<string, string>
@@ -671,6 +671,72 @@ public class ProPassTests : IntegrationTestBase, IDisposable
         var r = await As(factory, user).PostAsJsonAsync("/api/billing/checkout", new { planSlug = "pro", interval = "year" });
         r.StatusCode.Should().Be(HttpStatusCode.Conflict);
         (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString().Should().Be("PRO_YEARLY_REPLACED");
+    }
+
+    // ── Two currencies, the same numbers (the owner, 13 Dec 2026) ─────
+
+    private static HttpClient From(HttpClient c, string? country = null, string? language = null)
+    {
+        if (country is not null) c.DefaultRequestHeaders.Add("CF-IPCountry", country);
+        if (language is not null) c.DefaultRequestHeaders.Add("Accept-Language", language);
+        return c;
+    }
+
+    [Fact]
+    public async Task A_buyer_in_the_United_States_is_priced_in_dollars_and_everyone_else_in_euros()
+    {
+        await NoWindowAsync();
+        var factory = Factory();
+        async Task<(string, long)> Price(HttpClient c)
+        {
+            var q = await c.GetFromJsonAsync<JsonElement>("/api/billing/pass");
+            return (q.GetProperty("currency").GetString()!, q.GetProperty("priceCents").GetInt64());
+        }
+        (await Price(From(factory.CreateClient(), country: "US"))).Should().Be(("usd", 8900L));
+        (await Price(From(factory.CreateClient(), country: "FR"))).Should().Be(("eur", 8900L));
+        (await Price(From(factory.CreateClient(), country: "GB", language: "en-US"))).Should().Be(("eur", 8900L), "the country wins over the language");
+        (await Price(From(factory.CreateClient(), language: "en-US,en;q=0.9"))).Should().Be(("usd", 8900L), "without a country, the first language");
+        (await Price(From(factory.CreateClient(), language: "fr-FR,en-US;q=0.5"))).Should().Be(("eur", 8900L));
+        (await Price(factory.CreateClient())).Should().Be(("eur", 8900L), "no signal: euros");
+    }
+
+    [Fact]
+    public async Task The_promotion_and_the_Checkout_are_in_the_buyers_currency_and_a_dollar_payment_is_granted()
+    {
+        await WindowAsync(DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(5));
+        var user = NewId("usd");
+        await SeedUserAsync(user);
+        var factory = Factory();
+        var c = From(As(factory, user), country: "US");
+
+        var q = await c.GetFromJsonAsync<JsonElement>("/api/billing/pass");
+        (q.GetProperty("currency").GetString(), q.GetProperty("priceCents").GetInt64(), q.GetProperty("regularCents").GetInt64())
+            .Should().Be(("usd", 4900L, 8900L));
+        q.GetProperty("promotion").GetProperty("priceCents").GetInt64().Should().Be(4900);
+
+        (await c.PostAsync("/api/billing/pass/checkout", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        var asked = _checkout.Asked.Last(o => o.ClientReferenceId == user);
+        (asked.Currency, asked.LineItems.Single().Price).Should().Be(("usd", "price_pass_49"), "one price, its USD option chosen by the server");
+        asked.Metadata["currency"].Should().Be("usd");
+
+        var passId = Guid.Parse(asked.Metadata["pass_id"]);
+        string session;
+        await using (var db = CreateDbContext()) session = (await db.ProPasses.AsNoTracking().SingleAsync(p => p.Id == passId)).StripeSessionId!;
+        (await SendAsync(factory.CreateClient(), Event(session, user, passId, amountTotal: 4900, currency: "usd"))).StatusCode.Should().Be(HttpStatusCode.OK);
+        await using var after = CreateDbContext();
+        var pass = await after.ProPasses.AsNoTracking().SingleAsync(p => p.Id == passId);
+        (pass.Status, pass.Offer, pass.AmountPaid, pass.Currency).Should().Be((ProPass.Paid, ProPass.PromotionOffer, 4900L, "usd"));
+        (await ActiveRowAsync(user)).AiCreditsPerMonth.Should().Be(400);
+    }
+
+    [Fact]
+    public void Each_offer_has_its_price_in_euros_and_in_dollars_and_no_other_currency()
+    {
+        var o = new ProPassOptions();
+        (o.CentsFor("eur", false), o.CentsFor("EUR", true), o.CentsFor("usd", false), o.CentsFor("usd", true))
+            .Should().Be((8900L, 4900L, 8900L, 4900L));
+        o.CentsFor("gbp", false).Should().BeNull();
+        o.CentsFor(null, false).Should().BeNull();
     }
 
     // ── Refusals ──────────────────────────────────────────────────────

@@ -48,7 +48,7 @@ public interface IBillingService
     /// Create a Stripe Checkout for Pro for 12 months, paid once (12 Dec 2026): the promotion's price when this account
     /// qualifies for a seat now, else the regular one; returns the URL.
     /// </summary>
-    Task<string> CreateProPassCheckoutAsync(string userId, CancellationToken ct = default);
+    Task<string> CreateProPassCheckoutAsync(string userId, CancellationToken ct = default, string? currency = null);
 
     /// <summary>Create a Stripe billing-portal session for the user; returns the URL.</summary>
     Task<string> CreatePortalSessionAsync(string userId, CancellationToken ct = default);
@@ -387,13 +387,13 @@ public class BillingService : IBillingService
     /// <summary>The metadata kind a 12-month Pro pass's Checkout carries.</summary>
     public const string ProPassKind = "pro_pass";
 
-    public async Task<string> CreateProPassCheckoutAsync(string userId, CancellationToken ct = default)
+    public async Task<string> CreateProPassCheckoutAsync(string userId, CancellationToken ct = default, string? currency = null)
     {
         RequireConfigured();
         var o = _opts.ProPass;
         if (!o.OnSale(_opts)) throw new BillingException("The 12-month Pro pass has no Stripe price configured.");
         var now = DateTime.UtcNow;
-        var quote = await _passes.QuoteAsync(userId, now, ct);
+        var quote = await _passes.QuoteAsync(userId, now, ct, currency);
         // Review of #822: a pass never replaces another paid plan. It is bought once that plan has ended.
         if (quote.BlockedBy == "subscription")
             throw new BillingConflictException("PASS_HAS_SUBSCRIPTION",
@@ -438,12 +438,16 @@ public class BillingService : IBillingService
         var metadata = new Dictionary<string, string>
         {
             ["user_id"] = userId, ["kind"] = ProPassKind, ["pass_id"] = pass.Id.ToString(), ["offer"] = pass.Offer,
+            ["currency"] = quote.Currency,
         };
         var options = new SessionCreateOptions
         {
             Mode = "payment",
             ClientReferenceId = userId,
             LineItems = [new SessionLineItemOptions { Price = promotion ? o.PromotionPriceId : o.PriceId, Quantity = 1 }],
+            // The server's choice of currency (13 Dec 2026): the price's own (euros) or its USD option. Stripe charges
+            // exactly this, so the buyer pays what the page showed.
+            Currency = quote.Currency,
             Metadata = metadata,
             PaymentIntentData = new SessionPaymentIntentDataOptions { Metadata = metadata },
             // The seat is held for as long as this Checkout can be paid.
@@ -494,10 +498,11 @@ public class BillingService : IBillingService
         // and logged as an error for the admins.
         var o = _opts.ProPass;
         var sold = session.Metadata?.GetValueOrDefault("offer");
-        var expected = sold == Core.Entities.ProPass.PromotionOffer ? o.PromotionCents : o.RegularCents;
-        if (session.AmountTotal != expected || !string.Equals(session.Currency, o.Currency, StringComparison.OrdinalIgnoreCase))
-            _logger.LogError("Pro pass checkout {SessionId}: {UserId} paid {Amount} {Currency} for the {Offer} pass, which costs {Expected} {ExpectedCurrency}",
-                session.Id, userId, session.AmountTotal, session.Currency, sold ?? "(unknown)", expected, o.Currency);
+        // In the currency the session was paid in (euros or dollars, the same numbers, 13 Dec 2026); any other is a mismatch.
+        var expected = o.CentsFor(session.Currency, sold == Core.Entities.ProPass.PromotionOffer);
+        if (expected is null || session.AmountTotal != expected)
+            _logger.LogError("Pro pass checkout {SessionId}: {UserId} paid {Amount} {Currency} for the {Offer} pass, which costs {Expected} in that currency",
+                session.Id, userId, session.AmountTotal, session.Currency, sold ?? "(unknown)", expected?.ToString() ?? "(not sold in it)");
         var grant = await _passes.GrantAsync(userId, session.Id, passId, session.AmountTotal ?? session.AmountSubtotal, session.Currency,
             DateTime.UtcNow, ct);
         await KeepCustomerAsync(userId, session.CustomerId, ct);

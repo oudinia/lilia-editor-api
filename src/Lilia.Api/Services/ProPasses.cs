@@ -94,9 +94,13 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
     /// <summary>A pass row: its ExternalRef is the Checkout session that last paid for it.</summary>
     public static bool IsPass(UserPlan? plan) => plan?.ExternalRef?.StartsWith("cs_", StringComparison.Ordinal) == true;
 
-    public async Task<ProPassQuote> QuoteAsync(string? userId, DateTime now, CancellationToken ct = default)
+    /// <summary>What the pass costs this account now, in <paramref name="currency"/> (euros when not given).</summary>
+    public async Task<ProPassQuote> QuoteAsync(string? userId, DateTime now, CancellationToken ct = default, string? currency = null)
     {
         var o = Options;
+        currency = o.CentsFor(currency, false) is null ? o.Currency.ToLowerInvariant() : currency!.ToLowerInvariant();
+        var regular = o.CentsFor(currency, false)!.Value;
+        var promotionPrice = o.CentsFor(currency, true)!.Value;
         var onSale = o.OnSale(stripe.Value);
         DateTime? currentEnd = null;
         string? blockedBy = null;
@@ -111,8 +115,8 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
         ProPassPromotionQuote? promo = null;
         if (onSale && o.PromotionOnSale(stripe.Value) && eligible && await OpenWindowAsync(now, ct) is { } window
             && await SeatsTakenAsync(window.Id, now, ct) < window.Seats)
-            promo = new ProPassPromotionQuote(window.Name, o.PromotionCents, window.EndsAt, LastDayOf(window));
-        return new ProPassQuote(onSale, o.Months, o.Currency, o.RegularCents, promo?.PriceCents ?? o.RegularCents, promo,
+            promo = new ProPassPromotionQuote(window.Name, promotionPrice, window.EndsAt, LastDayOf(window));
+        return new ProPassQuote(onSale, o.Months, currency, regular, promo?.PriceCents ?? regular, promo,
             currentEnd, blockedBy);
     }
 
