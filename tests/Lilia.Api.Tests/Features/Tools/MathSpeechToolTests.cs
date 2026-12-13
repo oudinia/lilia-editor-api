@@ -248,6 +248,82 @@ public class MathSpeechToolTests
         MathSpeechTool.Readable(error).Should().Be(readable);
     }
 
+    // 14 Dec 2026 (Mohammed with NVDA and MathCAT: "quantity lim of with x right arrow 0 below …"): KaTeX's operator name
+    // with its function application inside the munder's base. The base becomes the bare <mi>, the U+2061 follows.
+    private const string M = "http://www.w3.org/1998/Math/MathML";
+    private const string Apply = "\u2061";
+
+    [Fact]
+    public async Task The_limit_example_has_a_bare_lim_under_its_script_and_SRE_says_the_same_words_as_before()
+    {
+        const string latex = @"\lim_{x \to 0} \frac{\sin x}{x} = 1";
+        var (katex, _) = await MathSpeechTests.Katex.ToMathMLOrErrorAsync(latex, display: true, Lilia.Engines.MathMacros.ForEditor(null), CancellationToken.None);
+        katex.Should().Contain($"<munder><mrow><mi>lim</mi><mo>{Apply}</mo></mrow>", "KaTeX 0.16 writes it this way");
+        var before = await Speech.SpeakAsync(katex!, "en", CancellationToken.None);
+
+        var answer = await Tool.HearAsync(latex, CancellationToken.None);
+
+        answer.MathML.Should().Contain("<munder><mi>lim</mi><mrow><mi>x</mi><mo>→</mo><mn>0</mn></mrow></munder>")
+            .And.Contain($"</munder><mo>{Apply}</mo><mfrac>").And.NotContain($"<mi>lim</mi><mo>{Apply}</mo>");
+        // SRE 4.1.6's ClearSpeak reads both the same: the change is for the MathML people copy and their screen readers.
+        before.Text.Should().Be("lim over x right arrow 0 of sine x over x equals 1");
+        answer.Speech.Should().Be(before.Text);
+    }
+
+    [Theory]
+    [InlineData("lim")]
+    [InlineData("max")]
+    [InlineData("min")]
+    [InlineData("sup")]
+    [InlineData("inf")]
+    [InlineData("det")]
+    [InlineData("gcd")]
+    [InlineData("Pr")]
+    [InlineData("liminf")]
+    [InlineData("limsup")]
+    public void An_operator_names_function_application_moves_out_of_the_base(string name)
+    {
+        var mathml = $"<math xmlns=\"{M}\"><mrow><munder><mrow><mi>{name}</mi><mo>{Apply}</mo></mrow><mi>n</mi></munder><mi>a</mi></mrow></math>";
+
+        MathSpeechTool.BareOperatorNames(mathml).Should()
+            .Be($"<math xmlns=\"{M}\"><mrow><munder><mi>{name}</mi><mi>n</mi></munder><mo>{Apply}</mo><mi>a</mi></mrow></math>");
+    }
+
+    [Fact]
+    public async Task Limsup_with_KaTeXs_thin_space_and_munderover_and_msubsup_are_handled_too()
+    {
+        var limsup = (await Tool.HearAsync(@"\limsup_{n\to\infty} a_n", CancellationToken.None)).MathML;
+        limsup.Should().Contain("<munder><mi mathvariant=\"normal\">lim\u2009sup</mi><mrow>").And.Contain($"</munder><mo>{Apply}</mo>");
+
+        MathSpeechTool.BareOperatorNames($"<math xmlns=\"{M}\"><munderover><mrow><mi>max</mi><mo>{Apply}</mo></mrow><mi>a</mi><mi>b</mi></munderover></math>")
+            .Should().Be($"<math xmlns=\"{M}\"><munderover><mi>max</mi><mi>a</mi><mi>b</mi></munderover><mo>{Apply}</mo></math>");
+        MathSpeechTool.BareOperatorNames($"<math xmlns=\"{M}\"><mrow><msubsup><mrow><mi>sup</mi><mo>{Apply}</mo></mrow><mi>a</mi><mi>b</mi></msubsup></mrow></math>")
+            .Should().Be($"<math xmlns=\"{M}\"><mrow><msubsup><mi>sup</mi><mi>a</mi><mi>b</mi></msubsup><mo>{Apply}</mo></mrow></math>");
+    }
+
+    [Fact]
+    public void In_a_parent_whose_children_have_places_the_two_go_into_a_new_mrow()
+    {
+        var mathml = $"<math xmlns=\"{M}\"><mfrac><msub><mrow><mi>max</mi><mo>{Apply}</mo></mrow><mi>i</mi></msub><mn>2</mn></mfrac></math>";
+
+        MathSpeechTool.BareOperatorNames(mathml).Should()
+            .Be($"<math xmlns=\"{M}\"><mfrac><mrow><msub><mi>max</mi><mi>i</mi></msub><mo>{Apply}</mo></mrow><mn>2</mn></mfrac></math>",
+                "the fraction keeps two children");
+    }
+
+    [Theory]
+    [InlineData("<mrow><munder><mrow><mi>f</mi><mo>\u2061</mo></mrow><mi>n</mi></munder></mrow>")]          // not an operator name
+    [InlineData("<mrow><mi>lim</mi><mo>\u2061</mo><mi>x</mi></mrow>")]                                       // no script
+    [InlineData("<mrow><munder><mrow><mi>lim</mi><mo>\u2061</mo><mi>x</mi></mrow><mi>n</mi></munder></mrow>")] // more in the base
+    [InlineData("<mrow><munder><mrow><mi>lim</mi><mo>+</mo></mrow><mi>n</mi></munder></mrow>")]               // not U+2061
+    [InlineData("<mrow><mover><mrow><mi>lim</mi><mo>\u2061</mo></mrow><mi>n</mi></mover></mrow>")]           // over, not under
+    public void Anything_else_is_left_as_it_is(string inner)
+    {
+        var mathml = $"<math xmlns=\"{M}\">{inner}</math>";
+        MathSpeechTool.BareOperatorNames(mathml).Should().Be(mathml);
+        MathSpeechTool.BareOperatorNames("<math><mrow>not xml").Should().Be("<math><mrow>not xml");
+    }
+
     private static string? MathSpeechToolAlt(string mathml) =>
         System.Xml.Linq.XElement.Parse(mathml).Attribute("alttext")?.Value;
 

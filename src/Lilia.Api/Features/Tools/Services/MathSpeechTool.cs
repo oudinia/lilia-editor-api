@@ -88,6 +88,7 @@ public sealed class MathSpeechTool
                 _logger.LogInformation("[MathSpeechTool] a formula of {Length} characters couldn't be read by KaTeX", tex.Length);
                 return MathSpeechToolAnswer.Refused("invalid-latex", InvalidMessage(error));
             }
+            mathml = BareOperatorNames(mathml);
             var spoken = await _speech.SpeakAsync(mathml, Locale, timeout.Token);
             if (spoken.Failed) return Busy("speech");
             if (spoken.Text is not { Length: > 0 } words)
@@ -187,6 +188,58 @@ public sealed class MathSpeechTool
         if (text.Length > 300) text = text[..300] + "…";
         if (text.Length > 0) text = char.ToLowerInvariant(text[0]) + text[1..];
         return text.EndsWith('.') || text.EndsWith('…') ? text : text + ".";
+    }
+
+    // Operator names KaTeX writes as <mi>name</mi><mo>U+2061</mo> in an mrow (\lim, \max, \det …; \limsup is "lim sup").
+    private static readonly HashSet<string> OperatorNames = new(StringComparer.Ordinal)
+        { "lim", "max", "min", "sup", "inf", "lim sup", "lim inf", "liminf", "limsup", "det", "gcd", "Pr" };
+    private static readonly Regex Spaces = new(@"\s+", RegexOptions.Compiled); // KaTeX's "lim sup" has a thin space (U+2009)
+    private static readonly HashSet<string> Scripted = new(StringComparer.Ordinal) { "munder", "munderover", "msub", "msubsup" };
+    // Parents whose children have places (base, script, numerator…): an extra child there would change the maths.
+    private static readonly HashSet<string> Positional = new(StringComparer.Ordinal)
+        { "msub", "msup", "msubsup", "munder", "mover", "munderover", "mfrac", "mroot", "mmultiscripts", "semantics" };
+
+    /// <summary>
+    /// KaTeX's <c>\lim_{x \to 0}</c> is <c>&lt;munder&gt;&lt;mrow&gt;&lt;mi&gt;lim&lt;/mi&gt;&lt;mo&gt;U+2061&lt;/mo&gt;&lt;/mrow&gt;…&lt;/munder&gt;</c>.
+    /// The function application inside the base hides the operator from NVDA with MathCAT: "quantity lim of with x right
+    /// arrow 0 below …" (Mohammed, 14 Dec 2026). Here the base becomes the bare
+    /// <c>&lt;mi&gt;lim&lt;/mi&gt;</c> and the U+2061 follows the munder (in a new mrow when the munder holds a place in its
+    /// parent), for munder, munderover, msub and msubsup over <see cref="OperatorNames"/>. Only this tool's MathML: the
+    /// exports' shared <c>EpubV2Math.Clean</c> is unchanged for now. SRE 4.1.6's ClearSpeak says the same words either way
+    /// ("lim over x right arrow 0 of …", checked with bare mi and mo bases, 14 Dec 2026): this is for the MathML the
+    /// person copies and their screen reader reads.
+    /// </summary>
+    internal static string BareOperatorNames(string mathml)
+    {
+        XElement root;
+        try { root = XElement.Parse(mathml, LoadOptions.PreserveWhitespace); }
+        catch (XmlException) { return mathml; }
+        var changed = false;
+        foreach (var scripted in root.Descendants().Where(e => Scripted.Contains(e.Name.LocalName)).ToList())
+        {
+            if (scripted.Elements().FirstOrDefault() is not { } baseRow || baseRow.Name.LocalName != "mrow") continue;
+            var parts = baseRow.Elements().ToList();
+            if (parts.Count != 2 || parts[0].Name.LocalName != "mi" || !OperatorNames.Contains(Spaces.Replace(parts[0].Value.Trim(), " "))
+                || parts[1].Name.LocalName != "mo" || parts[1].Value.Trim() != "\u2061") continue;
+            var name = parts[0];
+            var apply = parts[1];
+            name.Remove();
+            apply.Remove();
+            baseRow.ReplaceWith(name);
+            if (scripted.Parent is { } parent && !Positional.Contains(parent.Name.LocalName))
+            {
+                scripted.AddAfterSelf(apply);
+            }
+            else if (scripted.Parent is not null)
+            {
+                var row = new XElement(scripted.Name.Namespace + "mrow");
+                scripted.AddBeforeSelf(row);
+                scripted.Remove();
+                row.Add(scripted, apply);
+            }
+            changed = true;
+        }
+        return changed ? root.ToString(SaveOptions.DisableFormatting) : mathml;
     }
 
     /// <summary>The <c>&lt;math&gt;</c> with the words as its <c>alttext</c> (KaTeX's carries the LaTeX; the LaTeX stays as
