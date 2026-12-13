@@ -46,15 +46,30 @@ public class ProPassTests : IntegrationTestBase, IDisposable
     {
         public List<SessionCreateOptions> Asked { get; } = [];
         public Dictionary<string, Stripe.Checkout.Session> Sessions { get; } = [];
+        public List<string> Expired { get; } = [];
         public Exception? Fails { get; set; }
-        public Task<Stripe.Checkout.Session> CreateAsync(SessionCreateOptions options, RequestOptions request, CancellationToken ct = default)
+        /// <summary>Stripe's latency on the next Checkout only: it waits until the test opens the gate.</summary>
+        public TaskCompletionSource? Gate { get; set; }
+        public async Task<Stripe.Checkout.Session> CreateAsync(SessionCreateOptions options, RequestOptions request, CancellationToken ct = default)
         {
             lock (Asked) Asked.Add(options);
             if (Fails is not null) throw Fails;
+            var gate = Gate;
+            Gate = null;
+            if (gate is not null) await gate.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
             var id = "cs_test_" + Guid.NewGuid().ToString("N");
             var session = new Stripe.Checkout.Session { Id = id, Url = "https://checkout.stripe.test/" + id, Status = "open", Mode = "payment" };
             lock (Sessions) Sessions[id] = session;
-            return Task.FromResult(session);
+            return session;
+        }
+        public Task ExpireAsync(string sessionId, RequestOptions request, CancellationToken ct = default)
+        {
+            lock (Sessions)
+            {
+                Expired.Add(sessionId);
+                if (Sessions.TryGetValue(sessionId, out var s)) s.Status = "expired";
+            }
+            return Task.CompletedTask;
         }
         public Task<Stripe.Checkout.Session> GetAsync(string sessionId, CancellationToken ct = default)
         {
@@ -432,7 +447,9 @@ public class ProPassTests : IntegrationTestBase, IDisposable
         var now = DateTime.UtcNow;
 
         (await passes.ReserveAsync(first, now)).Offer.Should().Be(ProPass.PromotionOffer);
-        (await passes.ReserveAsync(first, now)).Offer.Should().Be(ProPass.PromotionOffer, "the earlier Checkout gave its seat back");
+        // Clicking again while that Checkout is being opened is refused (the page asks again), so one seat is held.
+        var again = async () => await passes.ReserveAsync(first, now);
+        (await again.Should().ThrowAsync<BillingConflictException>()).Which.Code.Should().Be("PASS_CHECKOUT_PENDING");
         (await passes.ReserveAsync(second, now)).Offer.Should().Be(ProPass.Regular, "the one seat is held");
         (await passes.ReserveAsync(second, now + ProPasses.SeatHold + TimeSpan.FromMinutes(1))).Offer
             .Should().Be(ProPass.PromotionOffer, "the first buyer's Checkout expired unpaid");
@@ -694,9 +711,10 @@ public class ProPassTests : IntegrationTestBase, IDisposable
         }
         (await Price(From(factory.CreateClient(), country: "US"))).Should().Be(("usd", 8900L));
         (await Price(From(factory.CreateClient(), country: "FR"))).Should().Be(("eur", 8900L));
-        (await Price(From(factory.CreateClient(), country: "GB", language: "en-US"))).Should().Be(("eur", 8900L), "the country wins over the language");
-        (await Price(From(factory.CreateClient(), language: "en-US,en;q=0.9"))).Should().Be(("usd", 8900L), "without a country, the first language");
-        (await Price(From(factory.CreateClient(), language: "fr-FR,en-US;q=0.5"))).Should().Be(("eur", 8900L));
+        (await Price(From(factory.CreateClient(), country: "GB", language: "en-US"))).Should().Be(("eur", 8900L), "the country decides, never the language");
+        (await Price(From(factory.CreateClient(), language: "en-US,en;q=0.9"))).Should().Be(("eur", 8900L), "no country: euros, whatever the language");
+        (await Price(From(factory.CreateClient(), country: "XX"))).Should().Be(("eur", 8900L), "an unknown country: euros");
+        (await Price(From(factory.CreateClient(), country: "T1"))).Should().Be(("eur", 8900L), "Tor: euros");
         (await Price(factory.CreateClient())).Should().Be(("eur", 8900L), "no signal: euros");
     }
 
@@ -737,6 +755,78 @@ public class ProPassTests : IntegrationTestBase, IDisposable
             .Should().Be((8900L, 4900L, 8900L, 4900L));
         o.CentsFor("gbp", false).Should().BeNull();
         o.CentsFor(null, false).Should().BeNull();
+    }
+
+    // ── Review of #822, round 3: a second click while Stripe is still opening the first Checkout ──
+
+    [Fact]
+    public async Task A_second_click_while_Stripe_opens_the_first_Checkout_waits_for_it_and_never_opens_another()
+    {
+        // The reviewer's proof (two clicks about a second apart, Stripe slow): it opened two payable €49 Checkouts.
+        var window = await WindowAsync(DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(5), seats: 1);
+        var user = NewId("sametime");
+        await SeedUserAsync(user);
+        var factory = Factory();
+        var gate = new TaskCompletionSource();
+        _checkout.Gate = gate;
+
+        var firstClick = As(factory, user).PostAsync("/api/billing/pass/checkout", null);
+        await WaitUntilAsync(() => _checkout.Asked.Any(o => o.ClientReferenceId == user));
+        var second = await As(factory, user).PostAsync("/api/billing/pass/checkout", null);
+        second.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await second.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString().Should().Be("PASS_CHECKOUT_PENDING");
+
+        gate.SetResult();
+        var first = await firstClick;
+        var url = (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("url").GetString();
+        // The page asks again a moment later, and is sent to the Checkout now open.
+        var retry = (await (await As(factory, user).PostAsync("/api/billing/pass/checkout", null)).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("url").GetString();
+        retry.Should().Be(url);
+
+        var asked = _checkout.Asked.Where(o => o.ClientReferenceId == user).ToList();
+        asked.Should().HaveCount(1, "one Checkout for the account");
+        var id = Guid.Parse(asked[0].Metadata["pass_id"]);
+        string session;
+        await using (var db = CreateDbContext()) session = (await db.ProPasses.AsNoTracking().SingleAsync(p => p.Id == id)).StripeSessionId!;
+        await SendAsync(factory.CreateClient(), Event(session, user, id, amountTotal: 4900));
+        await using var after = CreateDbContext();
+        (await after.ProPasses.Where(p => p.UserId == user && p.Status == ProPass.Paid).SumAsync(p => p.AmountPaid ?? 0)).Should().Be(4900);
+        (await after.ProPasses.CountAsync(p => p.PromotionId == window.Id && p.Status == ProPass.Paid)).Should().Be(1);
+        (await ActiveRowAsync(user)).EndsAt.Should().BeCloseTo(DateTime.UtcNow.AddMonths(12), TimeSpan.FromMinutes(5));
+    }
+
+    [Fact]
+    public async Task A_Checkout_whose_reservation_was_given_up_while_Stripe_opened_it_is_expired_and_the_buyer_sent_to_the_open_one()
+    {
+        await WindowAsync(DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(5), seats: 1);
+        var user = NewId("late");
+        await SeedUserAsync(user);
+        var factory = Factory();
+        var gate = new TaskCompletionSource();
+        _checkout.Gate = gate;
+
+        var firstClick = As(factory, user).PostAsync("/api/billing/pass/checkout", null);
+        await WaitUntilAsync(() => _checkout.Asked.Any(o => o.ClientReferenceId == user));
+        // Stripe is slower than the minute a reservation waits for its Checkout: the next click gives it up.
+        await using (var db = CreateDbContext())
+            await db.ProPasses.Where(p => p.UserId == user).ExecuteUpdateAsync(s => s.SetProperty(p => p.CreatedAt, DateTime.UtcNow.AddMinutes(-2)));
+        var secondUrl = (await (await As(factory, user).PostAsync("/api/billing/pass/checkout", null)).Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("url").GetString();
+
+        gate.SetResult();
+        var firstUrl = (await (await firstClick).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("url").GetString();
+
+        firstUrl.Should().Be(secondUrl, "the late Checkout is never given out: the buyer goes to the open one");
+        _checkout.Expired.Should().ContainSingle("the late Checkout is expired at Stripe, so it can't be paid");
+        _checkout.Sessions[_checkout.Expired[0]].Status.Should().Be("expired");
+        await using var after = CreateDbContext();
+        (await after.ProPasses.CountAsync(p => p.UserId == user && p.Status == ProPass.Reserved)).Should().Be(1);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        for (var i = 0; i < 200 && !condition(); i++) await Task.Delay(50);
+        condition().Should().BeTrue("the condition was awaited for 10 s");
     }
 
     // ── Refusals ──────────────────────────────────────────────────────

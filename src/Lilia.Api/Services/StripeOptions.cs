@@ -125,22 +125,17 @@ public class ProPassOptions
 
 /// <summary>
 /// Which currency a buyer of the 12-month pass pays in (the owner, 13 Dec 2026: US buyers in dollars, everyone else in
-/// euros, the same numbers). The server decides, from the request: Cloudflare's <c>CF-IPCountry</c> header when present
-/// (production's traffic comes through Cloudflare), else the first language of <c>Accept-Language</c> naming the
-/// United States (<c>en-US</c>, <c>es-US</c>). The same rule prices the page and opens the Checkout, so the buyer pays
-/// what the page showed.
+/// euros, the same numbers). The server decides, from the country Cloudflare gives (<c>CF-IPCountry</c>; production's
+/// traffic comes through Cloudflare): dollars for <c>US</c>, euros for any other country and when there is none
+/// (missing, <c>XX</c> unknown, <c>T1</c> Tor). The language is never used (review of #822, round 3). The same rule
+/// prices the page and opens the Checkout, so the buyer pays what the page showed.
 /// </summary>
 public static class ProPassCurrency
 {
     public const string Usd = "usd";
 
-    public static string For(Microsoft.AspNetCore.Http.HttpRequest request, ProPassOptions options)
-    {
-        var country = request.Headers["CF-IPCountry"].ToString().Trim();
-        if (country.Length == 2 && country != "XX" && country != "T1")
-            return string.Equals(country, "US", StringComparison.OrdinalIgnoreCase) ? Usd : options.Currency.ToLowerInvariant();
-        var first = request.Headers.AcceptLanguage.ToString().Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .FirstOrDefault()?.Split(';')[0].Trim();
-        return first is not null && first.EndsWith("-US", StringComparison.OrdinalIgnoreCase) ? Usd : options.Currency.ToLowerInvariant();
-    }
+    public static string For(Microsoft.AspNetCore.Http.HttpRequest request, ProPassOptions options) =>
+        string.Equals(request.Headers["CF-IPCountry"].ToString().Trim(), "US", StringComparison.OrdinalIgnoreCase)
+            ? Usd
+            : options.Currency.ToLowerInvariant();
 }

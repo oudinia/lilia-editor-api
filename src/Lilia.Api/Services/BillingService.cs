@@ -86,12 +86,16 @@ public sealed class StripeSessionReader(IOptions<StripeOptions> opts) : IStripeS
 public interface IStripeCheckout
 {
     Task<StripeCheckoutSession> CreateAsync(SessionCreateOptions options, RequestOptions request, CancellationToken ct = default);
+    /// <summary>Expires an open Checkout at Stripe: nothing can pay it after (review of #822, round 3).</summary>
+    Task ExpireAsync(string sessionId, RequestOptions request, CancellationToken ct = default);
 }
 
 public sealed class StripeCheckout : IStripeCheckout
 {
     public Task<StripeCheckoutSession> CreateAsync(SessionCreateOptions options, RequestOptions request, CancellationToken ct = default) =>
         new SessionService().CreateAsync(options, request, ct);
+    public Task ExpireAsync(string sessionId, RequestOptions request, CancellationToken ct = default) =>
+        new SessionService().ExpireAsync(sessionId, null, request, ct);
 }
 
 /// <summary>
@@ -406,34 +410,13 @@ public class BillingService : IBillingService
 
         // A Checkout of this account's still open: the buyer goes back to it, never to a second one (review of #822: two
         // open Checkouts were both paid at the promotion price, and a one-seat window sold twice).
-        if (await _passes.OpenReservationAsync(userId, now, ct) is { StripeSessionId: { } openId })
-        {
-            StripeCheckoutSession? open = null;
-            try
-            {
-                open = await _sessions.GetAsync(openId, ct);
-            }
-            catch (StripeException ex) when (ex.HttpStatusCode == System.Net.HttpStatusCode.NotFound)
-            {
-                // Unknown to Stripe: nothing can pay it; a new Checkout replaces it below.
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogWarning(ex, "Pro pass checkout for {UserId}: Stripe couldn't say whether {SessionId} is open", userId, openId);
-                throw new BillingException("Stripe couldn't be asked about your open payment page. Try again in a minute.");
-            }
-            if (open is { Status: "open" } && !string.IsNullOrEmpty(open.Url))
-            {
-                _logger.LogInformation("Stripe Pro pass checkout {SessionId} reused for {UserId}", openId, userId);
-                return open.Url;
-            }
-            if (open is { Status: "complete" })
-                throw new BillingConflictException("PASS_PAYMENT_PENDING",
-                    "Your payment for Pro for 12 months is being confirmed. Your plan changes as soon as it is.");
-        }
+        var (openUrl, closedId) = await OpenCheckoutAsync(userId, now, ct);
+        if (openUrl is not null) return openUrl;
 
-        // The seat (or the regular price) is decided and held before Stripe is asked.
-        var pass = await _passes.ReserveAsync(userId, now, ct);
+        // The seat (or the regular price) is decided and held before Stripe is asked. Refused (409 PASS_CHECKOUT_PENDING)
+        // while another Checkout of this account is being opened or may still be open: the page asks again in a moment
+        // and is then sent to that one (review of #822, round 3: two clicks a second apart opened two €49 Checkouts).
+        var pass = await _passes.ReserveAsync(userId, now, ct, closedId);
         var promotion = pass.Offer == Core.Entities.ProPass.PromotionOffer;
         var metadata = new Dictionary<string, string>
         {
@@ -474,9 +457,60 @@ public class BillingService : IBillingService
             await _passes.ReleaseAsync(pass.Id, null, CancellationToken.None);
             throw;
         }
-        await _passes.AttachSessionAsync(pass.Id, session.Id, ct);
+        if (!await _passes.AttachSessionAsync(pass.Id, session.Id, ct))
+        {
+            // Stripe took so long that this reservation was given up and another opened meanwhile: this Checkout must
+            // never be payable. It is expired at Stripe, and the buyer goes to the open one.
+            try
+            {
+                await _checkout.ExpireAsync(session.Id, RequestOpts(), CancellationToken.None);
+                _logger.LogWarning("Stripe Pro pass checkout {SessionId} for {UserId} expired at once: its reservation was released while Stripe opened it",
+                    session.Id, userId);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "Stripe Pro pass checkout {SessionId} for {UserId} could NOT be expired: expire it in the Stripe dashboard",
+                    session.Id, userId);
+            }
+            var (other, _) = await OpenCheckoutAsync(userId, DateTime.UtcNow, ct);
+            return other ?? throw new BillingConflictException("PASS_CHECKOUT_PENDING",
+                "Your payment page is being opened. Try again in a moment.");
+        }
         _logger.LogInformation("Stripe Pro pass checkout {SessionId} created — user {UserId}, {Offer}", session.Id, userId, pass.Offer);
         return session.Url;
+    }
+
+    /// <summary>
+    /// The account's Checkout that is still open at Stripe: its address, to send the buyer back to it (never to a second
+    /// one). Otherwise the newest noted Checkout's id when Stripe says it can't be paid any more (expired or unknown),
+    /// which the next reservation releases. A payment being confirmed is a 409; Stripe not answering, a 503.
+    /// </summary>
+    private async Task<(string? Url, string? ClosedId)> OpenCheckoutAsync(string userId, DateTime now, CancellationToken ct)
+    {
+        if (await _passes.OpenReservationAsync(userId, now, ct) is not { StripeSessionId: { } openId }) return (null, null);
+        StripeCheckoutSession? open = null;
+        try
+        {
+            open = await _sessions.GetAsync(openId, ct);
+        }
+        catch (StripeException ex) when (ex.HttpStatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            // Unknown to Stripe: nothing can pay it.
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Pro pass checkout for {UserId}: Stripe couldn't say whether {SessionId} is open", userId, openId);
+            throw new BillingException("Stripe couldn't be asked about your open payment page. Try again in a minute.");
+        }
+        if (open is { Status: "open" } && !string.IsNullOrEmpty(open.Url))
+        {
+            _logger.LogInformation("Stripe Pro pass checkout {SessionId} reused for {UserId}", openId, userId);
+            return (open.Url, null);
+        }
+        if (open is { Status: "complete" })
+            throw new BillingConflictException("PASS_PAYMENT_PENDING",
+                "Your payment for Pro for 12 months is being confirmed. Your plan changes as soon as it is.");
+        return (null, openId);
     }
 
     /// <summary>
@@ -779,9 +813,13 @@ public class BillingService : IBillingService
                 // review of #822) is cancelled at Stripe; one already ending or ended is only logged.
                 if (sub.Status is "active" or "trialing" or "past_due" or "unpaid" or "incomplete" && !sub.CancelAtPeriodEnd)
                     await CancelConflictingSubscriptionAsync(sub.Id, userId, "it started while a 12-month pass runs", ct);
-                else
+                else if (sub.Status is "canceled" or "incomplete_expired")
                     _logger.LogWarning("Stripe subscription {SubId} ({Status}): {UserId} holds a running 12-month pass; the event is not applied",
                         sub.Id, sub.Status, userId);
+                else
+                    // Already set to end, but it charged a period on top of the pass (review of #822, round 3): the admins act.
+                    _logger.LogError("Stripe subscription {SubId} ({Status}, set to end) of {UserId} runs while a 12-month pass runs: " +
+                        "it charged a period the pass covers; check whether that payment is owed back", sub.Id, sub.Status, userId);
                 return;
             }
             userPlan = await _db.UserPlans.OrderByDescending(up => up.Status == "active").ThenByDescending(up => up.UpdatedAt)

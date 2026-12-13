@@ -170,7 +170,7 @@ public class BillingController : ControllerBase
         // Dollars for the United States, euros elsewhere (13 Dec 2026): the same rule the checkout uses.
         var quote = await passes.QuoteAsync(GetUserId(), DateTime.UtcNow, ct, ProPassCurrency.For(Request, stripe.Value.ProPass));
         Response.Headers.CacheControl = "private, no-store";
-        Response.Headers.Vary = "CF-IPCountry, Accept-Language";
+        Response.Headers.Vary = "CF-IPCountry";
         return Ok(new
         {
             onSale = quote.OnSale,

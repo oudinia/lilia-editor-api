@@ -53,6 +53,8 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
     /// <summary>How long a seat stays held after its Checkout opens: Stripe's Checkout expires at 31 minutes.</summary>
     public static readonly TimeSpan CheckoutLifetime = TimeSpan.FromMinutes(31);
     public static readonly TimeSpan SeatHold = TimeSpan.FromMinutes(40);
+    /// <summary>How long a reservation whose Checkout Stripe is still opening blocks a second one.</summary>
+    public static readonly TimeSpan PendingCheckout = TimeSpan.FromMinutes(1);
 
     /// <summary>The window open at <paramref name="now"/>; the one that started first when two overlap.</summary>
     public Task<Promotion?> OpenWindowAsync(DateTime now, CancellationToken ct = default) =>
@@ -138,10 +140,20 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
     /// a lock on the window's row, so the window never sells more than its seats. The account's earlier unpaid
     /// Checkouts give their seats back first (clicking twice holds one seat, not two).
     /// </summary>
-    public async Task<ProPass> ReserveAsync(string userId, DateTime now, CancellationToken ct = default)
+    public async Task<ProPass> ReserveAsync(string userId, DateTime now, CancellationToken ct = default, string? closedSessionId = null)
     {
         var o = Options;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // One reservation at a time per account (review of #822, round 3): two clicks wait for each other here.
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM users WHERE id = {userId} FOR UPDATE", ct);
+        // Another Checkout of this account is being opened (no session noted yet, under a minute old), or is noted and
+        // may still be open (not the one Stripe just said is closed): refused, and the page asks again in a moment.
+        var recent = now - PendingCheckout;
+        if (await db.ProPasses.AnyAsync(p => p.UserId == userId && p.Status == ProPass.Reserved
+                && ((p.StripeSessionId == null && p.CreatedAt > recent)
+                    || (p.StripeSessionId != null && p.StripeSessionId != closedSessionId && p.ReservedUntil > now)), ct))
+            throw new BillingConflictException("PASS_CHECKOUT_PENDING", "Your payment page is being opened. Try again in a moment.");
+        // The rest can't be paid any more: their seats come back.
         await db.ProPasses.Where(p => p.UserId == userId && p.Status == ProPass.Reserved)
             .ExecuteUpdateAsync(s => s.SetProperty(p => p.Status, ProPass.Released), ct);
 
@@ -163,10 +175,13 @@ public sealed class ProPasses(LiliaDbContext db, IOptions<StripeOptions> stripe,
         return row;
     }
 
-    /// <summary>Notes the Checkout opened for a reserved pass, which the webhook finds it by.</summary>
-    public async Task AttachSessionAsync(Guid passId, string sessionId, CancellationToken ct = default) =>
-        await db.ProPasses.Where(p => p.Id == passId)
-            .ExecuteUpdateAsync(s => s.SetProperty(p => p.StripeSessionId, sessionId), ct);
+    /// <summary>
+    /// Notes the Checkout opened for a reserved pass, which the webhook finds it by. False when the reservation was
+    /// released meanwhile (review of #822, round 3): the caller expires that Checkout at Stripe.
+    /// </summary>
+    public async Task<bool> AttachSessionAsync(Guid passId, string sessionId, CancellationToken ct = default) =>
+        await db.ProPasses.Where(p => p.Id == passId && p.Status == ProPass.Reserved)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.StripeSessionId, sessionId), ct) == 1;
 
     /// <summary>Gives a reserved pass's seat back: its Checkout couldn't open, or expired unpaid.</summary>
     public async Task ReleaseAsync(Guid? passId, string? sessionId, CancellationToken ct = default) =>
