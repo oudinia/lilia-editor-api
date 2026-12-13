@@ -1080,8 +1080,10 @@ public sealed class EpubV2BlockRenderer
     /// read as text; the references written through this reader.
     /// 2026-12-12.3 (Hassan's retest): the references' stock heading ("References") in the document's language.
     /// 2026-12-13.1 (the accessible-maths push): a formula's alttext is its spoken description (Speech Rule Engine,
-    /// ClearSpeak), not its LaTeX; the LaTeX stays as the MathML's annotation.</summary>
-    public const string WriterVersion = "2026-12-13.1";
+    /// ClearSpeak), not its LaTeX; the LaTeX stays as the MathML's annotation.
+    /// 2026-12-13.2 (Mohammed's A1 rerun, API #825): fragments written by 12-13.1 hold a second alttext when the words
+    /// equal the LaTeX ("L", "n"); #825 fixed the writer, and this version makes every cached fragment be written again.</summary>
+    public const string WriterVersion = "2026-12-13.2";
 
     private readonly EpubV2Catalog _catalog;
     private readonly EpubV2Target _target;
