@@ -1,0 +1,153 @@
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
+using Lilia.Api.Features.EpubExport.Services;
+using Lilia.Api.Services;
+using Lilia.Engines;
+
+namespace Lilia.Api.Features.Tools.Services;
+
+/// <summary>What the tool answers: the words and the MathML, or an HTTP status with a code and a readable message.</summary>
+public sealed record MathSpeechToolAnswer(int Status, string? Speech = null, string? MathML = null, string? Code = null, string? Message = null)
+{
+    public bool Ok => Status == StatusCodes.Status200OK;
+    public static MathSpeechToolAnswer Words(string speech, string mathml) => new(StatusCodes.Status200OK, speech, mathml);
+    public static MathSpeechToolAnswer Refused(string code, string why) =>
+        new(StatusCodes.Status400BadRequest, Code: code, Message: why);
+    public static MathSpeechToolAnswer Unavailable(string code, string why) =>
+        new(StatusCodes.Status503ServiceUnavailable, Code: code, Message: why);
+}
+
+/// <summary>
+/// "Hear your formula" (13 Dec 2026, the owner's go: a free public tool on liliaeditor.com, a funnel to the accessible
+/// PDF and EPUB): one LaTeX formula in, its MathML and its spoken words (ClearSpeak, English) out. Nothing new under it:
+/// KaTeX's MathML from the EPUB export's converter (<see cref="IEpubV2MathConverter"/>, <c>trust: false</c>, expansion
+/// limits) and the words from the Speech Rule Engine pool the EPUB alttext and the PDF's <c>/Alt</c> use
+/// (<see cref="IMathSpeech"/>). The formula is never stored, and never logged: an error names its kind and length only.
+///
+/// <para>Guards: at most <see cref="MaxChars"/> characters; file, shell and package commands refused before KaTeX sees
+/// them (<see cref="Forbidden"/>; KaTeX knows none of them anyway); <c>MathSpeechTool:TimeoutSeconds</c> (5) for the
+/// whole request; at most <see cref="MaxConcurrent"/> formulas at once, so the tool can't crowd out the exports sharing
+/// the pools; <c>MathSpeech:Enabled=false</c> answers 503. The rate limit per address is the controller's.</para>
+/// </summary>
+public sealed class MathSpeechTool
+{
+    public const int MaxChars = 2_000;
+    public const int MaxConcurrent = 4;
+    public const string Locale = "en";
+
+    /// <summary>Commands that read or write files, run programs, load packages or reach out (links): not maths.</summary>
+    internal static readonly Regex Forbidden = new(
+        @"\\(input|include|includeonly|includegraphics|InputIfFileExists|IfFileExists|write18|write|immediate|openin|openout|read|readline|closein|closeout|newread|newwrite|special|directlua|latelua|ShellEscape|usepackage|RequirePackage|documentclass|catcode|csname|endcsname|jobname|href|url|htmlClass|htmlId|htmlStyle|htmlData)(?![A-Za-z])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    // One pair of maths delimiters around the whole input, as people paste them from a .tex file.
+    private static readonly (string Open, string Close)[] Delimiters = [("$$", "$$"), ("\\[", "\\]"), ("\\(", "\\)"), ("$", "$")];
+
+    private readonly IEpubV2MathConverter _katex;
+    private readonly IMathSpeech _speech;
+    private readonly ILogger<MathSpeechTool> _logger;
+    private readonly bool _enabled;
+    private readonly TimeSpan _timeout;
+    private readonly SemaphoreSlim _gate = new(MaxConcurrent, MaxConcurrent);
+    private static readonly IReadOnlyDictionary<string, string> Macros = MathMacros.ForEditor(null);
+
+    public MathSpeechTool(IEpubV2MathConverter katex, IMathSpeech speech, ILogger<MathSpeechTool> logger, IConfiguration config)
+    {
+        _katex = katex;
+        _speech = speech;
+        _logger = logger;
+        _enabled = config.GetValue<bool?>("MathSpeech:Enabled") ?? true;
+        _timeout = TimeSpan.FromSeconds(Math.Clamp(config.GetValue<double?>("MathSpeechTool:TimeoutSeconds") ?? 5, 0.5, 60));
+    }
+
+    public async Task<MathSpeechToolAnswer> HearAsync(string? latex, CancellationToken aborted)
+    {
+        if (!_enabled)
+            return MathSpeechToolAnswer.Unavailable("disabled", "Reading formulas aloud is switched off on Lilia's server for now. Please try again later.");
+        if ((latex ?? "").Length > MaxChars)
+            return MathSpeechToolAnswer.Refused("too-long", $"This formula is too long: at most {MaxChars:N0} characters, one formula at a time.");
+        var tex = Unwrap(latex ?? "");
+        if (tex.Length == 0) return MathSpeechToolAnswer.Refused("empty", "Paste a LaTeX formula first, for example \\frac{a}{b}.");
+        if (Forbidden.Match(tex) is { Success: true } bad)
+            return MathSpeechToolAnswer.Refused("not-allowed", $"This formula couldn't be read: {bad.Value} isn't allowed here. Paste the formula itself, without file or package commands.");
+        if (!_speech.Available)
+            return MathSpeechToolAnswer.Unavailable("unavailable", "The service is busy, try again in a moment.");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(aborted);
+        timeout.CancelAfter(_timeout);
+        var entered = false;
+        try
+        {
+            entered = await _gate.WaitAsync(_timeout, timeout.Token);
+            if (!entered) return Busy("queue");
+            var (mathml, error) = await _katex.ToMathMLOrErrorAsync(tex, display: true, Macros, timeout.Token);
+            if (mathml is null)
+            {
+                if (error is null) return Busy("katex");
+                _logger.LogInformation("[MathSpeechTool] a formula of {Length} characters couldn't be read by KaTeX", tex.Length);
+                return MathSpeechToolAnswer.Refused("invalid-latex", "This formula couldn't be read: " + Readable(error));
+            }
+            var spoken = await _speech.SpeakAsync(mathml, Locale, timeout.Token);
+            if (spoken.Failed) return Busy("speech");
+            if (spoken.Text is not { Length: > 0 } words)
+                return MathSpeechToolAnswer.Refused("unspeakable", "This formula couldn't be read: it has nothing that can be said in words.");
+            return MathSpeechToolAnswer.Words(words, WithWords(mathml, words));
+        }
+        catch (OperationCanceledException) when (!aborted.IsCancellationRequested)
+        {
+            return Busy("timeout");
+        }
+        finally
+        {
+            if (entered) _gate.Release();
+        }
+    }
+
+    private MathSpeechToolAnswer Busy(string why)
+    {
+        _logger.LogWarning("[MathSpeechTool] no answer ({Why})", why);
+        return MathSpeechToolAnswer.Unavailable("busy", "The service is busy, try again in a moment.");
+    }
+
+    /// <summary>The input without surrounding whitespace and one pair of maths delimiters ($…$, $$…$$, \[…\], \(…\)).</summary>
+    internal static string Unwrap(string latex)
+    {
+        var t = latex.Trim();
+        foreach (var (open, close) in Delimiters)
+        {
+            if (t.Length >= open.Length + close.Length && t.StartsWith(open, StringComparison.Ordinal) && t.EndsWith(close, StringComparison.Ordinal))
+            {
+                t = t[open.Length..^close.Length].Trim();
+                break;
+            }
+        }
+        return t;
+    }
+
+    /// <summary>KaTeX's message for a person: without its "KaTeX parse error:" prefix, on one line, ending with a full stop.</summary>
+    internal static string Readable(string error)
+    {
+        var text = Regex.Replace(error, @"^\s*(KaTeX )?parse error:\s*", "", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, @"\s+", " ").Trim();
+        if (text.Length > 300) text = text[..300] + "…";
+        if (text.Length > 0) text = char.ToLowerInvariant(text[0]) + text[1..];
+        return text.EndsWith('.') || text.EndsWith('…') ? text : text + ".";
+    }
+
+    /// <summary>The <c>&lt;math&gt;</c> with the words as its <c>alttext</c> (KaTeX's carries the LaTeX; the LaTeX stays as
+    /// its <c>annotation</c>), so a page that pastes it gives screen readers the words.</summary>
+    internal static string WithWords(string mathml, string words)
+    {
+        try
+        {
+            var root = XElement.Parse(mathml);
+            root.SetAttributeValue("alttext", words);
+            return root.ToString(SaveOptions.DisableFormatting);
+        }
+        catch (XmlException)
+        {
+            return mathml;
+        }
+    }
+}

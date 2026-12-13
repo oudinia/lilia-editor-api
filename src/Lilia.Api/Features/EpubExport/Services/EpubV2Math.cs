@@ -11,6 +11,15 @@ namespace Lilia.Api.Features.EpubExport.Services;
 public interface IEpubV2MathConverter
 {
     Task<string?> ToMathMLAsync(string tex, bool display, IReadOnlyDictionary<string, string> macros, CancellationToken ct = default);
+
+    /// <summary>
+    /// The MathML, or why the formula couldn't be read (13 Dec 2026, the public "Hear your formula" tool tells the person
+    /// what is wrong): <c>Error</c> is KaTeX's message when the formula is at fault; both null when the converter itself
+    /// failed (Node missing, a process stopped), which is nobody's formula's fault. Converters that can't tell say only
+    /// what <see cref="ToMathMLAsync"/> says.
+    /// </summary>
+    async Task<(string? MathML, string? Error)> ToMathMLOrErrorAsync(string tex, bool display, IReadOnlyDictionary<string, string> macros, CancellationToken ct = default)
+        => (await ToMathMLAsync(tex, display, macros, ct), null);
 }
 
 /// <summary>
@@ -186,8 +195,11 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
     private sealed record MacroSet(string Key, JsonElement Macros);
 
     public async Task<string?> ToMathMLAsync(string tex, bool display, IReadOnlyDictionary<string, string> macros, CancellationToken ct = default)
+        => (await ToMathMLOrErrorAsync(tex, display, macros, ct)).MathML;
+
+    public async Task<(string? MathML, string? Error)> ToMathMLOrErrorAsync(string tex, bool display, IReadOnlyDictionary<string, string> macros, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(tex) || _unavailable) return null;
+        if (string.IsNullOrWhiteSpace(tex) || _unavailable) return (null, null);
         var set = _macroSets.GetValue(macros, m =>
         {
             var json = JsonSerializer.Serialize(m.OrderBy(x => x.Key, StringComparer.Ordinal).ToDictionary(x => x.Key, x => x.Value));
@@ -200,7 +212,7 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
             // KaTeX reads a normalized copy (array column specs it refuses, 4 Dec 2026), with the document's macros it can't
             // expand itself expanded first (EpubV2UserMacros, the third reader pass); alttext keeps the source.
             var forKatex = macros is EpubV2MathMacros own ? own.User.Expand(tex).Tex : tex;
-            return worker is null ? null : await worker.RenderAsync(EpubV2KatexTex.Normalize(forKatex), tex, display, set, ct);
+            return worker is null ? (null, null) : await worker.RenderAsync(EpubV2KatexTex.Normalize(forKatex), tex, display, set, ct);
         }
         finally
         {
@@ -216,18 +228,21 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
         private Process? _process;
         private long _next;
 
-        public async Task<string?> RenderAsync(string tex, string source, bool display, MacroSet set, CancellationToken ct)
+        public async Task<(string? MathML, string? Error)> RenderAsync(string tex, string source, bool display, MacroSet set, CancellationToken ct)
         {
-            if (!EnsureStarted()) return null;
+            if (!EnsureStarted()) return (null, null);
             if (!_macroKeys.Contains(set.Key))
             {
-                if (await AskAsync(new { op = "macros", key = set.Key, macros = set.Macros }, ct) is null) return null;
+                if (await AskAsync(new { op = "macros", key = set.Key, macros = set.Macros }, ct) is null) return (null, null);
                 _macroKeys.Add(set.Key);
             }
             var answer = await AskAsync(new { op = "render", key = set.Key, tex, display }, ct);
-            if (answer is not { } a || !a.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True) return null;
+            if (answer is not { } a) return (null, null);
+            if (!a.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True)
+                return (null, a.TryGetProperty("error", out var e) && e.GetString() is { Length: > 0 } why ? why : "KaTeX could not read it");
             var html = a.TryGetProperty("mathml", out var m) ? m.GetString() : null;
-            return html is null ? null : Clean(html, source, display);
+            if (html is null) return (null, null);
+            return Clean(html, source, display) is { } math ? (math, null) : (null, "it can't be written as valid MathML");
         }
 
         private async Task<JsonElement?> AskAsync(object request, CancellationToken ct)

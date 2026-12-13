@@ -54,6 +54,7 @@ public class AnonymousWritesTests : IntegrationTestBase
         ["ConvertController.ConvertDocxToPdf"] = "the public conversion API, rate limited by IP",
         ["ConvertController.ConvertLatexToDocx"] = "the public conversion API, rate limited by IP",
         ["ConvertController.ConvertMarkdownToLatex"] = "the public conversion API, rate limited by IP",
+        ["MathSpeechToolController.Hear"] = "the public Hear your formula tool: a conversion, stores nothing; 2,000 characters, 5 s, its own limit per address (tool-math-speech)",
     };
 
     public AnonymousWritesTests(TestDatabaseFixture fixture) : base(fixture) { }
