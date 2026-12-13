@@ -51,6 +51,17 @@ public class SliceBoundaryTests
             }
         }
 
+        // A name the shared projects the API builds on also declare (Lilia.Core, Lilia.Engines …) can't be told apart either
+        // (14 Dec 2026: TypstApp's nested TypstBlockOrder.Plan made AskLiliaService's use of Lilia.Core's Plan entity look
+        // like a crossing).
+        var shared = Regex.Matches(File.ReadAllText(Path.Combine(src, "Lilia.Api", "Lilia.Api.csproj")), @"Include=""\.\.[\\/]([^\\/""]+)[\\/]")
+            .Select(m => Path.Combine(src, m.Groups[1].Value))
+            .Where(d => Directory.Exists(d) && roots.All(r => r.Dir != d));
+        foreach (var dir in shared)
+            foreach (var f in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories).Where(Built))
+                foreach (Match m in Decl.Matches(Comment.Replace(File.ReadAllText(f), "")))
+                    declaredTwice.Add(m.Groups[2].Value);
+
         var crossings = new List<string>();
         foreach (var (rel, text) in files)
         {
