@@ -86,7 +86,7 @@ public sealed class MathSpeechTool
             {
                 if (error is null) return Busy("katex");
                 _logger.LogInformation("[MathSpeechTool] a formula of {Length} characters couldn't be read by KaTeX", tex.Length);
-                return MathSpeechToolAnswer.Refused("invalid-latex", "This formula couldn't be read: " + Readable(error));
+                return MathSpeechToolAnswer.Refused("invalid-latex", InvalidMessage(error));
             }
             var spoken = await _speech.SpeakAsync(mathml, Locale, timeout.Token);
             if (spoken.Failed) return Busy("speech");
@@ -110,7 +110,13 @@ public sealed class MathSpeechTool
         return MathSpeechToolAnswer.Unavailable("busy", "The service is busy, try again in a moment.");
     }
 
-    /// <summary>The input without surrounding whitespace and one pair of maths delimiters ($…$, $$…$$, \[…\], \(…\)).</summary>
+    /// <summary>
+    /// The input without surrounding whitespace, one pair of maths delimiters ($…$, $$…$$, \[…\], \(…\)), then one
+    /// outer <c>equation</c>, <c>equation*</c> or <c>displaymath</c> with its <c>\label{…}</c>, <c>\nonumber</c> and
+    /// <c>\notag</c> (14 Dec 2026, Mohammed's test: KaTeX draws a numbered equation as a one-row table, which SRE read as
+    /// "1 lines Line 1: blank E equals m c squared blank blank"; KaTeX doesn't know <c>\label</c> at all). align and gather
+    /// stay: they are several lines, and their words say so (KaTeX has no multline: its 400 says so).
+    /// </summary>
     internal static string Unwrap(string latex)
     {
         var t = latex.Trim();
@@ -122,7 +128,55 @@ public sealed class MathSpeechTool
                 break;
             }
         }
+        if (SingleEquation.Match(t) is { Success: true } eq && !eq.Groups["body"].Value.Contains(@"\end{" + eq.Groups["env"].Value + "}", StringComparison.Ordinal))
+            t = NumberingCommands.Replace(eq.Groups["body"].Value, " ").Trim();
         return t;
+    }
+
+    // One equation, equation* or displaymath around the whole formula (a second one inside is checked by Unwrap).
+    private static readonly Regex SingleEquation = new(
+        @"^\\begin\s*\{(?<env>equation\*?|displaymath)\}(?<body>.*)\\end\s*\{\k<env>\}$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    // What numbers or names an equation, not part of the maths: \label{eq:1}, \nonumber, \notag.
+    private static readonly Regex NumberingCommands = new(
+        @"\\label\s*\{[^{}]*\}|\\(?:nonumber|notag)(?![A-Za-z])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The 400's message for a formula KaTeX refused: for the common mistakes a plain sentence first (14 Dec 2026, for
+    /// people who don't read LaTeX errors), then KaTeX's own reason for those who do.
+    /// </summary>
+    internal static string InvalidMessage(string error) =>
+        Plain(error) is { } plain
+            ? $"This formula couldn't be read. {plain} Details: {Readable(error)}"
+            : "This formula couldn't be read: " + Readable(error);
+
+    // KaTeX 0.16's messages for the usual slips, and the words for them. Anything else keeps KaTeX's reason alone.
+    private static readonly (Regex Error, Func<Match, string> Say)[] PlainReasons =
+    [
+        (new(@"(Expected '\}', got 'EOF'|expected '\}' at end of input)"), _ => "A { has no matching }."),
+        (new(@"Expected 'EOF', got '\}'"), _ => "A } has no matching {."),
+        (new(@"Expected '\\right', got 'EOF'"), _ => @"A \left has no matching \right."),
+        (new(@"Expected 'EOF', got '\\right'"), _ => @"A \right has no matching \left."),
+        (new(@"Expected & or \\\\ or \\cr or \\end at end of input"), _ => @"A \begin{…} has no matching \end{…}."),
+        (new(@"Expected 'EOF', got '\\end'"), _ => @"An \end{…} has no matching \begin{…}."),
+        (new(@"Mismatch: (\\begin\{[^}]*\}) matched by (\\end\{[^}]*\})"), m => $"{m.Groups[1].Value} is closed by {m.Groups[2].Value}: the names must match."),
+        (new(@"Expected group after '([\^_])'"), m => $"A {m.Groups[1].Value} has nothing after it."),
+        (new(@"Double (subscript|superscript)"), m => m.Groups[1].Value == "subscript"
+            ? "Two _ in a row need braces: write a_{12}, or {a_1}_2."
+            : "Two ^ in a row need braces: write {a^2}^3."),
+        (new(@"Expected 'EOF', got '&'"), _ => @"An & works only inside a matrix or table, such as \begin{pmatrix} … \end{pmatrix}."),
+        (new(@"Undefined control sequence: (\\[A-Za-z]+)"), m => $"{m.Groups[1].Value} isn't a command this tool knows."),
+        (new(@"No such environment: ([A-Za-z]+\*?)"), m => $"The {m.Groups[1].Value} environment isn't one this tool knows."),
+    ];
+
+    /// <summary>A plain sentence for a common KaTeX error, or null.</summary>
+    internal static string? Plain(string error)
+    {
+        foreach (var (pattern, say) in PlainReasons)
+            if (pattern.Match(error) is { Success: true } m) return say(m);
+        return null;
     }
 
     /// <summary>KaTeX's message for a person: without its "KaTeX parse error:" prefix, on one line, ending with a full stop.</summary>

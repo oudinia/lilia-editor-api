@@ -120,8 +120,90 @@ public class MathSpeechToolTests
 
         answer.Status.Should().Be(StatusCodes.Status400BadRequest, answer.Speech);
         answer.Code.Should().Be("invalid-latex");
-        answer.Message.Should().StartWith("This formula couldn't be read: ").And.NotContain("KaTeX parse error");
+        answer.Message.Should().StartWith("This formula couldn't be read").And.NotContain("KaTeX parse error");
         answer.Message!.Length.Should().BeGreaterThan("This formula couldn't be read: ".Length + 5);
+    }
+
+    // 14 Dec 2026 (Mohammed's test): a plain sentence first for the usual slips, KaTeX's reason after "Details:".
+    [Theory]
+    [InlineData(@"\frac{a}{", "A { has no matching }.", "expected '}'")]
+    [InlineData(@"\sqrt{x", "A { has no matching }.", "expected '}', got 'EOF'")]
+    [InlineData(@"x}", "A } has no matching {.", "got '}'")]
+    [InlineData(@"\left( x", @"A \left has no matching \right.", @"expected '\right'")]
+    [InlineData(@"x \right)", @"A \right has no matching \left.", @"got '\right'")]
+    [InlineData(@"\begin{pmatrix} a & b", @"A \begin{…} has no matching \end{…}.", @"or \end at end of input")]
+    [InlineData(@"\end{pmatrix}", @"An \end{…} has no matching \begin{…}.", @"got '\end'")]
+    [InlineData(@"\begin{pmatrix} a \end{bmatrix}", @"\begin{pmatrix} is closed by \end{bmatrix}: the names must match.", "mismatch")]
+    [InlineData(@"x^", "A ^ has nothing after it.", "expected group after '^'")]
+    [InlineData(@"x_", "A _ has nothing after it.", "expected group after '_'")]
+    [InlineData(@"a_1_2", "Two _ in a row need braces: write a_{12}, or {a_1}_2.", "double subscript")]
+    [InlineData(@"a^1^2", "Two ^ in a row need braces: write {a^2}^3.", "double superscript")]
+    [InlineData(@"a & b", @"An & works only inside a matrix or table, such as \begin{pmatrix} … \end{pmatrix}.", "got '&'")]
+    [InlineData(@"\notacommand{x}", @"\notacommand isn't a command this tool knows.", @"undefined control sequence: \notacommand")]
+    [InlineData(@"\begin{multline} a \\ b \end{multline}", "The multline environment isn't one this tool knows.", "no such environment: multline")]
+    public async Task A_common_slip_gets_a_plain_sentence_first_then_KaTeXs_reason(string latex, string plain, string katexReason)
+    {
+        var answer = await Tool.HearAsync(latex, CancellationToken.None);
+
+        answer.Code.Should().Be("invalid-latex", answer.Speech);
+        answer.Message.Should().StartWith($"This formula couldn't be read. {plain} Details: ").And.Contain(katexReason);
+    }
+
+    [Fact]
+    public void Any_other_KaTeX_error_keeps_its_reason_alone()
+    {
+        MathSpeechTool.Plain("Too many expansions: infinite loop or need to increase maxExpand setting").Should().BeNull();
+        MathSpeechTool.InvalidMessage("KaTeX parse error: Too many expansions: infinite loop")
+            .Should().Be("This formula couldn't be read: too many expansions: infinite loop.");
+    }
+
+    // 14 Dec 2026 (Mohammed's test): "\begin{equation} E = mc^2 \end{equation}" was read "1 lines Line 1: blank E equals m
+    // c squared blank blank" (KaTeX draws a numbered equation as a table with a number column). One outer equation,
+    // equation* or displaymath goes, with \label, \nonumber and \notag.
+    [Theory]
+    [InlineData(@"\begin{equation} E = mc^2 \end{equation}")]
+    [InlineData(@"\begin{equation*}E=mc^2\end{equation*}")]
+    [InlineData(@"\begin{displaymath} E = mc^2 \end{displaymath}")]
+    [InlineData("\\begin{equation}\n  \\label{eq:einstein}\n  E = mc^2\n\\end{equation}\n")]
+    [InlineData(@"\begin{equation} E = mc^2 \label{eq:e} \nonumber \end{equation}")]
+    [InlineData(@"\begin{equation} E = mc^2 \notag \end{equation}")]
+    [InlineData(@"$$\begin{equation} E = mc^2 \end{equation}$$")]
+    public async Task One_equation_around_the_formula_is_read_as_the_formula_alone(string latex)
+    {
+        var answer = await Tool.HearAsync(latex, CancellationToken.None);
+
+        answer.Status.Should().Be(StatusCodes.Status200OK, answer.Message);
+        answer.Speech.Should().Be("E equals m c squared");
+    }
+
+    [Theory]
+    [InlineData(@"\begin{equation} a \end{equation}", "a")]
+    [InlineData(@"\begin{equation}\label{x}\notag a\nonumber\end{equation}", "a")]
+    // Two equations side by side are not one wrapper: left as typed (KaTeX then says what it thinks).
+    [InlineData(@"\begin{equation} a \end{equation} \begin{equation} b \end{equation}", @"\begin{equation} a \end{equation} \begin{equation} b \end{equation}")]
+    // Only an outer wrapper: an equation inside something else, a \label without one, and other environments stay.
+    [InlineData(@"x + \begin{equation} a \end{equation}", @"x + \begin{equation} a \end{equation}")]
+    [InlineData(@"a \label{x}", @"a \label{x}")]
+    [InlineData(@"\begin{align} a &= b \\ c &= d \end{align}", @"\begin{align} a &= b \\ c &= d \end{align}")]
+    [InlineData(@"\begin{gather} a \end{gather}", @"\begin{gather} a \end{gather}")]
+    [InlineData(@"\begin{equations} a \end{equations}", @"\begin{equations} a \end{equations}")]
+    [InlineData(@"\begin{equation} a \notagged \end{equation}", @"a \notagged")]
+    public void Unwrap_takes_one_outer_equation_only(string latex, string unwrapped)
+    {
+        MathSpeechTool.Unwrap(latex).Should().Be(unwrapped);
+    }
+
+    // align and gather stay as typed (14 Dec 2026): they are several lines, and SRE says so. The numbered ones keep KaTeX's
+    // number columns, read as "blank"; the starred ones and aligned read clean. Pinned so a change here is seen.
+    [Theory]
+    [InlineData(@"\begin{align*} a &= b \\ c &= d \end{align*}", "2 lines Line 1: a equals b Line 2: c equals d")]
+    [InlineData(@"\begin{aligned} a &= b \\ c &= d \end{aligned}", "2 lines Line 1: a equals b Line 2: c equals d")]
+    [InlineData(@"\begin{align} a &= b \\ c &= d \end{align}", "2 lines Line 1: blank a equals b blank blank Line 2: blank c equals d blank blank")]
+    [InlineData(@"\begin{gather} a = b \\ c = d \end{gather}", "2 lines Line 1: blank a equals b blank blank Line 2: blank c equals d blank blank")]
+    public async Task Align_and_gather_are_read_as_lines(string latex, string words)
+    {
+        var answer = await Tool.HearAsync(latex, CancellationToken.None);
+        answer.Speech.Should().Be(words);
     }
 
     [Fact]
