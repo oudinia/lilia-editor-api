@@ -53,7 +53,14 @@ public class TypstHub : Hub
         var userId = UserId();
         if (!Guid.TryParse(docId, out var id) || !await _store.CanAsync(id, userId, Permissions.Read))
             throw new HubException("You cannot open this document.");
-        await _worker.JoinAsync(id, Context.ConnectionId, userId, Context.ConnectionAborted);
+        try
+        {
+            await _worker.JoinAsync(id, Context.ConnectionId, userId, Context.ConnectionAborted);
+        }
+        catch (TypstLimitException limit)
+        {
+            throw new HubException($"{limit.Error.Code}: {limit.Error.Message}");
+        }
     }
 
     public Task LeaveTypstDocument(string docId)

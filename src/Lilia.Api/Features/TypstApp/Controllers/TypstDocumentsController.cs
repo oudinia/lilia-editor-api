@@ -101,6 +101,8 @@ public sealed class TypstDocumentsController : ControllerBase
         if (await Denied(id, Permissions.Read, ct) is { } no) return no;
         if (await _store.JoinAsync(id, ct) is not { } joined) return NotFound();
         var result = await _sandbox.CompileOnceAsync(joined.Map.Text, "pdf", TimeSpan.FromSeconds(60), ct);
+        if (result.Code == TypstLimitCodes.CapUnavailable)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { code = result.Code, error = result.Failure });
         if (result.Output is null)
             return UnprocessableEntity(new
             {

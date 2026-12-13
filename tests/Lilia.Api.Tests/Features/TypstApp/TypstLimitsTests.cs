@@ -34,10 +34,13 @@ public class TypstLimitsTests
     {
         var l = new TypstLimits(Config());
         (l.MemoryMaxMb, l.CpuQuotaPercent, l.TasksMax, l.Jobs).Should().Be((512, 100, 64, 2));
-        (l.MaxPages, l.MaxOutputMb, l.MaxOutputBytes).Should().Be((300, 100, 100L * 1024 * 1024));
-        (l.MaxWarm, l.MaxWarmPerUser, l.IdleStop).Should().Be((6, 2, TimeSpan.FromMinutes(10)));
+        (l.MaxPages, l.MaxOutputMb, l.MaxOutputBytes).Should().Be((300, 20, 20L * 1024 * 1024));
+        (l.MaxWarm, l.MaxWarmPerUser, l.IdleStop, l.MaxOpenPerUser).Should().Be((6, 2, TimeSpan.FromMinutes(10), 3));
         (l.MaxBlocksPerDocument, l.MaxDocumentChars, l.MaxDocumentsPerUser).Should().Be((2000, 1_000_000, 50));
+        l.SliceMemoryMaxMb.Should().Be(3072);
         l.CapWanted.Should().BeTrue();
+        l.CapRequired.Should().BeFalse();
+        new TypstLimits(Config(("TypstApp:Cap", "required"))).Should().Match<TypstLimits>(r => r.CapWanted && r.CapRequired);
         l.PagesMessage.Should().Be("This document is over the Beta's limit of 300 pages.");
         l.TooLargeMessage("preview").Should().StartWith("This document is too large to preview");
 
@@ -54,9 +57,11 @@ public class TypstLimitsTests
     {
         var sandbox = new TypstSandbox(Config(("TypstApp:Binary", "/opt/fake/typst"), ("TypstApp:Sandbox", "none")), NullLogger<TypstSandbox>.Instance);
         sandbox.ScopeArguments("lilia-typst-watch-x").Should().Equal(
-            "--user", "--scope", "--quiet", "--unit=lilia-typst-watch-x",
+            "--user", "--scope", "--quiet", "--unit=lilia-typst-watch-x", "--slice=lilia-typst-default.slice",
             "-p", "MemoryMax=512M", "-p", "MemorySwapMax=0", "-p", "CPUQuota=100%", "-p", "TasksMax=64", "--");
         sandbox.ScopeArguments("u", TimeSpan.FromSeconds(60)).Should().ContainInOrder("-p", "RuntimeMaxSec=90", "--");
+        // One slice per instance: production's and the test copy's scopes are capped apart.
+        new TypstSandbox(Config(("urls", "http://localhost:5041")), NullLogger<TypstSandbox>.Instance).SliceName.Should().Be("lilia-typst-5041.slice");
 
         var psi = sandbox.Build("/tmp/w", ["watch", "--jobs", "2", "main.typ"], "lilia-typst-watch-x");
         psi.FileName.Should().Be("systemd-run");
@@ -96,7 +101,8 @@ public class TypstLimitsTests
         {
             var sandbox = new TypstSandbox(Config(("TypstApp:WorkRoot", root)), NullLogger<TypstSandbox>.Instance);
             using var worker = new TypstLiveWorker(sandbox, null!, new NoHub(), NullLogger<TypstLiveWorker>.Instance);
-            worker.CleanWorkRoot().Should().Be(2);
+            worker.CleanWorkRoot().Should().Be(0, "written after this process started: another worker's (a test host's), kept");
+            worker.CleanWorkRoot(olderThan: DateTime.UtcNow.AddMinutes(1)).Should().Be(2);
             Directory.Exists(doc).Should().BeFalse();
             Directory.Exists(once).Should().BeFalse();
             Directory.Exists(other).Should().BeTrue();
@@ -191,6 +197,22 @@ public class TypstSandboxLimitsTests : IDisposable
     }
 
     [Fact]
+    public async Task With_the_cap_required_and_no_systemd_nothing_is_compiled()
+    {
+        var script = FakeTypst("open(out, 'wb').write(b'%PDF-1.7 <</Type/Page>>')");
+        var required = Sandbox(script, ("TypstApp:Cap", "required"));
+        required.SystemdAvailable = () => Task.FromResult(false);
+        var refused = await required.CompileOnceAsync("x", "pdf", TimeSpan.FromSeconds(60), CancellationToken.None);
+        refused.Output.Should().BeNull();
+        refused.Code.Should().Be(TypstLimitCodes.CapUnavailable);
+        refused.Failure.Should().Be(TypstLimits.CapUnavailableMessage);
+
+        var auto = Sandbox(script);
+        auto.SystemdAvailable = () => Task.FromResult(false);
+        (await auto.CompileOnceAsync("x", "pdf", TimeSpan.FromSeconds(60), CancellationToken.None)).Output.Should().NotBeNull("auto: uncapped, with a warning");
+    }
+
+    [Fact]
     public async Task A_pdf_over_the_pages_or_the_size_is_refused()
     {
         var pages = Sandbox(FakeTypst("open(out, 'wb').write(b'%PDF-' + b' <</Type/Page>>' * 6)"), ("TypstApp:MaxPages", "5"), ("TypstApp:Cap", "none"));
@@ -234,7 +256,9 @@ public class TypstLiveWorkerLimitsTests : IntegrationTestBase, IDisposable
             n=$(( $(grep -o '#pagebreak()' main.typ | wc -l) + 1 ))
             echo "[00:00:00] compiling ..." >&2
             for ((i=1; i<=n; i++)); do
-              if grep -q BIG main.typ; then head -c 2000000 /dev/zero | tr '\0' 'x' > "out/$i-$n.svg"; else echo "<svg>$i/$n $sum</svg>" > "out/$i-$n.svg"; fi
+              if grep -q BIG main.typ; then head -c 2000000 /dev/zero | tr '\0' 'x' > "out/$i-$n.svg"
+              elif grep -q MED main.typ; then { echo "<svg>$i/$n $sum"; head -c 400000 /dev/zero | tr '\0' 'x'; } > "out/$i-$n.svg"
+              else echo "<svg>$i/$n $sum</svg>" > "out/$i-$n.svg"; fi
               if [ "$n" -gt 20 ]; then sleep 0.05; fi
             done
             echo "[00:00:00] compiled successfully in 1.00 ms" >&2
@@ -243,7 +267,9 @@ public class TypstLiveWorkerLimitsTests : IntegrationTestBase, IDisposable
         done
         """;
 
-    private (TypstLiveWorker Worker, RecordingHub Hub, string Root) NewWorker(params (string Key, string Value)[] more)
+    private (TypstLiveWorker Worker, RecordingHub Hub, string Root) NewWorker(params (string Key, string Value)[] more) => NewWorker(null, more);
+
+    private (TypstLiveWorker Worker, RecordingHub Hub, string Root) NewWorker(Action<TypstSandbox>? setUp, params (string Key, string Value)[] more)
     {
         var script = Path.Combine(_dir, "fake-typst");
         if (!File.Exists(script))
@@ -252,12 +278,13 @@ public class TypstLiveWorkerLimitsTests : IntegrationTestBase, IDisposable
             File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
         var root = Path.Combine(_dir, "work-" + Guid.NewGuid().ToString("N")[..6]);
-        var values = new List<KeyValuePair<string, string?>>
+        var values = new Dictionary<string, string?>
         {
-            new("TypstApp:Binary", script), new("TypstApp:Sandbox", "none"), new("TypstApp:Cap", "none"), new("TypstApp:WorkRoot", root),
+            ["TypstApp:Binary"] = script, ["TypstApp:Sandbox"] = "none", ["TypstApp:Cap"] = "none", ["TypstApp:WorkRoot"] = root,
         };
-        values.AddRange(more.Select(m => new KeyValuePair<string, string?>(m.Key, m.Value)));
+        foreach (var (key, value) in more) values[key] = value; // a test's own settings win
         var sandbox = new TypstSandbox(new ConfigurationBuilder().AddInMemoryCollection(values).Build(), NullLogger<TypstSandbox>.Instance);
+        setUp?.Invoke(sandbox);
         var hub = new RecordingHub();
         var worker = new TypstLiveWorker(sandbox, Fixture.Factory.Services.GetRequiredService<IServiceScopeFactory>(), hub, NullLogger<TypstLiveWorker>.Instance);
         return (worker, hub, root);
@@ -321,6 +348,79 @@ public class TypstLiveWorkerLimitsTests : IntegrationTestBase, IDisposable
         worker.Warm.Should().BeEmpty();
     }
 
+    /// <summary>
+    /// Review of API #830: a page added rewrites every page under the new count's names while the old count's files are
+    /// still there; only the current count's pages are measured (1 × 400 KB, then 2 × 400 KB, under 1 MB, was stopped).
+    /// </summary>
+    [Fact]
+    public async Task Only_the_current_page_counts_files_are_measured()
+    {
+        await SeedUserAsync("tl_stale");
+        var (worker, hub, _) = NewWorker(("TypstApp:MaxOutputMb", "1"));
+        using var _w = worker;
+        var (id, para) = await NewDocAsync("tl_stale", "Stale");
+        await worker.JoinAsync(id, "c", "tl_stale");
+        await hub.NextAsync("c");
+
+        var rev = await EditAsync(id, para.Id, 1, "MED", "tl_stale");
+        worker.RequestCompile(id, "one", edited: true, "tl_stale");
+        var one = await hub.NextAsync("c");
+        (one.PageCount, one.Diagnostics.Count).Should().Be((1, 0));
+
+        rev = await EditAsync(id, para.Id, rev, "MED #pagebreak()\nMED", "tl_stale");
+        worker.RequestCompile(id, "two", edited: true, "tl_stale");
+        var two = await hub.NextAsync("c");
+        two.Diagnostics.Should().BeEmpty("800 KB in the current pages; the old count's 400 KB page doesn't count");
+        two.PageCount.Should().Be(2);
+        worker.Warm.Should().ContainSingle();
+
+        await EditAsync(id, para.Id, rev, "MED #pagebreak()\nMED #pagebreak()\nMED", "tl_stale");
+        worker.RequestCompile(id, "three", edited: true, "tl_stale");
+        var three = await hub.NextAsync("c");
+        three.Diagnostics.Should().ContainSingle().Which.Message.Should().Be("This document's pages are over the Beta's limit of 1 MB.");
+        three.PageCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_person_and_a_connection_have_at_most_their_documents_open()
+    {
+        await SeedUserAsync("tl_open");
+        var (worker, hub, _) = NewWorker(("TypstApp:MaxOpenPerUser", "2"));
+        using var _w = worker;
+        var docs = new List<Guid>();
+        for (var i = 0; i < 3; i++) docs.Add((await NewDocAsync("tl_open", $"O{i}")).Id);
+
+        await worker.JoinAsync(docs[0], "tab-a", "tl_open");
+        await worker.JoinAsync(docs[1], "tab-b", "tl_open");
+        await worker.JoinAsync(docs[1], "tab-c", "tl_open"); // the same document again: not one more
+        var third = () => worker.JoinAsync(docs[2], "tab-d", "tl_open");
+        (await third.Should().ThrowAsync<TypstLimitException>()).Which.Error.Should().Be(
+            new TypstLimitError(TypstLimitCodes.OpenLimit, "You have the Beta's limit of 2 Typst documents open: close one to open another.", 2));
+
+        worker.Leave(docs[0], "tab-a");
+        await worker.JoinAsync(docs[2], "tab-d", "tl_open");
+        (await hub.NextAsync("tab-d")).PageCount.Should().Be(1);
+
+        // Without a person, the connection is what counts.
+        await worker.JoinAsync(docs[0], "anon", null);
+        await worker.JoinAsync(docs[1], "anon", null);
+        await worker.Awaiting(w => w.JoinAsync(docs[2], "anon", null)).Should().ThrowAsync<TypstLimitException>();
+    }
+
+    [Fact]
+    public async Task With_the_cap_required_and_no_systemd_the_preview_says_so_and_runs_nothing()
+    {
+        await SeedUserAsync("tl_required");
+        var (worker, hub, _) = NewWorker(s => s.SystemdAvailable = () => Task.FromResult(false), ("TypstApp:Cap", "required"));
+        using var _w = worker;
+        var (id, _) = await NewDocAsync("tl_required", "Required");
+        await worker.JoinAsync(id, "c", "tl_required");
+        var compiled = await hub.NextAsync("c");
+        compiled.Diagnostics.Should().ContainSingle().Which.Message.Should().Be(TypstLimits.CapUnavailableMessage);
+        compiled.PageCount.Should().Be(0);
+        worker.Warm.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task A_person_keeps_at_most_their_share_of_warm_compilers_and_the_api_its_total()
     {
@@ -371,6 +471,18 @@ public class TypstLiveWorkerLimitsTests : IntegrationTestBase, IDisposable
         worker.Sweep(DateTime.UtcNow.AddMinutes(11));
         worker.Warm.Should().BeEmpty("10 minutes without an edit, viewer or not");
         Directory.Exists(Path.Combine(root, id.ToString("N"))).Should().BeFalse();
+
+        // Its pages were dropped from the API's memory: a new viewer waits for a fresh compile (cold), and the viewer
+        // already there is sent nothing it doesn't have.
+        await worker.JoinAsync(id, "late", "tl_idle");
+        var late = await hub.NextAsync("late");
+        late.PageCount.Should().Be(1);
+        late.Pages.Should().ContainSingle();
+        worker.Warm.Should().ContainSingle();
+        var same = await hub.NextAsync("viewer");
+        (same.PageCount, same.Pages.Count).Should().Be((1, 0));
+        worker.Sweep(DateTime.UtcNow.AddMinutes(11));
+        worker.Warm.Should().BeEmpty();
 
         await EditAsync(id, para.Id, 1, "Now. #pagebreak()\nTwo pages.", "tl_idle");
         worker.RequestCompile(id, "e1", edited: true, "tl_idle");
@@ -441,6 +553,8 @@ public class TypstContentLimitsApiTests : IntegrationTestBase
         Fixture.Factory.WithWebHostBuilder(b =>
         {
             b.UseSetting(TypstAppSetting.Name, "true");
+            // Its own work folder: hosts running side by side never share one.
+            b.UseSetting("TypstApp:WorkRoot", Path.Combine(Path.GetTempPath(), "typst-limits-tests", "host-" + Guid.NewGuid().ToString("N")));
             foreach (var (key, value) in settings) b.UseSetting(key, value);
         });
 
@@ -486,6 +600,22 @@ public class TypstContentLimitsApiTests : IntegrationTestBase
 
         await using var db = CreateDbContext();
         (await db.TypstBlocks.CountAsync(b => b.DocumentId == id)).Should().Be(3, "nothing refused was written");
+    }
+
+    [Fact]
+    public async Task An_edit_that_does_not_lengthen_its_block_is_never_refused()
+    {
+        await SeedUserAsync("tl_shrink");
+        await using var on = On(("TypstApp:MaxDocumentChars", "100"));
+        using var scope = on.Services.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<TypstDocumentStore>();
+        var id = await store.CreateAsync("tl_shrink", "S", "0.15.1");
+        var para = (await store.GetAsync(id))!.Blocks[1];
+        // Over the limit already (written past the check, as a lowered limit would leave it).
+        (await store.CommitEditAsync(id, para.Id, 1, new string('a', 150), "tl_shrink")).Outcome.Should().Be(TypstCommitOutcome.Committed);
+        (await store.CheckEditAsync(id, para.Id, 140)).Should().BeNull("shorter: allowed, even over the limit");
+        (await store.CheckEditAsync(id, para.Id, 150)).Should().BeNull("the same length");
+        (await store.CheckEditAsync(id, para.Id, 151))!.Code.Should().Be(TypstLimitCodes.DocumentTooLong);
     }
 
     [Fact]

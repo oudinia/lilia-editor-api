@@ -10,6 +10,9 @@ namespace Lilia.Api.Features.TypstApp.Services;
 /// </summary>
 public sealed record TypstOnceResult(byte[]? Output, IReadOnlyList<TypstRawDiagnostic> Diagnostics, string? Failure, long Ms, string? Code = null);
 
+/// <summary><c>TypstApp:Cap</c> is <c>required</c> and the cap isn't available: Typst is not started (its message is the user's).</summary>
+public sealed class TypstCapUnavailableException() : InvalidOperationException(TypstLimits.CapUnavailableMessage);
+
 /// <summary>
 /// Runs Typst inside bubblewrap (12 Dec 2026, Lilia for Typst PoC 1), as <c>TexProcessRunner</c> runs TeX: no network
 /// (<c>--unshare-all</c>), its own process list, a file system of only /usr, the font configuration and cache
@@ -29,8 +32,11 @@ public sealed record TypstOnceResult(byte[]? Output, IReadOnlyList<TypstRawDiagn
 /// <c>--jobs</c>. Over the memory the kernel stops Typst and the scope's result says <c>oom-kill</c>
 /// (<see cref="EndedOverMemoryAsync"/>): the document shows "This document is too large to preview", nothing else is
 /// touched. <c>systemd-run --scope</c> execs bubblewrap, so the process started is still bubblewrap: its PID, its
-/// <c>--die-with-parent</c> and the kill by PID are unchanged. Without the user's systemd (no
-/// <c>XDG_RUNTIME_DIR</c>, a container) Typst runs uncapped and a warning is logged.</para>
+/// <c>--die-with-parent</c> and the kill by PID are unchanged. Every scope of this instance is in one slice
+/// (<see cref="SliceName"/>), given its own memory cap and a lower CPU weight once, before the first scope
+/// (<c>systemctl --user set-property --runtime</c>): a handful of documents can't take more than the slice together.
+/// Without the user's systemd (no <c>XDG_RUNTIME_DIR</c>, a container) Typst runs uncapped and a warning is logged,
+/// unless <c>TypstApp:Cap</c> is <c>required</c>: then it doesn't run (<see cref="TypstCapUnavailableException"/>).</para>
 ///
 /// <para><b>Started from one long-lived thread.</b> <c>--die-with-parent</c> is Linux's parent-death signal, which
 /// fires when the <i>thread</i> that started the process ends, not the process. .NET starts a process on the calling
@@ -51,6 +57,21 @@ public sealed class TypstSandbox
         _config = config;
         _logger = logger;
         Limits = new TypstLimits(config);
+        _slice = new Lazy<Task>(PrepareSliceAsync);
+    }
+
+    private readonly Lazy<Task> _slice;
+
+    /// <summary>The slice every Typst scope of this instance goes in: <c>lilia-typst-&lt;instance&gt;.slice</c>.</summary>
+    public string SliceName => $"lilia-typst-{InstanceName(_config)}.slice";
+
+    /// <summary>The slice's own cap, set once (runtime only: gone at reboot, set again at the next start).</summary>
+    private async Task PrepareSliceAsync()
+    {
+        var output = await Lilia.Api.Services.UserSystemd.SystemctlAsync("set-property", "--runtime", SliceName,
+            $"MemoryMax={Limits.SliceMemoryMaxMb}M", "MemorySwapMax=0", "CPUWeight=50");
+        _logger.LogInformation("[TypstApp] Typst's scopes go in {Slice}: {Mb} MB together, CPU weight 50{Output}", SliceName,
+            Limits.SliceMemoryMaxMb, output.Length > 0 ? " (" + output.Trim() + ")" : "");
     }
 
     /// <summary>The Beta's limits (memory, pages, warm compilers, content), read from the same settings.</summary>
@@ -144,7 +165,7 @@ public sealed class TypstSandbox
     {
         var a = new List<string>
         {
-            "--user", "--scope", "--quiet", $"--unit={unit}",
+            "--user", "--scope", "--quiet", $"--unit={unit}", $"--slice={SliceName}",
             "-p", $"MemoryMax={Limits.MemoryMaxMb}M",
             "-p", "MemorySwapMax=0",
             "-p", $"CPUQuota={Limits.CpuQuotaPercent}%",
@@ -156,15 +177,27 @@ public sealed class TypstSandbox
     }
 
     /// <summary>Whether Typst runs capped here: <c>TypstApp:Cap</c> allows it and the user's systemd answers.</summary>
-    public async Task<bool> CapAvailableAsync() => Limits.CapWanted && await Lilia.Api.Services.UserSystemd.AvailableAsync();
+    public async Task<bool> CapAvailableAsync() => Limits.CapWanted && await SystemdAvailable();
+
+    /// <summary>Whether the user's systemd answers (<see cref="Lilia.Api.Services.UserSystemd.AvailableAsync"/>; a test can say it doesn't).</summary>
+    internal Func<Task<bool>> SystemdAvailable { get; set; } = Lilia.Api.Services.UserSystemd.AvailableAsync;
 
     /// <summary>
-    /// A new scope name for one Typst process (<c>lilia-typst-&lt;kind&gt;-&lt;guid&gt;</c>), or null when the cap isn't
-    /// available (logged once).
+    /// A new scope name for one Typst process (<c>lilia-typst-&lt;kind&gt;-&lt;guid&gt;</c>, its slice prepared), or null when
+    /// the cap isn't available (logged once). <see cref="TypstCapUnavailableException"/> when it isn't and the cap is required.
     /// </summary>
     public async Task<string?> NewScopeUnitAsync(string kind)
     {
-        if (await CapAvailableAsync()) return $"lilia-typst-{kind}-{Guid.NewGuid():N}";
+        if (await CapAvailableAsync())
+        {
+            await _slice.Value;
+            return $"lilia-typst-{kind}-{Guid.NewGuid():N}";
+        }
+        if (Limits.CapRequired)
+        {
+            _logger.LogError("[TypstApp] Typst refused: TypstApp:Cap=required and the user's systemd (systemd-run --user) isn't available");
+            throw new TypstCapUnavailableException();
+        }
         if (Limits.CapWanted && Interlocked.Exchange(ref _warnedUncapped, 1) == 0)
             _logger.LogWarning("[TypstApp] Typst runs without a memory cap: the user's systemd (systemd-run --user) isn't available");
         return null;
@@ -216,7 +249,15 @@ public sealed class TypstSandbox
             ct = Lilia.Engines.CompileSlots.With(ct);
             using var slot = await Lilia.Engines.CompileSlots.EnterTypstAsync(ct);
             var clock = Stopwatch.StartNew();
-            var unit = await NewScopeUnitAsync("once");
+            string? unit;
+            try
+            {
+                unit = await NewScopeUnitAsync("once");
+            }
+            catch (TypstCapUnavailableException ex)
+            {
+                return new TypstOnceResult(null, [], ex.Message, clock.ElapsedMilliseconds, TypstLimitCodes.CapUnavailable);
+            }
             var psi = Build(dir, ["compile", "--jobs", Limits.Jobs.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 "--diagnostic-format", "short", "--root", dir, "main.typ", $"out.{format}"], unit, timeout);
             using var proc = await StartAsync(psi);

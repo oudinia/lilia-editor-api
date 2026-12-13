@@ -64,7 +64,7 @@ public sealed class TypstDocumentStore
         var max = _limits.MaxDocumentsPerUser;
         var owned = await _db.Documents.AsNoTracking().CountAsync(d => d.OwnerId == userId && d.App == DocumentApps.Typst, ct);
         return owned < max ? null
-            : new TypstLimitError(TypstLimitCodes.DocumentLimit, $"You have {owned:N0} Typst documents, the Beta's limit is {max:N0}. Delete one to make another.", max);
+            : new TypstLimitError(TypstLimitCodes.DocumentLimit, $"You have reached the Beta's limit of {max:N0} Typst documents.", max);
     }
 
     /// <summary>Null when a block of <paramref name="sourceLength"/> characters can be added (blocks and characters within the limits).</summary>
@@ -77,9 +77,15 @@ public sealed class TypstDocumentStore
         return CharsError(await blocks.SumAsync(b => (long)b.Source.Length, ct) + sourceLength);
     }
 
-    /// <summary>Null when block <paramref name="blockId"/> may become <paramref name="sourceLength"/> characters long.</summary>
+    /// <summary>
+    /// Null when block <paramref name="blockId"/> may become <paramref name="sourceLength"/> characters long. An edit that
+    /// doesn't make the block longer is always allowed (one small read, no sum).
+    /// </summary>
     public async Task<TypstLimitError?> CheckEditAsync(Guid docId, Guid blockId, int sourceLength, CancellationToken ct = default)
     {
+        var current = await _db.TypstBlocks.AsNoTracking().Where(b => b.Id == blockId && b.DocumentId == docId)
+            .Select(b => (int?)b.Source.Length).FirstOrDefaultAsync(ct);
+        if (current is { } length && sourceLength <= length) return null;
         var others = await _db.TypstBlocks.AsNoTracking().Where(b => b.DocumentId == docId && b.Id != blockId)
             .SumAsync(b => (long)b.Source.Length, ct);
         return CharsError(others + sourceLength);
