@@ -177,6 +177,7 @@ public sealed class TypstDocumentStore
     public async Task<bool> DeleteBlockAsync(Guid docId, Guid blockId, CancellationToken ct = default)
     {
         LastStructureChange = null;
+        Structure = null;
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
         if (await LockStructureAsync(docId, ct) is not { } rev) return false;
         var n = await _db.TypstBlocks.Where(b => b.Id == blockId && b.DocumentId == docId).ExecuteDeleteAsync(ct);
@@ -185,6 +186,7 @@ public sealed class TypstDocumentStore
         await CommitStructureAsync(docId, rev + 1, ct);
         await tx.CommitAsync(ct);
         LastStructureChange = new TypstStructureChange(docId, "deleted", blockId, rev + 1, order, false);
+        Structure = new TypstStructureState(rev + 1, order);
         return true;
     }
 
@@ -193,6 +195,14 @@ public sealed class TypstDocumentStore
     /// viewers (<c>TypstStructureChanged</c>). Null before any, and after an add or move that changed nothing.
     /// </summary>
     public TypstStructureChange? LastStructureChange { get; private set; }
+
+    /// <summary>
+    /// The document's structure revision and order after this store's last add, move or delete that succeeded, a move
+    /// that changed nothing included (then the current ones, nothing bumped); null after one that failed. What the REST
+    /// answers carry (14 Dec 2026, review of web #835): for a change, the same revision and order as
+    /// <see cref="LastStructureChange"/>.
+    /// </summary>
+    public TypstStructureState? Structure { get; private set; }
 
     /// <summary>
     /// An add (<paramref name="adding"/> set) or a move, in one transaction under the document's lock (13 Dec 2026,
@@ -205,6 +215,7 @@ public sealed class TypstDocumentStore
     private async Task<TypstBlock?> PlaceInLockAsync(Guid docId, Guid blockId, Guid? afterBlockId, string change, TypstBlock? adding, CancellationToken ct)
     {
         LastStructureChange = null;
+        Structure = null;
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
         if (await LockStructureAsync(docId, ct) is not { } rev) return null;
         var blocks = await OrderedBlocksAsync(docId, ct);
@@ -212,7 +223,11 @@ public sealed class TypstDocumentStore
         if (block is null) return null;
         var plan = TypstBlockOrder.Place(blocks.Select(b => (b.Id, b.SortKey)).ToList(), blockId, afterBlockId);
         if (plan.Outcome == TypstStructureOutcome.NotFound) return null;
-        if (plan.Outcome == TypstStructureOutcome.Unchanged) return block;
+        if (plan.Outcome == TypstStructureOutcome.Unchanged)
+        {
+            Structure = new TypstStructureState(rev, plan.Order); // read under the lock: the order at this revision
+            return block;
+        }
 
         block.SortKey = plan.Keys[blockId];
         if (adding is not null)
@@ -238,6 +253,7 @@ public sealed class TypstDocumentStore
         await CommitStructureAsync(docId, rev + 1, ct);
         await tx.CommitAsync(ct);
         LastStructureChange = new TypstStructureChange(docId, change, blockId, rev + 1, plan.Order, plan.Rekeyed);
+        Structure = new TypstStructureState(rev + 1, plan.Order);
         return block;
     }
 

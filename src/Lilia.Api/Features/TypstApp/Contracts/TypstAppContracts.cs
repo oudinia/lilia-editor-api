@@ -25,6 +25,26 @@ public sealed record TypstDocumentListItem(Guid Id, string Title, DateTime Updat
 /// <summary>A block as the editor holds it. <c>sortKey</c> orders the blocks (byte order); the list comes ordered.</summary>
 public sealed record TypstBlockDto(Guid Id, string Kind, string Source, int Rev, string SortKey);
 
+/// <summary>
+/// The answer to an add (<c>POST …/blocks</c>) or a move (14 Dec 2026, review of web #835): the block as stored (the
+/// fields of <see cref="TypstBlockDto"/>), plus the document's <c>structureRev</c> and <c>order</c> after the change,
+/// the same values as the <c>TypstStructureChanged</c> the hub sends for it. The tab that made the change applies its
+/// answer like that event, so an answer that arrives before its own echo (or after newer events) is never guessed:
+/// ignored when <c>structureRev</c> is not above the revision the tab holds. A move that changed nothing answers the
+/// current revision and order (nothing bumped, no event).
+/// </summary>
+public sealed record TypstBlockPlaced(Guid Id, string Kind, string Source, int Rev, string SortKey, int StructureRev, IReadOnlyList<Guid> Order)
+{
+    public static TypstBlockPlaced From(TypstBlockDto b, int structureRev, IReadOnlyList<Guid> order) =>
+        new(b.Id, b.Kind, b.Source, b.Rev, b.SortKey, structureRev, order);
+}
+
+/// <summary>
+/// The answer to a delete (14 Dec 2026, review of web #835; 204 with no body before): the document's
+/// <c>structureRev</c> and <c>order</c> after it, as the hub's <c>TypstStructureChanged</c> for it.
+/// </summary>
+public sealed record TypstBlockDeleted(int StructureRev, IReadOnlyList<Guid> Order);
+
 public sealed record TypstDocumentDto(Guid Id, string Title, IReadOnlyList<TypstBlockDto> Blocks, int StructureRev = 0);
 
 /// <summary><c>afterBlockId</c> null or absent: the block goes first. <c>kind</c> absent: paragraph.</summary>

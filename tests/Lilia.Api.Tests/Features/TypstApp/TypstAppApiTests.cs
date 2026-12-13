@@ -136,7 +136,7 @@ public class TypstAppApiTests : IntegrationTestBase
         (await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks", new { afterBlockId = Guid.NewGuid() }))
             .StatusCode.Should().Be(HttpStatusCode.NotFound);
 
-        (await client.DeleteAsync($"/api/typst/documents/{id}/blocks/{eq.Id}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await client.DeleteAsync($"/api/typst/documents/{id}/blocks/{eq.Id}")).StatusCode.Should().Be(HttpStatusCode.OK, "200 with the structure since 14 Dec 2026");
         (await client.DeleteAsync($"/api/typst/documents/{id}/blocks/{eq.Id}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await client.GetFromJsonAsync<TypstDocumentDto>($"/api/typst/documents/{id}", Json))!.Blocks.Should().HaveCount(3);
         await using var db = CreateDbContext();
