@@ -13,6 +13,10 @@ public static class TypstAppRegistration
     {
         services.AddScoped<TypstDocumentStore>();
         services.AddSingleton<TypstSandbox>();
+        services.AddSingleton(sp => sp.GetRequiredService<TypstSandbox>().Limits);
+        // A block of up to TypstDocumentStore.MaxSourceBytes comes in one message (13 Dec 2026, the audit's B5: SignalR's
+        // default is 32 KB). Here rather than in Program.cs: AddSignalR adds its services once, whoever calls it first.
+        services.AddSignalR().AddHubOptions<Hubs.TypstHub>(o => o.MaximumReceiveMessageSize = Hubs.TypstHub.MaximumReceiveMessageSize);
         services.AddSingleton<TypstLiveWorker>();
         services.AddHostedService(sp => sp.GetRequiredService<TypstLiveWorker>());
         return services;

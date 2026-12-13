@@ -37,6 +37,7 @@ public sealed class TypstDocumentsController : ControllerBase
     public async Task<ActionResult<TypstDocumentCreated>> Create([FromBody] CreateTypstDocumentRequest? body, CancellationToken ct)
     {
         if (UserId() is not { } userId) return Unauthorized();
+        if (await _store.CheckNewDocumentAsync(userId, ct) is { } limit) return Limit(limit);
         var id = await _store.CreateAsync(userId, body?.Title, Lilia.Api.Services.TypstCompileService.ExpectedVersion, ct);
         return CreatedAtAction(nameof(Get), new { id }, new TypstDocumentCreated(id));
     }
@@ -63,8 +64,9 @@ public sealed class TypstDocumentsController : ControllerBase
         if (!TypstDocumentStore.Kinds.Contains(kind))
             return BadRequest(new { error = $"kind must be one of: {string.Join(", ", TypstDocumentStore.Kinds)}" });
         var source = body.Source ?? "";
-        if (source.Length > TypstDocumentStore.MaxSourceLength)
-            return BadRequest(new { error = $"a block holds at most {TypstDocumentStore.MaxSourceLength} characters" });
+        if (TypstDocumentStore.SourceTooLong(source))
+            return BadRequest(new { code = TypstLimitCodes.BlockTooLong, error = TypstDocumentStore.SourceTooLongMessage, limit = TypstDocumentStore.MaxSourceLength });
+        if (await _store.CheckNewBlockAsync(id, source.Length, ct) is { } limit) return Limit(limit);
         var block = await _store.AddBlockAsync(id, body.AfterBlockId, kind, source, UserId()!, ct);
         if (block is null) return NotFound(new { error = "afterBlockId is not a block of this document" });
         _worker.RequestCompile(id, null);
@@ -102,6 +104,7 @@ public sealed class TypstDocumentsController : ControllerBase
         if (result.Output is null)
             return UnprocessableEntity(new
             {
+                code = result.Code,
                 error = result.Failure,
                 diagnostics = TypstWatchOutput.Place(result.Diagnostics, joined.Map),
             });
@@ -116,6 +119,10 @@ public sealed class TypstDocumentsController : ControllerBase
         if (await _store.JoinAsync(id, ct) is not { } joined) return NotFound();
         return File(new UTF8Encoding(false).GetBytes(joined.Map.Text), "text/plain; charset=utf-8", FileName(joined.Title, "typ"));
     }
+
+    /// <summary>A Beta limit (13 Dec 2026): 422 with its code, the sentence to show and the limit.</summary>
+    private UnprocessableEntityObjectResult Limit(TypstLimitError limit) =>
+        UnprocessableEntity(new { code = limit.Code, error = limit.Message, limit = limit.Limit });
 
     /// <summary>401 without a user, 404 for no such Typst document, 403 without the right; null when allowed.</summary>
     private async Task<ActionResult?> Denied(Guid id, string permission, CancellationToken ct)

@@ -29,15 +29,67 @@ public sealed class TypstDocumentStore
     /// <summary>A block's source is refused above this (characters).</summary>
     public const int MaxSourceLength = 200_000;
 
+    /// <summary>
+    /// …and above this in UTF-8 (13 Dec 2026, the audit's B5): 200 KB, so a block that passes always fits in one hub
+    /// message (<see cref="Lilia.Api.Features.TypstApp.Hubs.TypstHub.MaximumReceiveMessageSize"/>, 256 KB) with room for the envelope and JSON's
+    /// escapes. 200,000 ASCII characters are 195 KB; text in another script reaches the bytes first.
+    /// </summary>
+    public const int MaxSourceBytes = 200 * 1024;
+
+    /// <summary>Whether a block's source is over <see cref="MaxSourceLength"/> characters or <see cref="MaxSourceBytes"/> bytes.</summary>
+    public static bool SourceTooLong(string source) =>
+        source.Length > MaxSourceLength || (source.Length > MaxSourceBytes / 3 && Encoding.UTF8.GetByteCount(source) > MaxSourceBytes);
+
+    /// <summary>The sentence for a block over <see cref="SourceTooLong"/>.</summary>
+    public static string SourceTooLongMessage => $"A block holds at most {MaxSourceLength:N0} characters ({MaxSourceBytes / 1024} KB).";
+
     private readonly LiliaDbContext _db;
     private readonly IDocumentAccess _access;
     private readonly ISharingDirectory _sharing;
+    private readonly TypstLimits _limits;
 
-    public TypstDocumentStore(LiliaDbContext db, IDocumentAccess access, ISharingDirectory sharing)
+    public TypstDocumentStore(LiliaDbContext db, IDocumentAccess access, ISharingDirectory sharing, TypstLimits limits)
     {
         _db = db;
         _access = access;
         _sharing = sharing;
+        _limits = limits;
+    }
+
+    // ---- the Beta's content limits (13 Dec 2026, the audit's B3) ----------------------------------------------------
+
+    /// <summary>Null when <paramref name="userId"/> may make one more Typst document (owns fewer than <see cref="TypstLimits.MaxDocumentsPerUser"/>).</summary>
+    public async Task<TypstLimitError?> CheckNewDocumentAsync(string userId, CancellationToken ct = default)
+    {
+        var max = _limits.MaxDocumentsPerUser;
+        var owned = await _db.Documents.AsNoTracking().CountAsync(d => d.OwnerId == userId && d.App == DocumentApps.Typst, ct);
+        return owned < max ? null
+            : new TypstLimitError(TypstLimitCodes.DocumentLimit, $"You have {owned:N0} Typst documents, the Beta's limit is {max:N0}. Delete one to make another.", max);
+    }
+
+    /// <summary>Null when a block of <paramref name="sourceLength"/> characters can be added (blocks and characters within the limits).</summary>
+    public async Task<TypstLimitError?> CheckNewBlockAsync(Guid docId, int sourceLength, CancellationToken ct = default)
+    {
+        var blocks = _db.TypstBlocks.AsNoTracking().Where(b => b.DocumentId == docId);
+        var max = _limits.MaxBlocksPerDocument;
+        if (await blocks.CountAsync(ct) >= max)
+            return new TypstLimitError(TypstLimitCodes.BlockLimit, $"This document has the Beta's limit of {max:N0} blocks.", max);
+        return CharsError(await blocks.SumAsync(b => (long)b.Source.Length, ct) + sourceLength);
+    }
+
+    /// <summary>Null when block <paramref name="blockId"/> may become <paramref name="sourceLength"/> characters long.</summary>
+    public async Task<TypstLimitError?> CheckEditAsync(Guid docId, Guid blockId, int sourceLength, CancellationToken ct = default)
+    {
+        var others = await _db.TypstBlocks.AsNoTracking().Where(b => b.DocumentId == docId && b.Id != blockId)
+            .SumAsync(b => (long)b.Source.Length, ct);
+        return CharsError(others + sourceLength);
+    }
+
+    private TypstLimitError? CharsError(long total)
+    {
+        var max = _limits.MaxDocumentChars;
+        return total <= max ? null
+            : new TypstLimitError(TypstLimitCodes.DocumentTooLong, $"This change would take the document over the Beta's limit of {max:N0} characters.", max);
     }
 
     public static string Hash(string source) =>
