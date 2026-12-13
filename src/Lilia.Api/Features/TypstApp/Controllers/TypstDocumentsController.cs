@@ -71,6 +71,18 @@ public sealed class TypstDocumentsController : ControllerBase
         return Ok(block);
     }
 
+    /// <summary>The block after <c>afterBlockId</c> (null: first), its Typst unchanged (13 Dec 2026, blocks reordered).</summary>
+    [HttpPost("{id:guid}/blocks/{blockId:guid}/move")]
+    public async Task<ActionResult<TypstBlockDto>> MoveBlock(Guid id, Guid blockId, [FromBody] MoveTypstBlockRequest body, CancellationToken ct)
+    {
+        if (await Denied(id, Permissions.Write, ct) is { } no) return no;
+        if (body.AfterBlockId == blockId) return BadRequest(new { error = "a block can't go after itself" });
+        var block = await _store.MoveBlockAsync(id, blockId, body.AfterBlockId, ct);
+        if (block is null) return NotFound(new { error = "the block or afterBlockId is not a block of this document" });
+        _worker.RequestCompile(id, null);
+        return Ok(block);
+    }
+
     [HttpDelete("{id:guid}/blocks/{blockId:guid}")]
     public async Task<ActionResult> DeleteBlock(Guid id, Guid blockId, CancellationToken ct)
     {

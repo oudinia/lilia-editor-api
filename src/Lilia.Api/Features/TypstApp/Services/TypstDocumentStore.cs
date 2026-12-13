@@ -98,32 +98,58 @@ public sealed class TypstDocumentStore
     public async Task<TypstBlockDto?> AddBlockAsync(Guid docId, Guid? afterBlockId, string kind, string source, string userId, CancellationToken ct = default)
     {
         var keys = (await OrderedBlocksAsync(docId, ct)).Select(b => (b.Id, b.SortKey)).ToList();
-        string? before, after;
-        if (afterBlockId is { } a)
-        {
-            var i = keys.FindIndex(k => k.Id == a);
-            if (i < 0) return null;
-            before = keys[i].SortKey;
-            after = i + 1 < keys.Count ? keys[i + 1].SortKey : null;
-            // Two blocks that were given the same key (two inserts at once): go after both.
-            while (after is not null && string.CompareOrdinal(after, before) <= 0)
-            {
-                i++;
-                before = keys[i].SortKey;
-                after = i + 1 < keys.Count ? keys[i + 1].SortKey : null;
-            }
-        }
-        else
-        {
-            // No block named: the new block goes first (what the web half sends for "insert at the top").
-            before = null;
-            after = keys.Count > 0 ? keys[0].SortKey : null;
-        }
+        var (found, before, after) = Place(keys, afterBlockId);
+        if (!found) return null;
         var block = NewBlock(docId, FractionalKey.Between(before, after), kind, source, userId, DateTime.UtcNow);
         _db.TypstBlocks.Add(block);
         await _db.SaveChangesAsync(ct);
         await TouchAsync(docId, structure: true, ct);
         return ToDto(block);
+    }
+
+    /// <summary>
+    /// The block moved after <paramref name="afterBlockId"/> (null: first), 13 Dec 2026 (Zayd: blocks reordered in flow
+    /// and blocks modes). Only its key changes: its source and rev stay as they are, so the Typst is moved as written and
+    /// an edit in flight still lands. Already there: unchanged. Null when either block isn't in the document.
+    /// </summary>
+    public async Task<TypstBlockDto?> MoveBlockAsync(Guid docId, Guid blockId, Guid? afterBlockId, CancellationToken ct = default)
+    {
+        var blocks = await OrderedBlocksAsync(docId, ct);
+        var at = blocks.FindIndex(b => b.Id == blockId);
+        if (at < 0) return null;
+        var moving = blocks[at];
+        var rest = blocks.Where(b => b.Id != blockId).Select(b => (b.Id, b.SortKey)).ToList();
+        var (found, before, after) = Place(rest, afterBlockId);
+        if (!found) return null;
+        var wanted = afterBlockId is { } a ? rest.FindIndex(k => k.Id == a) + 1 : 0;
+        if (wanted == at) return ToDto(moving);
+        var key = FractionalKey.Between(before, after);
+        var n = await _db.TypstBlocks.Where(b => b.Id == blockId && b.DocumentId == docId)
+            .ExecuteUpdateAsync(s => s.SetProperty(b => b.SortKey, key), ct);
+        if (n == 0) return null;
+        await TouchAsync(docId, structure: true, ct);
+        moving.SortKey = key;
+        return ToDto(moving);
+    }
+
+    /// <summary>The keys a block after <paramref name="afterBlockId"/> (null: first) goes between; not found when that block isn't there.</summary>
+    private static (bool Found, string? Before, string? After) Place(List<(Guid Id, string SortKey)> keys, Guid? afterBlockId)
+    {
+        if (afterBlockId is not { } a)
+            // No block named: first (what the web half sends for "insert at the top").
+            return (true, null, keys.Count > 0 ? keys[0].SortKey : null);
+        var i = keys.FindIndex(k => k.Id == a);
+        if (i < 0) return (false, null, null);
+        var before = keys[i].SortKey;
+        var after = i + 1 < keys.Count ? keys[i + 1].SortKey : null;
+        // Two blocks that were given the same key (two inserts at once): go after both.
+        while (after is not null && string.CompareOrdinal(after, before) <= 0)
+        {
+            i++;
+            before = keys[i].SortKey;
+            after = i + 1 < keys.Count ? keys[i + 1].SortKey : null;
+        }
+        return (true, before, after);
     }
 
     public async Task<bool> DeleteBlockAsync(Guid docId, Guid blockId, CancellationToken ct = default)

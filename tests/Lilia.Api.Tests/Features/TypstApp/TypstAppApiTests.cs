@@ -45,6 +45,7 @@ public class TypstAppApiTests : IntegrationTestBase
         (await client.GetAsync($"/api/typst/documents/{id}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks", new { kind = "paragraph" })).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await client.DeleteAsync($"/api/typst/documents/{id}/blocks/{Guid.NewGuid()}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks/{Guid.NewGuid()}/move", new { afterBlockId = (Guid?)null })).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await client.GetAsync($"/api/typst/documents/{id}/pdf")).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await client.GetAsync($"/api/typst/documents/{id}/typ")).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await client.PostAsync("/hubs/typst/negotiate?negotiateVersion=1", null)).StatusCode.Should().Be(HttpStatusCode.NotFound);
@@ -142,6 +143,56 @@ public class TypstAppApiTests : IntegrationTestBase
         (await db.TypstDocuments.SingleAsync(t => t.DocumentId == id)).StructureRev.Should().Be(3, "two inserts and a delete");
     }
 
+    // 13 Dec 2026 (Zayd: reorder in flow and blocks modes): a move changes the order and nothing else.
+    [Fact]
+    public async Task A_move_changes_only_the_order_and_the_typst_is_moved_as_written()
+    {
+        await SeedUserAsync("typst_mover");
+        await using var on = On();
+        using var client = As(on, "typst_mover");
+        var id = (await (await client.PostAsJsonAsync("/api/typst/documents", new { title = "T" }))
+            .Content.ReadFromJsonAsync<TypstDocumentCreated>(Json))!.Id;
+        var start = (await client.GetFromJsonAsync<TypstDocumentDto>($"/api/typst/documents/{id}", Json))!.Blocks;
+        var odd = (await (await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks",
+            new { afterBlockId = start[1].Id, kind = "code", source = "#let f(x) = { x + 1 }\n#f(2)  // as written" }))
+            .Content.ReadFromJsonAsync<TypstBlockDto>(Json))!;
+        Task<List<Guid>> Order() => client.GetFromJsonAsync<TypstDocumentDto>($"/api/typst/documents/{id}", Json)
+            .ContinueWith(t => t.Result!.Blocks.Select(b => b.Id).ToList());
+        Task<HttpResponseMessage> Move(Guid block, Guid? after) =>
+            client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks/{block}/move", new { afterBlockId = after });
+
+        // To the top, then down between the two others, then last.
+        var top = await Move(odd.Id, null);
+        top.StatusCode.Should().Be(HttpStatusCode.OK);
+        var moved = (await top.Content.ReadFromJsonAsync<TypstBlockDto>(Json))!;
+        moved.Source.Should().Be(odd.Source);
+        moved.Rev.Should().Be(odd.Rev, "a move is not an edit");
+        (await Order()).Should().Equal(odd.Id, start[0].Id, start[1].Id);
+        (await Move(odd.Id, start[0].Id)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await Order()).Should().Equal(start[0].Id, odd.Id, start[1].Id);
+        (await Move(odd.Id, start[1].Id)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await Order()).Should().Equal(start[0].Id, start[1].Id, odd.Id);
+
+        // Already there: nothing changes, not even the structure's revision.
+        int Structure() { using var db = CreateDbContext(); return db.TypstDocuments.Single(t => t.DocumentId == id).StructureRev; }
+        var before = Structure();
+        (await Move(odd.Id, start[1].Id)).StatusCode.Should().Be(HttpStatusCode.OK);
+        Structure().Should().Be(before);
+
+        // The .typ is the same blocks, byte for byte, in the new order.
+        (await Move(start[0].Id, start[1].Id)).StatusCode.Should().Be(HttpStatusCode.OK);
+        var typ = await client.GetStringAsync($"/api/typst/documents/{id}/typ");
+        typ.Should().Be($"{TypstDocumentStore.DefaultSetup}\n\n{start[1].Source}\n\n= T\n\n{odd.Source}\n");
+
+        // Its revision is untouched, so an edit sent on it still lands.
+        await using (var db = CreateDbContext())
+            (await db.TypstBlocks.SingleAsync(b => b.Id == odd.Id)).Rev.Should().Be(odd.Rev);
+
+        (await Move(odd.Id, odd.Id)).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await Move(odd.Id, Guid.NewGuid())).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await Move(Guid.NewGuid(), null)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
     [Fact]
     public async Task Someone_without_rights_is_refused_and_nobody_sees_anothers_list()
     {
@@ -156,6 +207,8 @@ public class TypstAppApiTests : IntegrationTestBase
         (await mallory.GetAsync($"/api/typst/documents/{id}")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         (await mallory.GetAsync($"/api/typst/documents/{id}/typ")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         (await mallory.PostAsJsonAsync($"/api/typst/documents/{id}/blocks", new { source = "x" })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        var first = (await alice.GetFromJsonAsync<TypstDocumentDto>($"/api/typst/documents/{id}", Json))!.Blocks[0].Id;
+        (await mallory.PostAsJsonAsync($"/api/typst/documents/{id}/blocks/{first}/move", new { afterBlockId = (Guid?)null })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         (await mallory.GetFromJsonAsync<List<TypstDocumentListItem>>("/api/typst/documents", Json)).Should().BeEmpty();
     }
 
