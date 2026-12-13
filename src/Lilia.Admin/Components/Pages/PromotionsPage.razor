@@ -1,0 +1,118 @@
+@page "/promotions"
+@inject AdminPromotions Promotions
+@inject AuthenticationStateProvider Auth
+
+<PageTitle>Promotions · Lilia admin</PageTitle>
+<h1>Promotions</h1>
+<p class="lede">
+    The 12-month Pro pass costs €89. Inside a window below it costs the promotion price (€49, set with its Stripe price on the
+    server) to the window's first buyers who never held a pass; their first year has the window's Ask Lilia credits a month.
+    Days are UTC: a window opens at 00:00 on its first day and closes at 24:00 on its last. The app shows the promotion and its
+    last day while a window is open and seats are left. There is no window until one is added here.
+</p>
+
+@if (result is not null)
+{
+    <p class="@(result.Ok ? "ok" : "warn")" role="status" data-testid="admin-promotion-result">@result.Message</p>
+}
+
+<section class="actions" data-testid="admin-promotion-form">
+    <h2>@(editing is null ? "Add a window" : "Change the window")</h2>
+    <label class="reason">Reason, kept with the action
+        <input @bind="reason" @bind:event="oninput" placeholder="e.g. the owner: Christmas window" data-testid="admin-promotion-reason" />
+    </label>
+    <div class="action-row">
+        <span>Name</span>
+        <input @bind="name" placeholder="Christmas 2026" data-testid="admin-promotion-name" />
+    </div>
+    <div class="action-row">
+        <span>First day</span>
+        <input type="date" @bind="firstDay" data-testid="admin-promotion-first-day" />
+        <span>Last day</span>
+        <input type="date" @bind="lastDay" data-testid="admin-promotion-last-day" />
+    </div>
+    <div class="action-row">
+        <span>Seats</span>
+        <input type="number" min="0" max="@AdminPromotions.MaxSeats" @bind="seats" data-testid="admin-promotion-seats" />
+        <span>Ask Lilia credits a month</span>
+        <input type="number" min="0" max="@AdminPromotions.MaxCredits" @bind="credits" data-testid="admin-promotion-credits" />
+    </div>
+    <div class="action-row">
+        <ActionButton Key="save" Label="@(editing is null ? "Add" : "Save")"
+                      Confirm="@($"{(editing is null ? "Add" : "Save")} {name}: {firstDay:d MMM yyyy} to {lastDay:d MMM yyyy}, {seats} seats?")"
+                      Pending="@pending" OnArm="Arm" OnRun="Save" />
+        @if (editing is not null)
+        {
+            <button @onclick="New" data-testid="admin-promotion-new">Add another instead</button>
+        }
+    </div>
+</section>
+
+<h2>Windows</h2>
+@if (rows is null) { <p class="muted">Loading…</p> }
+else if (rows.Count == 0) { <p class="muted" data-testid="admin-promotions-empty">No window: the pass sells at its regular price.</p> }
+else
+{
+    <table class="cards" data-testid="admin-promotions">
+        <thead><tr><th>Name</th><th>First day</th><th>Last day</th><th>State</th><th>Seats</th><th>Paid</th><th>Held</th><th>Credits a month</th><th></th></tr></thead>
+        <tbody>
+            @foreach (var w in rows)
+            {
+                <tr data-testid="admin-promotion-row" data-state="@w.State">
+                    <td data-label="Name">@w.Name</td>
+                    <td data-label="First day">@w.FirstDay.ToString("d MMM yyyy")</td>
+                    <td data-label="Last day">@w.LastDay.ToString("d MMM yyyy")</td>
+                    <td data-label="State"><span class="chip">@w.State</span></td>
+                    <td data-label="Seats" class="num">@w.Seats</td>
+                    <td data-label="Paid" class="num">@w.Paid</td>
+                    <td data-label="Held" class="num">@w.Held</td>
+                    <td data-label="Credits a month" class="num">@w.AiCreditsPerMonth</td>
+                    <td>
+                        @if (w.State != "ended")
+                        {
+                            <button @onclick="() => Edit(w)" data-testid="admin-promotion-edit">Change</button>
+                            <ActionButton Key="@($"end-{w.Id}")" Label="End now" Confirm="@($"End {w.Name} now? The regular price shows at once.")"
+                                          Pending="@pending" OnArm="Arm" OnRun="() => End(w.Id)" Danger="true" />
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private IReadOnlyList<PromotionRow>? rows;
+    private Guid? editing;
+    private string? name, reason, pending;
+    private DateOnly firstDay = DateOnly.FromDateTime(DateTime.UtcNow), lastDay = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(14));
+    private int seats = 100, credits = 400;
+    private ActionResult? result;
+
+    protected override async Task OnInitializedAsync() => rows = await Promotions.ListAsync();
+
+    private void Arm(string key) { pending = key; result = null; }
+
+    private async Task<string> Admin() => (await Auth.GetAuthenticationStateAsync()).User.FindFirst("email")?.Value ?? "unknown";
+
+    private void Edit(PromotionRow w)
+    {
+        (editing, name, firstDay, lastDay, seats, credits) = (w.Id, w.Name, w.FirstDay, w.LastDay, w.Seats, w.AiCreditsPerMonth);
+        result = null; pending = null;
+    }
+
+    private void New()
+    {
+        editing = null; name = null; seats = 100; credits = 400;
+        firstDay = DateOnly.FromDateTime(DateTime.UtcNow); lastDay = firstDay.AddDays(14);
+    }
+
+    private async Task Done(ActionResult r)
+    {
+        result = r; pending = null;
+        if (r.Ok) { reason = null; rows = await Promotions.ListAsync(); New(); }
+    }
+
+    private async Task Save() => await Done(await Promotions.SaveAsync(await Admin(), editing, name, firstDay, lastDay, seats, credits, reason));
+    private async Task End(Guid id) => await Done(await Promotions.EndNowAsync(await Admin(), id, reason));
+}

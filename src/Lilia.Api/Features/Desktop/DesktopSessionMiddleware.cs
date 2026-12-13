@@ -119,6 +119,7 @@ public static class DesktopBoundary
         "/api/billing/checkout",
         "/api/billing/packs/checkout",
         "/api/billing/ask-packs/checkout",
+        "/api/billing/pass/checkout",
         "/api/billing/ask-packs/purchase",
         "/api/billing/portal",
         "/api/billing/webhook",

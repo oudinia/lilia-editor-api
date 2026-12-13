@@ -466,6 +466,7 @@ public class DesktopSignInTests : IntegrationTestBase
         "GET /api/billing/plans",
         "GET /api/billing/packs",
         "GET /api/billing/ask-packs",
+        "GET /api/billing/pass",
         "POST /api/desktop/token",
         "POST /api/desktop/sign-out",
         "GET /api/auth/me",

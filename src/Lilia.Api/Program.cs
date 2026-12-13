@@ -685,6 +685,12 @@ builder.Services.AddScoped<OperationPacks>();
 builder.Services.AddScoped<AccountExportService>();
 builder.Services.AddScoped<IBillingService, BillingService>();
 builder.Services.AddSingleton<IStripeSessionReader, StripeSessionReader>();
+// Pro for 12 months, paid once (12 Dec 2026): the passes, their promotion seats, and the hourly end of expired ones.
+builder.Services.AddScoped<ProPasses>();
+builder.Services.AddSingleton<IStripeCheckout, StripeCheckout>();
+builder.Services.AddSingleton<IStripeSubscriptions, StripeSubscriptions>();
+if (!builder.Environment.IsEnvironment("Testing"))
+    builder.Services.AddHostedService<PassExpiryBackgroundService>();
 builder.Services.AddScoped<Lilia.Import.Services.ILatexProjectExtractor, Lilia.Import.Services.LatexProjectExtractor>();
 builder.Services.AddSingleton<IAssetOptimizer, AssetOptimizerService>();
 builder.Services.AddScoped<IDocumentSizeService, DocumentSizeService>();

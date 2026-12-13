@@ -10,6 +10,8 @@ namespace Lilia.Core.Entities;
 ///   - ExternalRef holds the provider's subscription id for reconciliation.
 ///   - CancelAtPeriodEnd is set when the user cancels but still has
 ///     access through the current period.
+///   - EndsAt, on an active row, is the moment the plan stops (12 Dec 2026): a 12-month Pro pass (ExternalRef = its
+///     Checkout session, cs_…) ends there and the account is back on Free, its documents kept.
 /// </summary>
 public class UserPlan
 {
@@ -29,6 +31,13 @@ public class UserPlan
     public string? ExternalRef { get; set; }   // e.g. Stripe sub_123
 
     public bool CancelAtPeriodEnd { get; set; }
+
+    /// <summary>
+    /// This account's Ask Lilia credits a month in place of the plan's (12 Dec 2026: the €49 promotion's first year has
+    /// 400 where Pro has 500), until <see cref="AiCreditsUntil"/>. Null: the plan's own. Everything else is the plan's.
+    /// </summary>
+    public int? AiCreditsPerMonth { get; set; }
+    public DateTime? AiCreditsUntil { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

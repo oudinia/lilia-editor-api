@@ -25,6 +25,8 @@ public class UserPlanConfiguration : IEntityTypeConfiguration<UserPlan>
         builder.Property(up => up.CurrentPeriodEnd).HasColumnName("current_period_end");
         builder.Property(up => up.ExternalRef).HasColumnName("external_ref").HasMaxLength(120);
         builder.Property(up => up.CancelAtPeriodEnd).HasColumnName("cancel_at_period_end").HasDefaultValue(false);
+        builder.Property(up => up.AiCreditsPerMonth).HasColumnName("ai_credits_per_month");
+        builder.Property(up => up.AiCreditsUntil).HasColumnName("ai_credits_until");
         builder.Property(up => up.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("NOW()");
         builder.Property(up => up.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("NOW()");
 

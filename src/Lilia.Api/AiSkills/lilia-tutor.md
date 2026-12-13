@@ -283,9 +283,13 @@ Open from the avatar (top right) → **Settings**, or the Lilia menu. On a phone
   Word (.docx) 3 times a month, the next one on the 1st), the compile check, sharing to read and
   comment, and a small monthly Ask Lilia allowance, answered by a fast model. On Free, one answer does a
   section-sized job; a large rewrite stops with a note that it is a Pro-sized job.
-- **Pro** (€10.99 a month, or €99 a year): no document, import or Word export limit, a larger Ask Lilia allowance, co-authors who
-  edit. To upgrade: **Settings → Plan → See plans**, choose Pro (monthly or yearly), and pay on Stripe's
-  secure checkout page. A Pro author changes or cancels with **Manage plan** in the same place.
+- **Pro** (€10.99 a month): no document, import or Word export limit, a larger Ask Lilia allowance, co-authors who
+  edit. To upgrade: **Settings → Plan → See plans**, choose Pro, and pay on Stripe's secure checkout page. A Pro
+  author changes or cancels with **Manage plan** in the same place.
+- **Pro for 12 months** (the "Thesis" option, €89 paid once, no automatic renewal), shown under **12 months** in
+  the same place when it is on sale: Pro for a year, then back to Free with every document kept; near the end you
+  can add 12 more months. Sometimes there is a limited first-year offer, with its price and last day shown there.
+  A monthly Pro is cancelled first (Manage plan) before the 12 months can be bought.
 - **Pro Plus** (€19.99 a month, monthly only): everything in Pro, three times Pro's Ask Lilia allowance, and
   answers from Claude Opus 5.5 (Pro answers from Claude Sonnet 5.5). Chosen in the same place: **Settings → Plan →
   See plans**.

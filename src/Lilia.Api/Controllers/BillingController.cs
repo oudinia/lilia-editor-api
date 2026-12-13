@@ -21,6 +21,8 @@ namespace Lilia.Api.Controllers;
 //    GET  /api/billing/ask-packs — the author's bought Ask Lilia credits, pack by pack, and the two packs on sale (auth)
 //    POST /api/billing/ask-packs/checkout — start a Checkout for one credit pack (auth)
 //    GET  /api/billing/ask-packs/purchase?session= — a pack purchase after paying: credited yet? (auth, the buyer only)
+//    GET  /api/billing/pass      — Pro for 12 months, paid once: its price now, a promotion's, yours (anon or auth)
+//    POST /api/billing/pass/checkout — start a Checkout for the 12-month pass (auth)
 //    POST /api/billing/webhook   — Stripe subscription webhook (anon,
 //                                  authenticated by the Stripe signature)
 // =====================================================================
@@ -73,9 +75,11 @@ public class BillingController : ControllerBase
         // monthly credits while Connector:MonthlyCredits is on, else the daily actions.
         var monthly = config.GetValue("Connector:MonthlyCredits", false);
         var hidden = monthly ? Lilia.Api.Mcp.ConnectorAllowance.CapKey : Lilia.Api.Mcp.ConnectorCredits.CapKey;
+        // Pro's year is the 12-month pass, paid once (the owner, 12 Dec 2026; GET /api/billing/pass), not a yearly price.
         var plans = rows.Select(p => new
         {
-            p.id, p.slug, p.displayName, p.monthlyPrice, p.yearlyPrice,
+            p.id, p.slug, p.displayName, p.monthlyPrice,
+            yearlyPrice = p.slug == "pro" ? null : p.yearlyPrice,
             caps = WithoutKey(p.caps, hidden),
             p.features,
         }).ToList();
@@ -139,6 +143,63 @@ public class BillingController : ControllerBase
             var url = await _billing.CreateCheckoutSessionAsync(
                 userId, req.PlanSlug, req.Interval ?? "month", ct);
             return Ok(new { url });
+        }
+        catch (BillingConflictException ex)
+        {
+            return Conflict(new { error = ex.Code, message = ex.Message });
+        }
+        catch (BillingException ex)
+        {
+            return StatusCode(503, new { error = "billing_unavailable", message = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Pro for 12 months, one payment, no automatic renewal (the owner, 12 Dec 2026), for the plans dialog and Settings →
+    /// Plan: what it costs now (<c>priceCents</c>: the promotion's price when a window is open, a seat is left and this
+    /// account never held a pass; else the regular price), the open <c>promotion</c> with its last day (null without
+    /// one), and, signed in, <c>current</c>: the end of the Pro months this account holds from passes. <c>blockedBy</c>
+    /// "subscription": an automatically renewing plan is active; cancel it first. <c>onSale</c> is false until the
+    /// pass's Stripe price is configured. No seat counts: the app shows a price and a date, never how many are left.
+    /// </summary>
+    [HttpGet("pass")]
+    [AllowAnonymous]
+    public async Task<IActionResult> Pass([FromServices] ProPasses passes, [FromServices] Microsoft.Extensions.Options.IOptions<StripeOptions> stripe,
+        CancellationToken ct)
+    {
+        // Dollars for the United States, euros elsewhere (13 Dec 2026): the same rule the checkout uses.
+        var quote = await passes.QuoteAsync(GetUserId(), DateTime.UtcNow, ct, ProPassCurrency.For(Request, stripe.Value.ProPass));
+        Response.Headers.CacheControl = "private, no-store";
+        Response.Headers.Vary = "CF-IPCountry";
+        return Ok(new
+        {
+            onSale = quote.OnSale,
+            months = quote.Months,
+            currency = quote.Currency,
+            regularCents = quote.RegularCents,
+            priceCents = quote.PriceCents,
+            promotion = quote.Promotion is { } p
+                ? new { name = p.Name, priceCents = p.PriceCents, endsAt = p.EndsAt, lastDay = p.LastDay.ToString("yyyy-MM-dd") }
+                : null,
+            current = quote.CurrentEndsAt is { } end ? new { endsAt = end } : null,
+            blockedBy = quote.BlockedBy,
+        });
+    }
+
+    /// <summary>Start a Stripe Checkout for the 12-month Pro pass, at the price <c>GET /api/billing/pass</c> showed.</summary>
+    [HttpPost("pass/checkout")]
+    [Authorize]
+    public async Task<IActionResult> PassCheckout([FromServices] Microsoft.Extensions.Options.IOptions<StripeOptions> stripe, CancellationToken ct)
+    {
+        var userId = GetUserId();
+        if (string.IsNullOrEmpty(userId)) return Unauthorized();
+        try
+        {
+            return Ok(new { url = await _billing.CreateProPassCheckoutAsync(userId, ct, ProPassCurrency.For(Request, stripe.Value.ProPass)) });
+        }
+        catch (BillingConflictException ex)
+        {
+            return Conflict(new { error = ex.Code, message = ex.Message });
         }
         catch (BillingException ex)
         {

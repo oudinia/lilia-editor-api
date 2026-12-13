@@ -138,10 +138,14 @@ public class EntitlementService : IEntitlementService
                     Status: "active", CurrentPeriodEnd: null, CancelAtPeriodEnd: false);
         }
 
+        // A 12-month pass (12 Dec 2026) past its end is over at that minute, before the hourly sweep marks it. Only a pass
+        // (ExternalRef cs_…): every other row ends when its own source says so, as before (review of #822).
+        var now = DateTime.UtcNow;
         var userPlan = await _context.UserPlans
             .AsNoTracking()
             .Include(up => up.Plan)
-            .Where(up => up.UserId == userId && up.Status == "active")
+            .Where(up => up.UserId == userId && up.Status == "active"
+                && (up.EndsAt == null || up.EndsAt > now || up.ExternalRef == null || !up.ExternalRef.StartsWith("cs_")))
             .OrderByDescending(up => up.StartedAt)
             .FirstOrDefaultAsync(ct);
 
@@ -159,10 +163,27 @@ public class EntitlementService : IEntitlementService
                 Status: "active", CurrentPeriodEnd: null, CancelAtPeriodEnd: false);
         }
 
+        // The €49 promotion's year (12 Dec 2026): its own Ask Lilia credits a month in place of the plan's, until that
+        // year ends; every reader of the caps (the quota, the meter, the charge) sees the same number.
+        var caps = userPlan.Plan.Caps.RootElement;
+        var promotion = userPlan.AiCreditsPerMonth is not null && (userPlan.AiCreditsUntil is null || userPlan.AiCreditsUntil > now);
+        if (promotion) caps = WithCap(caps, "aiCreditsPerMonth", userPlan.AiCreditsPerMonth!.Value);
         return new ActivePlanDto(
             userPlan.Plan.Id, userPlan.Plan.Slug, userPlan.Plan.DisplayName,
-            userPlan.Plan.Caps.RootElement, userPlan.Plan.Features.RootElement,
-            userPlan.Status, userPlan.CurrentPeriodEnd, userPlan.CancelAtPeriodEnd);
+            caps, userPlan.Plan.Features.RootElement,
+            userPlan.Status, userPlan.CurrentPeriodEnd, userPlan.CancelAtPeriodEnd,
+            EndsAt: userPlan.EndsAt, Pass: ProPasses.IsPass(userPlan), Promotion: promotion);
+    }
+
+    /// <summary>The caps with one key set to a number.</summary>
+    private static JsonElement WithCap(JsonElement caps, string key, int value)
+    {
+        var node = caps.ValueKind == JsonValueKind.Object
+            ? System.Text.Json.Nodes.JsonNode.Parse(caps.GetRawText()) as System.Text.Json.Nodes.JsonObject
+            : null;
+        node ??= new System.Text.Json.Nodes.JsonObject();
+        node[key] = value;
+        return JsonSerializer.SerializeToElement(node);
     }
 
     public async Task EnsureQuotaAsync(string userId, QuotaResource resource, int delta = 1, CancellationToken ct = default)
@@ -221,7 +242,10 @@ public class EntitlementService : IEntitlementService
         if (_freeBudgetUsd > 0 && planSlug == "free")
         {
             // Free is "no active paid plan": the same rule GetActivePlanAsync falls back on.
-            var paid = _context.UserPlans.Where(p => p.Status == "active" && p.Plan!.Slug != "free").Select(p => p.UserId);
+            var now = DateTime.UtcNow;
+            var paid = _context.UserPlans.Where(p => p.Status == "active"
+                    && (p.EndsAt == null || p.EndsAt > now || p.ExternalRef == null || !p.ExternalRef.StartsWith("cs_")) && p.Plan!.Slug != "free")
+                .Select(p => p.UserId);
             var staff = _options.StaffUserIds;
             var free = -(await spends.Where(l => !paid.Contains(l.UserId) && !staff.Contains(l.UserId))
                 .SumAsync(l => (int?)l.Delta, ct) ?? 0);
@@ -283,8 +307,11 @@ public class EntitlementService : IEntitlementService
                 && d.App == DocumentApps.Latex)
             .OrderByDescending(d => d.UpdatedAt).Select(d => d.Id).ToListAsync(ct);
         if (owned.Count <= cap) return NoneLocked;
+        // A plan that ended: cancelled, or a 12-month pass past its end (12 Dec 2026) not yet marked so.
+        var now = DateTime.UtcNow;
         var downgraded = await _context.UserPlans.AnyAsync(
-            p => p.UserId == ownerId && p.Status != "active" && p.Plan!.Slug != "free", ct);
+            p => p.UserId == ownerId && (p.Status != "active"
+                || (p.EndsAt != null && p.EndsAt <= now && p.ExternalRef != null && p.ExternalRef.StartsWith("cs_"))) && p.Plan!.Slug != "free", ct);
         if (!downgraded) return NoneLocked;
         var chosen = await _context.UserPreferences.AsNoTracking()
             .Where(p => p.UserId == ownerId).Select(p => p.EditableDocumentIds).FirstOrDefaultAsync(ct);
@@ -355,7 +382,9 @@ public class EntitlementService : IEntitlementService
             PdfPages: new PlanMeterDto(await PdfPagesThisMonthAsync(userId, ct), IsStaff(userId) ? -1 : ReadCap(plan.Caps, "pdfPagesPerMonth"), NextMonthStart()),
             // Word exports (4 Dec 2026): staff have no limit, so their meter says unlimited, as for PDF pages.
             WordExports: new PlanMeterDto(await CountWordExportsThisMonthAsync(userId, ct),
-                IsStaff(userId) ? -1 : ReadCap(plan.Caps, WordExportsCap, -1), NextMonthStart()));
+                IsStaff(userId) ? -1 : ReadCap(plan.Caps, WordExportsCap, -1), NextMonthStart()),
+            // Pro for 12 months (12 Dec 2026): when it ends; it doesn't renew by itself.
+            Pass: plan.Pass && plan.EndsAt is { } end && !IsStaff(userId) ? new PlanPassDto(end, plan.Promotion) : null);
     }
 
     private async Task<PlanReadOnlyDto?> ReadOnlyAsync(string userId, ActivePlanDto plan, CancellationToken ct)
@@ -527,8 +556,10 @@ public class EntitlementService : IEntitlementService
         var monthStart = MonthStart();
         var from = monthStart.AddMonths(-AskRollover.LookBackMonths);
         var plans = await _context.UserPlans.AsNoTracking().Where(p => p.UserId == userId)
-            .Select(p => new { p.Status, p.StartedAt, p.EndsAt, p.UpdatedAt }).ToListAsync(ct);
-        var active = plans.Where(p => p.Status == "active").OrderByDescending(p => p.StartedAt).FirstOrDefault();
+            .Select(p => new { p.Status, p.StartedAt, p.EndsAt, p.UpdatedAt, p.ExternalRef }).ToListAsync(ct);
+        var active = plans.Where(p => p.Status == "active"
+                && (p.EndsAt == null || p.EndsAt > DateTime.UtcNow || p.ExternalRef?.StartsWith("cs_", StringComparison.Ordinal) != true))
+            .OrderByDescending(p => p.StartedAt).FirstOrDefault();
         DateTime? since = active is not null ? active.StartedAt
             : plans.Count > 0 ? plans.Max(p => p.EndsAt ?? p.UpdatedAt) : null;
         // Nor before the account existed: a new account's empty past months left nothing unused.
