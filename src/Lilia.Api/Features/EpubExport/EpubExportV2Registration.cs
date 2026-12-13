@@ -13,6 +13,11 @@ public static class EpubExportV2Registration
     {
         services.AddSingleton<EpubV2CatalogProvider>();
         services.AddSingleton<IEpubV2MathConverter, EpubV2KatexMath>();
+        // 13 Dec 2026: spoken descriptions of formulas (Speech Rule Engine in Node, started on the first formula), for the
+        // EPUB's alttext and, through TaggedMathSpeech, the accessible PDF's /Alt. Registered here beside the KaTeX
+        // converter both use.
+        services.AddSingleton<Lilia.Api.Services.IMathSpeech, Lilia.Api.Services.SreMathSpeech>();
+        services.AddSingleton<Lilia.Api.Services.TaggedMathSpeech>();
         // Piece 6 (3 Dec 2026): memory in front of the per-user Redis store (UserCache.Store, set at start-up when
         // Redis:ConnectionString is; memory only without it). A factory: made on the first export, never at start-up.
         services.AddSingleton<IEpubV2FragmentCache>(sp => new EpubV2LayeredFragmentCache(

@@ -36,10 +36,11 @@ public class EpubV2ExportTests : IntegrationTestBase
     }
 
     internal static async Task<(byte[] Epub, EpubV2ExportResult Result)> ExportAsync(EpubV2Catalog catalog, IEpubV2DocumentSource source,
-        string? version = null, IEpubV2FragmentCache? cache = null, IEpubV2MathConverter? math = null, IEpubV2PictureRenderer? pictures = null)
+        string? version = null, IEpubV2FragmentCache? cache = null, IEpubV2MathConverter? math = null, IEpubV2PictureRenderer? pictures = null,
+        Lilia.Api.Services.IMathSpeech? speech = null)
     {
         var target = EpubV2Target.Resolve(catalog, version, out var error) ?? throw new InvalidOperationException(error);
-        var exporter = new EpubV2Exporter(null!, math ?? SharedMath, cache ?? new EpubV2MemoryFragmentCache(), NullLogger<EpubV2Exporter>.Instance, pictures);
+        var exporter = new EpubV2Exporter(null!, math ?? SharedMath, cache ?? new EpubV2MemoryFragmentCache(), NullLogger<EpubV2Exporter>.Instance, pictures, speech: speech);
         using var ms = new MemoryStream();
         var result = await exporter.ExportAsync(source, target, ms);
         return (ms.ToArray(), result);

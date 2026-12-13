@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
+using Lilia.Api.Services;
 
 namespace Lilia.Api.Features.EpubExport.Services;
 
@@ -50,6 +51,89 @@ public sealed class EpubV2TimedMath : IEpubV2MathConverter
             Interlocked.Add(ref _ticks, Stopwatch.GetElapsedTime(start).Ticks);
             Interlocked.Increment(ref _count);
         }
+    }
+}
+
+/// <summary>
+/// One export's formulas with spoken descriptions as their <c>alttext</c> (13 Dec 2026, the accessible-maths push): a
+/// screen reader that falls back to the alternative text said "backslash frac a b"; it now says "a over b" (ClearSpeak,
+/// <see cref="IMathSpeech"/>), in the book's language when the engine has it. The LaTeX stays in the MathML, as KaTeX's
+/// <c>annotation encoding="application/x-tex"</c>. A formula the engine can't speak keeps its LaTeX <c>alttext</c>, as
+/// before; when the engine failed for a passing reason (timeout, a stopped process), <see cref="Failed"/> says so and the
+/// block isn't cached, so the next export asks again. Each formula is spoken once per export; above the export's
+/// <see cref="EpubV2TimedMath"/>, so its MathML is converted once too.
+/// </summary>
+public sealed class EpubV2SpokenMath : IEpubV2MathConverter
+{
+    private readonly IEpubV2MathConverter _inner;
+    private readonly IMathSpeech _speech;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Tex, bool Display), Task<MathSpeechAnswer>> _answers = new();
+    private long _ticks;
+    private int _spoken;
+    private int _unspoken;
+
+    public EpubV2SpokenMath(IEpubV2MathConverter inner, IMathSpeech speech, string locale)
+    {
+        _inner = inner;
+        _speech = speech;
+        Locale = locale;
+    }
+
+    /// <summary>The engine's locale for this book (en, fr…).</summary>
+    public string Locale { get; }
+    /// <summary>Time spent speaking (summed over parallel calls), formulas spoken, formulas left with their LaTeX.</summary>
+    public long Milliseconds => (long)TimeSpan.FromTicks(Interlocked.Read(ref _ticks)).TotalMilliseconds;
+    public int Spoken => Volatile.Read(ref _spoken);
+    public int Unspoken => Volatile.Read(ref _unspoken);
+
+    public async Task<string?> ToMathMLAsync(string tex, bool display, IReadOnlyDictionary<string, string> macros, CancellationToken ct = default)
+    {
+        var mathml = await _inner.ToMathMLAsync(tex, display, macros, ct);
+        if (mathml is null) return null;
+        var task = _answers.GetOrAdd((tex, display), _ => SpeakAsync(mathml, ct));
+        var answer = await task;
+        if (task.IsCanceled || answer.Failed) _answers.TryRemove(new KeyValuePair<(string, bool), Task<MathSpeechAnswer>>((tex, display), task));
+        return answer.Text is { } words ? WithAltText(mathml, words) : mathml;
+    }
+
+    /// <summary>Whether this formula's speech failed for a passing reason (so the block holding it isn't cached). A failed
+    /// answer is taken out of the memo, so a formula asked about and not there failed.</summary>
+    public bool Failed(string tex, bool display) =>
+        !_answers.TryGetValue((tex, display), out var t) || (t.IsCompletedSuccessfully && t.Result.Failed);
+
+    private async Task<MathSpeechAnswer> SpeakAsync(string mathml, CancellationToken ct)
+    {
+        await Task.Yield();
+        var start = Stopwatch.GetTimestamp();
+        try
+        {
+            var answer = await _speech.SpeakAsync(mathml, Locale, ct);
+            if (answer.Text is null) Interlocked.Increment(ref _unspoken);
+            else Interlocked.Increment(ref _spoken);
+            return answer;
+        }
+        finally { Interlocked.Add(ref _ticks, Stopwatch.GetElapsedTime(start).Ticks); }
+    }
+
+    /// <summary>The <c>&lt;math&gt;</c> with <paramref name="words"/> as its <c>alttext</c> (in place of the LaTeX).</summary>
+    public static string WithAltText(string mathml, string words)
+    {
+        var head = mathml.IndexOf('>');
+        if (head < 0) return mathml;
+        var open = mathml[..head];
+        var attr = $" alttext=\"{EpubV2Xml.Attr(words)}\"";
+        var replaced = System.Text.RegularExpressions.Regex.Replace(open, @"\salttext=""[^""]*""", attr.Replace("$", "$$"));
+        if (replaced == open) replaced = open + attr;
+        return replaced + mathml[head..];
+    }
+
+    /// <summary>A formula's <c>alttext</c> (unescaped), or null.</summary>
+    public static string? AltTextOf(string mathml)
+    {
+        var head = mathml.IndexOf('>');
+        if (head < 0) return null;
+        var m = System.Text.RegularExpressions.Regex.Match(mathml[..head], @"\salttext=""(?<v>[^""]*)""");
+        return m.Success ? System.Net.WebUtility.HtmlDecode(m.Groups["v"].Value) : null;
     }
 }
 
@@ -269,18 +353,7 @@ public sealed class EpubV2KatexMath : IEpubV2MathConverter, IDisposable
         return changed ? root.ToString(System.Xml.Linq.SaveOptions.DisableFormatting) : math;
     }
 
-    private string? FindNode()
-    {
-        var candidates = new List<string>();
-        if (!string.IsNullOrWhiteSpace(_configuredNode)) candidates.Add(_configuredNode);
-        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-            candidates.Add(Path.Combine(dir, "node"));
-        var home = Environment.GetEnvironmentVariable("HOME");
-        if (!string.IsNullOrEmpty(home)) candidates.Add(Path.Combine(home, ".local", "bin", "node"));
-        candidates.Add("/usr/local/bin/node");
-        candidates.Add("/usr/bin/node");
-        return candidates.FirstOrDefault(File.Exists);
-    }
+    private string? FindNode() => NodeLocator.Find(_configuredNode);
 
     /// <summary>KaTeX (from the embedded bundle) and the helper script, written once per KaTeX version to a temp folder.</summary>
     private static string HelperDirectory()

@@ -741,7 +741,8 @@ public sealed class EpubV2InlineWriter
     }
 
     /// <summary>
-    /// A formula. MathML from KaTeX when the target has MathML (its <c>alttext</c> the LaTeX). Otherwise, or when KaTeX
+    /// A formula. MathML from KaTeX when the target has MathML (its <c>alttext</c> the formula in words since 13 Dec 2026,
+    /// else the LaTeX). Otherwise, or when KaTeX
     /// can't write it, the <c>math</c> construct's fallback from the catalog: <c>altimg</c> is a picture of the formula
     /// from Lilia's LaTeX (SVG in EPUB 3, PNG in EPUB 2, whose catalog form is "a PNG of the formula") with the LaTeX as
     /// alt text, or for EPUB 2 a simple formula as text (<see cref="EpubV2MathText"/>); <c>alttext</c> (or no picture)
@@ -754,12 +755,20 @@ public sealed class EpubV2InlineWriter
         var element = row is null ? null : _ctx.Target.Element(row.ElementId);
         tex = tex.Trim();
         var mathml = await _ctx.Math.ToMathMLAsync(tex, display, _ctx.Macros);
+        // 13 Dec 2026: the formula in words (EpubV2SpokenMath), when the speech engine gave them; a passing failure of the
+        // engine keeps the block out of the cache, so the next export asks again.
+        string? words = null;
+        if (mathml is not null && _ctx.Math is EpubV2SpokenMath spokenMath)
+        {
+            if (EpubV2SpokenMath.AltTextOf(mathml) is { } alt && alt != tex) words = alt;
+            if (spokenMath.Failed(tex, display)) _ctx.Transient = true;
+        }
         if (element is not null && mathml is not null)
         {
             _ctx.HasMath = true;
             AddProperties(row!);
             if (!_ctx.Target.Attribute("alttext")) mathml = Regex.Replace(mathml, @"\salttext=""[^""]*""", "");
-            if (_ctx.LabelMaths && _ctx.Target.Attribute("role") && SpokenText(mathml) is { Length: > 0 } spoken)
+            if (_ctx.LabelMaths && _ctx.Target.Attribute("role") && (words ?? SpokenText(mathml)) is { Length: > 0 } spoken)
                 mathml = mathml.Insert(mathml.IndexOf('>'), $" aria-label=\"{EpubV2Xml.Attr(spoken)}\"");
             // A per-row display's numbers go inside its table (EpubV2DisplayMath.WithRowNumbers) when they can.
             var decorated = decorate?.Invoke(mathml);
@@ -782,7 +791,7 @@ public sealed class EpubV2InlineWriter
                     ? $"height:{em.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}em;vertical-align:middle" : null;
                 sb.Append(EpubV2Tokens.T("img", System.Text.Json.JsonSerializer.Serialize(new
                 {
-                    src = picture.DataUri, alt = tex, cls = display ? "math-image display" : "math-image", style,
+                    src = picture.DataUri, alt = words ?? tex, cls = display ? "math-image display" : "math-image", style,
                 })));
                 return false;
             }
