@@ -30,14 +30,33 @@ namespace Lilia.Api.Features.TypstApp.Services;
 /// <para><b>Debounce.</b> One compile per document at a time; edits committed meanwhile set one pending compile
 /// (never more), which runs when the current one ends and includes all of them.</para>
 ///
-/// <para><b>Budget.</b> At most <see cref="MaxWarm"/> warm documents: starting another stops the least recently edited
-/// one (killed by PID; it starts again on its next compile). A document's process stops
+/// <para><b>Budget</b> (13 Dec 2026, the audit's B3: one budget of 4 for the whole API, and idle open tabs kept their
+/// compilers forever). At most <see cref="TypstLimits.MaxWarm"/> warm documents for the API and
+/// <see cref="TypstLimits.MaxWarmPerUser"/> per person (the person whose join or edit started the compiler): starting
+/// another stops that person's oldest one first, then the API's (killed by PID; it starts again on its next compile): an
+/// idle one before one mid-compile, then the least recently active; a compiler being started counts already. A compiler
+/// with no edit for <see cref="TypstLimits.IdleStop"/> stops even while a viewer is connected. A stopped document's
+/// cached pages are dropped from the API's memory (the viewers keep theirs; the next edit or join compiles it again,
+/// cold). A person has at most <see cref="TypstLimits.MaxOpenPerUser"/> documents open at once. A document is forgotten
 /// <see cref="IdleAfterLastViewer"/> after its last viewer leaves.</para>
+///
+/// <para><b>Output</b> (the audit's B2). While a compile runs its <c>out/</c> folder is watched: a page file naming more
+/// than <see cref="TypstLimits.MaxPages"/> pages, or more than <see cref="TypstLimits.MaxOutputMb"/> MB in the current
+/// count's pages, stops
+/// the watch and the document says "This document is over the Beta's limit of N pages"; no more than that many pages
+/// are ever read into memory. A compile stopped by its memory cap (<see cref="TypstSandbox"/>) says "This document is
+/// too large to preview".</para>
+///
+/// <para><b>Folders</b> (the audit's B7). At start-up the worker removes the document folders left in its own
+/// <see cref="TypstSandbox.WorkRoot"/> (only folders named as it names them, written before this process started); a
+/// document's folder is removed when its compiler stops. A compile whose folder went from under it (stopped meanwhile)
+/// starts once more, cold, and never shows the error's text (a server path) to the person.</para>
 /// </summary>
 public sealed class TypstLiveWorker : IHostedService, IDisposable
 {
-    public const int MaxWarm = 4;
     public static readonly TimeSpan IdleAfterLastViewer = TimeSpan.FromMinutes(2);
+    /// <summary>How often a running compile's output is measured against the page and size limits.</summary>
+    public static readonly TimeSpan OutputCheckEvery = TimeSpan.FromMilliseconds(100);
     /// <summary>A diagnostics list is complete when nothing more came for this long (see <see cref="TypstWatchOutput"/>).</summary>
     public static readonly TimeSpan DiagnosticsQuiet = TimeSpan.FromMilliseconds(20);
     public static readonly TimeSpan CompileTimeout = TimeSpan.FromSeconds(30);
@@ -47,6 +66,7 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
     private readonly IHubContext<TypstHub> _hub;
     private readonly ILogger<TypstLiveWorker> _logger;
     private readonly ConcurrentDictionary<Guid, LiveDoc> _docs = new();
+    private TypstLimits Limits => _sandbox.Limits;
     private readonly object _budget = new();
     private Timer? _sweep;
 
@@ -64,8 +84,42 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        CleanWorkRoot();
         _sweep = new Timer(_ => Sweep(), null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
         return Task.CompletedTask;
+    }
+
+    /// <summary>The names this worker gives its folders: a document's id (32 hex digits) or a PDF's <c>once-&lt;id&gt;</c>.</summary>
+    private static readonly Regex OwnFolder = new("^(?:once-)?[0-9a-f]{32}$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Removes the folders a previous run of this instance left in <see cref="TypstSandbox.WorkRoot"/>: only folders named
+    /// as this worker names them, whatever else the root holds, and only those last written before
+    /// <paramref name="olderThan"/> (by default this process's start: another worker of the same process, a test host,
+    /// keeps its folders). Returns how many.
+    /// </summary>
+    internal int CleanWorkRoot(DateTime? olderThan = null)
+    {
+        var root = _sandbox.WorkRoot;
+        var before = olderThan ?? Process.GetCurrentProcess().StartTime.ToUniversalTime();
+        var removed = 0;
+        try
+        {
+            if (!Directory.Exists(root)) return 0;
+            foreach (var dir in Directory.EnumerateDirectories(root))
+            {
+                if (!OwnFolder.IsMatch(Path.GetFileName(dir)) || Directory.GetLastWriteTimeUtc(dir) >= before) continue;
+                try
+                {
+                    Directory.Delete(dir, recursive: true);
+                    removed++;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        if (removed > 0) _logger.LogInformation("[TypstApp] removed {Count} folders left in {Root}", removed, root);
+        return removed;
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
@@ -85,13 +139,27 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
     /// A viewer joins: the document is compiled if it has no result yet, then this connection gets the whole result
     /// (every page) as a <c>TypstCompiled</c>; later compiles send it only the pages that changed.
     /// </summary>
-    public async Task JoinAsync(Guid docId, string connectionId, CancellationToken ct = default)
+    public Task JoinAsync(Guid docId, string connectionId, CancellationToken ct = default) => JoinAsync(docId, connectionId, null, ct);
+
+    /// <summary>
+    /// The same, for the person <paramref name="userId"/>: a compiler this join starts counts in their budget.
+    /// <para>A person (or, without one, a connection) has at most <see cref="TypstLimits.MaxOpenPerUser"/> documents open
+    /// at once (13 Dec 2026, review of API #830: each open document keeps its pages in the API's memory): one more is
+    /// refused with <see cref="TypstLimitException"/> (<see cref="TypstLimitCodes.OpenLimit"/>).</para>
+    /// </summary>
+    public async Task JoinAsync(Guid docId, string connectionId, string? userId, CancellationToken ct = default)
     {
         LiveDoc doc;
-        // A document the sweep has just taken out is not joined: a new one is made.
-        while (!(doc = _docs.GetOrAdd(docId, id => new LiveDoc(this, id))).AddViewer(connectionId))
-            _docs.TryRemove(new KeyValuePair<Guid, LiveDoc>(docId, doc));
-        await doc.FirstResultAsync(ct);
+        lock (_budget)
+        {
+            var max = Limits.MaxOpenPerUser;
+            var open = _docs.Values.Count(d => d.DocId != docId && d.IsViewedBy(connectionId, userId));
+            if (open >= max) throw new TypstLimitException(new TypstLimitError(TypstLimitCodes.OpenLimit, Limits.OpenMessage, max));
+            // A document the sweep has just taken out is not joined: a new one is made.
+            while (!(doc = _docs.GetOrAdd(docId, id => new LiveDoc(this, id))).AddViewer(connectionId, userId))
+                _docs.TryRemove(new KeyValuePair<Guid, LiveDoc>(docId, doc));
+        }
+        await doc.FirstResultAsync(userId, ct);
         await doc.SendFullAsync(connectionId);
     }
 
@@ -110,14 +178,20 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
     /// Compile the document again (its blocks as committed). Does nothing for a document nobody has open. While a
     /// compile runs, this only marks one more as pending.
     /// </summary>
-    public void RequestCompile(Guid docId, string? clientEditId, bool edited = false)
+    public void RequestCompile(Guid docId, string? clientEditId, bool edited = false, string? userId = null)
     {
-        if (_docs.TryGetValue(docId, out var doc)) doc.Request(clientEditId, edited);
+        if (_docs.TryGetValue(docId, out var doc)) doc.Request(clientEditId, edited, userId);
     }
 
-    private void Sweep()
+    internal void Sweep() => Sweep(DateTime.UtcNow);
+
+    /// <summary>
+    /// Every 15 s: a document nobody has viewed for <see cref="IdleAfterLastViewer"/> is forgotten (its compiler stopped,
+    /// its folder removed); a compiler with no edit for <see cref="TypstLimits.IdleStop"/> is stopped, viewers or not.
+    /// </summary>
+    internal void Sweep(DateTime now)
     {
-        var now = DateTime.UtcNow;
+        var idle = Limits.IdleStop;
         foreach (var doc in _docs.Values)
         {
             if (doc.ViewerlessSince is { } since && now - since >= IdleAfterLastViewer && doc.TryRetire())
@@ -126,20 +200,42 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
                 doc.StopProcess("no viewer for 2 minutes");
                 doc.DeleteFolder();
             }
+            else if (doc.Pid > 0 && now - doc.LastActiveAt >= idle)
+            {
+                doc.TryIdleStop(now, idle);
+            }
         }
     }
 
-    /// <summary>Room for one more warm document: the least recently edited other one is stopped when the budget is full.</summary>
+    /// <summary>
+    /// Room for one more warm document, <paramref name="starting"/> (already reserved: a compiler being started counts
+    /// before its process exists). When its person (<see cref="LiveDoc.StartedBy"/>) already has
+    /// <see cref="TypstLimits.MaxWarmPerUser"/>, one of theirs is stopped; then, when the API has
+    /// <see cref="TypstLimits.MaxWarm"/>, one of all. The one stopped is idle rather than mid-compile, then the least
+    /// recently active; its cached pages are dropped (<see cref="LiveDoc.Cool"/>).
+    /// </summary>
     private void MakeRoomFor(LiveDoc starting)
     {
         lock (_budget)
         {
-            var warm = _docs.Values.Where(d => d != starting && d.Pid > 0).ToList();
-            while (warm.Count >= MaxWarm)
+            var warm = _docs.Values.Where(d => d != starting && d.IsWarm).ToList();
+            static LiveDoc? Victim(IEnumerable<LiveDoc> from) =>
+                from.Where(d => d.Pid > 0).OrderBy(d => d.Compiling).ThenBy(d => d.LastActiveAt).FirstOrDefault();
+            if (starting.StartedBy is { } user)
             {
-                var victim = warm.OrderBy(d => d.LastEditAt).First();
-                _logger.LogInformation("[TypstApp] {Warm} documents warm: stopping {DocId} (least recently edited)", warm.Count, victim.DocId);
-                victim.StopProcess("budget");
+                var mine = warm.Where(d => d.StartedBy == user).ToList();
+                while (mine.Count >= Limits.MaxWarmPerUser && Victim(mine) is { } victim)
+                {
+                    _logger.LogInformation("[TypstApp] {User} has {Warm} documents warm: stopping {DocId}", user, mine.Count, victim.DocId);
+                    victim.Cool("the person's budget");
+                    mine.Remove(victim);
+                    warm.Remove(victim);
+                }
+            }
+            while (warm.Count >= Limits.MaxWarm && Victim(warm) is { } victim)
+            {
+                _logger.LogInformation("[TypstApp] {Warm} documents warm: stopping {DocId}", warm.Count, victim.DocId);
+                victim.Cool("budget");
                 warm.Remove(victim);
             }
         }
@@ -163,8 +259,10 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
 
         private readonly object _gate = new();
         private readonly Dictionary<string, string[]?> _viewers = new(); // connection → hashes it was last sent (null: not yet)
+        private readonly Dictionary<string, string> _viewerUsers = new(); // connection → its person, when known
         private bool _running, _pending, _retired;
         private string? _pendingEditId;
+        private string? _requestedBy; // the person whose join or edit asked for the newest compile
         private TaskCompletionSource _first = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private readonly SemaphoreSlim _send = new(1, 1);
@@ -172,14 +270,31 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
 
         // The process and what it prints.
         private Process? _proc;
+        private string? _unit; // the running process's systemd scope (null: uncapped)
         private TaskCompletionSource<TypstWatchCompletion>? _awaiting;
         private long _lastLineTicks;
         private string? _written; // the main.typ the running watch last compiled
         private readonly Dictionary<int, PageFile> _pageCache = new();
 
-        public DateTime LastEditAt { get; private set; } = DateTime.MinValue;
+        /// <summary>When its compiler last started or it was last edited (the budget's and the idle stop's clock).</summary>
+        public DateTime LastActiveAt { get; private set; } = DateTime.MinValue;
+        /// <summary>The person whose join or edit started the running compiler: whose budget it counts in.</summary>
+        public string? StartedBy { get; private set; }
         public DateTime? ViewerlessSince { get; private set; }
         public int Pid { get { var p = _proc; try { return p is { HasExited: false } ? p.Id : 0; } catch { return 0; } } }
+        /// <summary>A compiler is being started (counted in the budget before its process exists).</summary>
+        private volatile bool _reserved;
+        /// <summary>Counts in the budget: its compiler runs or is being started.</summary>
+        public bool IsWarm => _reserved || Pid > 0;
+        /// <summary>A compile is running (the budget prefers to stop an idle document).</summary>
+        public bool Compiling { get { lock (_gate) return _running; } }
+
+        /// <summary>Whether <paramref name="connectionId"/>, or the person <paramref name="userId"/>, has this document open.</summary>
+        public bool IsViewedBy(string connectionId, string? userId)
+        {
+            lock (_gate)
+                return _viewers.ContainsKey(connectionId) || (userId is not null && _viewerUsers.ContainsValue(userId));
+        }
 
         public LiveDoc(TypstLiveWorker w, Guid docId)
         {
@@ -189,12 +304,13 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
             _out = Path.Combine(_dir, "out");
         }
 
-        public bool AddViewer(string connectionId)
+        public bool AddViewer(string connectionId, string? userId)
         {
             lock (_gate)
             {
                 if (_retired) return false;
                 _viewers.TryAdd(connectionId, null);
+                if (userId is not null) _viewerUsers[connectionId] = userId;
                 ViewerlessSince = null;
                 return true;
             }
@@ -204,7 +320,39 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
         {
             lock (_gate)
             {
+                _viewerUsers.Remove(connectionId);
                 if (_viewers.Remove(connectionId) && _viewers.Count == 0) ViewerlessSince = DateTime.UtcNow;
+            }
+        }
+
+        /// <summary>
+        /// Stops the compiler of a document nobody has edited for <paramref name="idle"/> (the sweep; checked again here,
+        /// as an edit may have come since), unless a compile is running.
+        /// </summary>
+        public bool TryIdleStop(DateTime now, TimeSpan idle)
+        {
+            lock (_gate)
+            {
+                if (_running || _retired || now - LastActiveAt < idle) return false;
+                Cool($"no edit for {idle.TotalMinutes:0.##} minutes");
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Stops the compiler (idle, budget) and, unless a compile is running, drops the cached pages (13 Dec 2026, review
+        /// of API #830: a stopped document kept up to MaxOutputMb of SVG in the API's memory). The viewers keep their
+        /// pages; their next compile sends only what changed from what they hold, and a join waits for a fresh compile.
+        /// </summary>
+        public void Cool(string why)
+        {
+            lock (_gate)
+            {
+                StopProcess(why);
+                if (_running) return; // its compile ends with a result of its own; the idle sweep cools it later
+                _result = new Result(0, [], []);
+                _pageCache.Clear();
+                if (_first.Task.IsCompleted) _first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             }
         }
 
@@ -219,20 +367,25 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
             }
         }
 
-        public Task FirstResultAsync(CancellationToken ct)
+        /// <summary>
+        /// The first result, compiled for this join if there is none yet; a document whose compiler was stopped (idle,
+        /// budget, a limit) is compiled again for the join, cold (the joiner gets the last result at once meanwhile).
+        /// </summary>
+        public Task FirstResultAsync(string? userId, CancellationToken ct)
         {
             Task first;
             lock (_gate) first = _first.Task;
-            if (!first.IsCompleted) Request(null, edited: false);
+            if (!first.IsCompleted || Pid == 0) Request(null, edited: false, userId);
             return first.WaitAsync(CompileTimeout + TimeSpan.FromSeconds(5), ct);
         }
 
-        public void Request(string? clientEditId, bool edited)
+        public void Request(string? clientEditId, bool edited, string? userId = null)
         {
             lock (_gate)
             {
                 if (_retired) return;
-                if (edited) LastEditAt = DateTime.UtcNow;
+                if (edited) LastActiveAt = DateTime.UtcNow;
+                if (userId is not null) _requestedBy = userId;
                 if (clientEditId is not null) _pendingEditId = clientEditId;
                 if (_running)
                 {
@@ -259,11 +412,23 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
                 {
                     await CompileOnceAsync(editId);
                 }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Its folder went from under it (the budget or the idle stop removed it mid-compile): once more, cold.
+                    _w._logger.LogInformation("[TypstApp] compile of {DocId} lost its folder ({Error}): starting again", DocId, ex.GetType().Name);
+                    try
+                    {
+                        StopProcess(null);
+                        await CompileOnceAsync(editId);
+                    }
+                    catch (Exception again)
+                    {
+                        await FailAsync(editId, again);
+                    }
+                }
                 catch (Exception ex)
                 {
-                    _w._logger.LogWarning(ex, "[TypstApp] compile of {DocId} failed", DocId);
-                    _result = _result with { Diagnostics = [new TypstDiagnostic(null, 0, 0, "error", "The preview could not be made: " + ex.Message)] };
-                    await BroadcastAsync(editId, 0);
+                    await FailAsync(editId, ex);
                 }
                 finally
                 {
@@ -278,6 +443,18 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// A compile that failed for a reason of the server's: logged in full, and the document says so in a sentence of
+        /// its own (never the exception's text, which can hold a server path), or the cap's own message.
+        /// </summary>
+        private async Task FailAsync(string? editId, Exception ex)
+        {
+            _w._logger.LogWarning(ex, "[TypstApp] compile of {DocId} failed", DocId);
+            var message = ex is TypstCapUnavailableException ? ex.Message : "The preview could not be made; it will try again with the next edit.";
+            _result = _result with { Diagnostics = [new TypstDiagnostic(null, 0, 0, "error", message)] };
+            await BroadcastAsync(editId, 0);
         }
 
         private async Task CompileOnceAsync(string? editId)
@@ -308,8 +485,18 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
 
             if (done is not null)
             {
-                var pages = done.WrotePages ? ReadPages() : _result.Pages;
-                _result = new Result(pages.Count, pages, TypstWatchOutput.Place(done.Diagnostics, map));
+                var diagnostics = TypstWatchOutput.Place(done.Diagnostics, map);
+                if (done.WrotePages && OverLimit() is { } over)
+                {
+                    // Finished between two checks of the guard: the same answer, and the pages are not read.
+                    StopProcess(over);
+                    _result = _result with { Diagnostics = [new TypstDiagnostic(null, 0, 0, "error", over)] };
+                }
+                else
+                {
+                    var pages = done.WrotePages ? ReadPages() : _result.Pages;
+                    _result = new Result(pages.Count, pages, diagnostics);
+                }
             }
             var ms = Math.Round(clock.Elapsed.TotalMilliseconds, 1);
             await BroadcastAsync(editId, ms);
@@ -320,20 +507,36 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
         private async Task<TypstWatchCompletion> StartProcessAsync(string text)
         {
             StopProcess(null);
-            _w.MakeRoomFor(this);
-            if (Directory.Exists(_out)) Directory.Delete(_out, recursive: true);
-            Directory.CreateDirectory(_out);
-            _pageCache.Clear();
-            await WriteMainAsync(text);
-            var psi = _w._sandbox.Build(_dir, [
-                "watch", "--diagnostic-format", "short", "--no-serve", "--no-reload", "--root", _dir,
-                "main.typ", "out/{p}-{t}.svg",
-            ]);
-            var waiter = Arm();
-            var proc = await _w._sandbox.StartAsync(psi);
-            _proc = proc;
-            _w._logger.LogInformation("[TypstApp] typst watch for {DocId}: pid {Pid}", DocId, proc.Id);
-            _ = ReadOutputAsync(proc, new TypstWatchOutput());
+            lock (_gate) StartedBy = _requestedBy ?? _viewerUsers.Values.FirstOrDefault();
+            LastActiveAt = DateTime.UtcNow;
+            _reserved = true;
+            Process proc;
+            string? unit;
+            TaskCompletionSource<TypstWatchCompletion> waiter;
+            try
+            {
+                _w.MakeRoomFor(this);
+                if (Directory.Exists(_out)) Directory.Delete(_out, recursive: true);
+                Directory.CreateDirectory(_out);
+                _pageCache.Clear();
+                await WriteMainAsync(text);
+                unit = await _w._sandbox.NewScopeUnitAsync("watch");
+                var psi = _w._sandbox.Build(_dir, [
+                    "watch", "--jobs", _w.Limits.Jobs.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "--diagnostic-format", "short", "--no-serve", "--no-reload", "--root", _dir,
+                    "main.typ", "out/{p}-{t}.svg",
+                ], unit);
+                waiter = Arm();
+                proc = await _w._sandbox.StartAsync(psi);
+                _proc = proc;
+                _unit = unit;
+            }
+            finally
+            {
+                _reserved = false;
+            }
+            _w._logger.LogInformation("[TypstApp] typst watch for {DocId}: pid {Pid}{Scope}", DocId, proc.Id, unit is null ? " (uncapped)" : $" in {unit}");
+            _ = ReadOutputAsync(proc, unit, new TypstWatchOutput());
             _ = proc.StandardOutput.ReadToEndAsync();
             return await WaitAsync(waiter);
         }
@@ -347,6 +550,8 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
 
         private async Task<TypstWatchCompletion> WaitAsync(TaskCompletionSource<TypstWatchCompletion> waiter)
         {
+            using var done = new CancellationTokenSource();
+            _ = GuardOutputAsync(waiter, done.Token);
             try
             {
                 return await waiter.Task.WaitAsync(CompileTimeout);
@@ -357,6 +562,64 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
                 return new TypstWatchCompletion(TypstWatchStatus.Errors,
                     [new TypstRawDiagnostic(null, 0, 0, "error", $"Typst did not finish within {CompileTimeout.TotalSeconds:0} s")]);
             }
+            finally
+            {
+                done.Cancel();
+            }
+        }
+
+        /// <summary>
+        /// While a compile runs: its pages are measured every <see cref="OutputCheckEvery"/>; past a limit the compile is
+        /// answered with the limit's sentence and the watch is stopped (its folder removed with it).
+        /// </summary>
+        private async Task GuardOutputAsync(TaskCompletionSource<TypstWatchCompletion> waiter, CancellationToken ct)
+        {
+            try
+            {
+                while (!waiter.Task.IsCompleted)
+                {
+                    await Task.Delay(OutputCheckEvery, ct);
+                    if (OverLimit() is not { } over) continue;
+                    lock (_gate)
+                    {
+                        if (!ReferenceEquals(_awaiting, waiter)) return; // the compile ended first: CompileOnceAsync measures again
+                        _awaiting = null;
+                    }
+                    // Stopped before the compile is answered, so its next compile can't start a process this would stop.
+                    StopProcess(over);
+                    waiter.TrySetResult(new TypstWatchCompletion(TypstWatchStatus.Errors, [new TypstRawDiagnostic(null, 0, 0, "error", over)]));
+                    return;
+                }
+            }
+            catch (OperationCanceledException) { }
+        }
+
+        /// <summary>
+        /// The limit the pages in <c>out/</c> are past, as the document says it, or null: a page file naming more than
+        /// <see cref="TypstLimits.MaxPages"/> pages (Typst puts the count in every name), or more than
+        /// <see cref="TypstLimits.MaxOutputMb"/> MB in the pages of the current count. Only the current count's (the newest
+        /// file's): when the count changes Typst writes every page under the new names, and the old count's files stay
+        /// until <see cref="ReadPages"/> removes them (review of API #830: counting them stopped a document over half the
+        /// limit when a page was added).
+        /// </summary>
+        private string? OverLimit()
+        {
+            var limits = _w.Limits;
+            var files = new List<(int T, DateTime Mtime, long Size)>();
+            try
+            {
+                foreach (var f in new DirectoryInfo(_out).EnumerateFiles("*.svg"))
+                {
+                    var m = PageName.Match(f.Name);
+                    if (!m.Success || !int.TryParse(m.Groups["t"].Value, out var t)) continue;
+                    if (t > limits.MaxPages) return limits.PagesMessage;
+                    try { files.Add((t, f.LastWriteTimeUtc, f.Length)); } catch (FileNotFoundException) { }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            if (files.Count == 0) return null;
+            var current = files.MaxBy(f => f.Mtime).T;
+            return files.Where(f => f.T == current).Sum(f => f.Size) > limits.MaxOutputBytes ? limits.OutputMessage : null;
         }
 
         private async Task WriteMainAsync(string text)
@@ -368,7 +631,7 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
             _written = text;
         }
 
-        private async Task ReadOutputAsync(Process proc, TypstWatchOutput parser)
+        private async Task ReadOutputAsync(Process proc, string? unit, TypstWatchOutput parser)
         {
             try
             {
@@ -388,9 +651,14 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
                 }
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { }
-            // The process ended (stopped by us, or it died): whoever waits gets an answer now, not at the timeout.
-            if (ReferenceEquals(_proc, proc))
-                Complete(new TypstWatchCompletion(TypstWatchStatus.Errors, [new TypstRawDiagnostic(null, 0, 0, "error", "Typst stopped")]));
+            // The process ended (stopped by us, or it died): whoever waits gets an answer now, not at the timeout. Its
+            // scope says whether it was the memory cap (a failed scope is reset either way, so none stays listed).
+            var overMemory = await _w._sandbox.EndedOverMemoryAsync(unit);
+            if (!ReferenceEquals(_proc, proc)) return;
+            if (overMemory)
+                _w._logger.LogWarning("[TypstApp] typst watch for {DocId} went over its {Mb} MB memory cap", DocId, _w.Limits.MemoryMaxMb);
+            Complete(new TypstWatchCompletion(TypstWatchStatus.Errors,
+                [new TypstRawDiagnostic(null, 0, 0, "error", overMemory ? _w.Limits.TooLargeMessage("preview") : "Typst stopped")]));
         }
 
         /// <summary>Diagnostics follow the status line with nothing to close them: the list is complete once quiet.</summary>
@@ -419,10 +687,15 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
             waiter?.TrySetResult(done); // a compile nobody waited for (none expected) is dropped
         }
 
+        /// <summary>
+        /// Stops the compiler (by PID) and removes the document's folder (13 Dec 2026, B7: nothing is left behind; the
+        /// next compile starts with a fresh folder). <paramref name="why"/> null: a restart, not logged.
+        /// </summary>
         public void StopProcess(string? why)
         {
             var proc = _proc;
             _proc = null;
+            _unit = null;
             _written = null;
             if (proc is null) return;
             try
@@ -442,6 +715,7 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
             // A compile waiting on it (the budget stopped this document mid-compile) is answered now, not at the timeout.
             Complete(new TypstWatchCompletion(TypstWatchStatus.Errors,
                 [new TypstRawDiagnostic(null, 0, 0, "error", "The preview was paused; it resumes with the next edit.")]));
+            if (why is not null) DeleteFolder();
         }
 
         public void DeleteFolder()
@@ -453,6 +727,7 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
 
         private IReadOnlyList<PageFile> ReadPages()
         {
+            if (!Directory.Exists(_out)) return _result.Pages; // stopped meanwhile (the budget): its folder is gone
             var files = new DirectoryInfo(_out).GetFiles("*.svg")
                 .Select(f => (File: f, M: PageName.Match(f.Name)))
                 .Where(x => x.M.Success)
@@ -463,9 +738,13 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
             var count = files.MaxBy(f => f.File.LastWriteTimeUtc).T;
             foreach (var stale in files.Where(f => f.T != count))
                 try { stale.File.Delete(); } catch { /* next time */ }
-            var pages = new List<PageFile>(count);
-            foreach (var f in files.Where(f => f.T == count).OrderBy(f => f.P))
+            // Never more than the Beta's pages or bytes in memory (the guard stops a compile past them first).
+            var limits = _w.Limits;
+            var budget = limits.MaxOutputBytes;
+            var pages = new List<PageFile>(Math.Min(count, limits.MaxPages));
+            foreach (var f in files.Where(f => f.T == count).OrderBy(f => f.P).Take(limits.MaxPages))
             {
+                if ((budget -= f.File.Length) < 0) break;
                 var index = f.P - 1;
                 if (_pageCache.TryGetValue(index, out var known) && known.Path == f.File.FullName
                     && known.Mtime == f.File.LastWriteTimeUtc && known.Size == f.File.Length)

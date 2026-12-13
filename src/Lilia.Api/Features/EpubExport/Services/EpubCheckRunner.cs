@@ -159,11 +159,8 @@ public sealed class EpubCheckRunner
     /// <summary>Whether the cap is wanted at all (<c>EpubExport:CheckCap</c> not <c>none</c>).</summary>
     private bool CapWanted => !string.Equals(_config["EpubExport:CheckCap"], "none", StringComparison.OrdinalIgnoreCase);
 
-    // Asked once per process: whether `systemd-run --user --scope` works here.
-    private static readonly Lazy<Task<bool>> SystemdUser = new(ProbeSystemdAsync);
-
     /// <summary>Whether runs are capped on this server: <c>EpubExport:CheckCap</c> allows it and the user's systemd answers.</summary>
-    public async Task<bool> CapAvailableAsync() => CapWanted && await SystemdUser.Value;
+    public async Task<bool> CapAvailableAsync() => CapWanted && await Lilia.Api.Services.UserSystemd.AvailableAsync();
 
     /// <summary>The cap in a line, for the logs and the validator's answer: "systemd scope: EPUBCheck 1024 MB, Ace 2048 MB, 300% CPU".</summary>
     public async Task<string> DescribeCapAsync() => await CapAvailableAsync()
@@ -304,44 +301,6 @@ public sealed class EpubCheckRunner
         return new EpubCheckRun(p.ExitCode, output, false, false, clock.ElapsedMilliseconds);
     }
 
-    private static async Task<string> SystemctlAsync(params string[] args)
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("systemctl") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            psi.ArgumentList.Add("--user");
-            foreach (var a in args) psi.ArgumentList.Add(a);
-            using var p = Process.Start(psi)!;
-            var output = p.StandardOutput.ReadToEndAsync();
-            _ = p.StandardError.ReadToEndAsync();
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await p.WaitForExitAsync(cts.Token);
-            return await output;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            return "";
-        }
-    }
-
-    private static async Task<bool> ProbeSystemdAsync()
-    {
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR"))) return false;
-        try
-        {
-            var psi = new ProcessStartInfo("systemd-run") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            foreach (var a in new[] { "--user", "--scope", "--quiet", $"--unit=lilia-epubcheck-probe-{Guid.NewGuid():N}", "-p", "MemoryMax=64M", "--", "true" })
-                psi.ArgumentList.Add(a);
-            using var p = Process.Start(psi)!;
-            _ = p.StandardOutput.ReadToEndAsync();
-            _ = p.StandardError.ReadToEndAsync();
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await p.WaitForExitAsync(cts.Token);
-            return p.ExitCode == 0;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            return false;
-        }
-    }
+    // The user's systemd, shared with Typst's sandbox since 13 Dec 2026.
+    private static Task<string> SystemctlAsync(params string[] args) => Lilia.Api.Services.UserSystemd.SystemctlAsync(args);
 }

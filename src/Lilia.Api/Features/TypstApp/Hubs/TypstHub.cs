@@ -16,10 +16,17 @@ namespace Lilia.Api.Features.TypstApp.Hubs;
 /// (<see cref="TypstDocumentStore.CommitEditAsync"/>), then <c>TypstEditAck</c> with the measured <c>commitMs</c>, or
 /// <c>TypstEditConflict</c> with the stored rev and source when <c>baseRev</c> was not the block's. Only after the commit
 /// is the joined file rewritten and compiled (<see cref="TypstLiveWorker"/>), whose <c>TypstCompiled</c> follows.</para>
+///
+/// <para><b>Message size</b> (13 Dec 2026, the audit's B5): SignalR refuses a message over 32 KB by default, far below a
+/// block's limit; this hub takes <see cref="MaximumReceiveMessageSize"/> (set in <c>TypstAppRegistration</c>), which
+/// holds a block at <see cref="TypstDocumentStore.MaxSourceBytes"/> with room for the envelope.</para>
 /// </summary>
 [Authorize]
 public class TypstHub : Hub
 {
+    /// <summary>The largest message this hub takes from a client: 256 KB.</summary>
+    public const int MaximumReceiveMessageSize = 256 * 1024;
+
     private readonly TypstDocumentStore _store;
     private readonly TypstLiveWorker _worker;
     private readonly IConfiguration _config;
@@ -46,7 +53,14 @@ public class TypstHub : Hub
         var userId = UserId();
         if (!Guid.TryParse(docId, out var id) || !await _store.CanAsync(id, userId, Permissions.Read))
             throw new HubException("You cannot open this document.");
-        await _worker.JoinAsync(id, Context.ConnectionId, Context.ConnectionAborted);
+        try
+        {
+            await _worker.JoinAsync(id, Context.ConnectionId, userId, Context.ConnectionAborted);
+        }
+        catch (TypstLimitException limit)
+        {
+            throw new HubException($"{limit.Error.Code}: {limit.Error.Message}");
+        }
     }
 
     public Task LeaveTypstDocument(string docId)
@@ -62,17 +76,19 @@ public class TypstHub : Hub
         if (!Guid.TryParse(docId, out var doc) || !Guid.TryParse(blockId, out var block))
             throw new HubException("Unknown document or block.");
         source ??= "";
-        if (source.Length > TypstDocumentStore.MaxSourceLength)
-            throw new HubException($"A block holds at most {TypstDocumentStore.MaxSourceLength} characters.");
+        if (TypstDocumentStore.SourceTooLong(source))
+            throw new HubException($"{TypstLimitCodes.BlockTooLong}: {TypstDocumentStore.SourceTooLongMessage}");
         if (!await _store.CanAsync(doc, userId, Permissions.Write))
             throw new HubException("You cannot edit this document.");
+        if (await _store.CheckEditAsync(doc, block, source.Length) is { } limit)
+            throw new HubException($"{limit.Code}: {limit.Message}");
 
         var commit = await _store.CommitEditAsync(doc, block, baseRev, source, userId);
         switch (commit.Outcome)
         {
             case TypstCommitOutcome.Committed:
                 await Clients.Caller.SendAsync(TypstHubEvents.EditAck, new TypstEditAck(block, commit.Rev, clientEditId, commit.CommitMs));
-                _worker.RequestCompile(doc, clientEditId, edited: true);
+                _worker.RequestCompile(doc, clientEditId, edited: true, userId);
                 break;
             case TypstCommitOutcome.Conflict:
                 await Clients.Caller.SendAsync(TypstHubEvents.EditConflict, new TypstEditConflict(block, commit.Rev, commit.Source ?? ""));
