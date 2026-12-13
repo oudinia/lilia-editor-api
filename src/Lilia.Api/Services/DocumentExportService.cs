@@ -62,9 +62,11 @@ public class DocumentExportService : IDocumentExportService
         ILogger<DocumentExportService> logger,
         DocumentVersions? versions = null,
         IDocumentWatermark? watermark = null,
-        TaggedMathSpeech? mathSpeech = null)
+        TaggedMathSpeech? mathSpeech = null,
+        IConfiguration? config = null)
     {
         _mathSpeech = mathSpeech;
+        _unicodeMaths = config?.GetValue<bool?>("Export:UnicodeMathFont") ?? true;
         _versions = versions;
         _watermark = watermark;
         _context = context;
@@ -82,6 +84,12 @@ public class DocumentExportService : IDocumentExportService
 
     /// <summary>The accessible PDF's formulas with spoken descriptions as their alt text (13 Dec 2026); null: none.</summary>
     private readonly TaggedMathSpeech? _mathSpeech;
+
+    /// <summary>
+    /// The accessible PDF's maths in Latin Modern Math, so ∑, ∫ and big brackets read, copy and search as themselves
+    /// (13 Dec 2026, Mohammed's screen-reader test). <c>Export:UnicodeMathFont=false</c> keeps the Type 1 maths fonts.
+    /// </summary>
+    private readonly bool _unicodeMaths;
 
     private Func<string, string?>? _labelNumber;
     private Dictionary<Guid, string> _blockNumbers = [];
@@ -629,7 +637,7 @@ public class DocumentExportService : IDocumentExportService
                 throw new TaggedPdfUnavailableException("An accessible PDF isn't available yet for a document with Chinese, Japanese or Korean text.");
             // The language as the export resolved it ("auto" is detected from the text: DocumentLanguage).
             var doc = await _context.Documents.AsNoTracking().Include(d => d.Blocks).FirstAsync(d => d.Id == documentId);
-            var made = TaggedPdf.Apply(latex, DocumentLanguage.For(doc).Code, doc.Title);
+            var made = TaggedPdf.Apply(latex, DocumentLanguage.For(doc).Code, doc.Title, _unicodeMaths);
             latex = made.Latex;
             engine = TaggedPdf.Engine;
             // Each formula's words as its /Alt, beside its MathML (13 Dec 2026): "a over b", not glyph soup for a reader that
@@ -649,11 +657,39 @@ public class DocumentExportService : IDocumentExportService
         IReadOnlyList<string> problems;
         // Marked with its document: the compile starts from what this document's last one left (PassState),
         // so an edit that moves no reference needs one LaTeX pass instead of two (16 Nov 2026).
+        Task<(byte[] Pdf, string? Aux, IReadOnlyList<string> Problems)> Compile(string source) =>
+            _latexRenderService.RenderToPdfTolerantWithProblemsAsync(
+                source, timeout: tagged ? TaggedPdf.PassTimeoutSeconds : PassTimeoutSeconds(source.Length), engine: engine,
+                materialiseAssets: dir => WriteProjectAssetsAsync(archive, dir));
+        // The accessible PDF with the Unicode maths font, else without it (13 Dec 2026): a document whose maths packages
+        // don't go with unicode-math still gets its accessible PDF, as before that font, rather than an error.
+        var unicodeMaths = tagged && TaggedPdf.HasUnicodeMaths(latex);
         using (PassState.ForDocument(documentId))
         using (Lilia.Core.Diagnostics.Timing.Measure("pdf.compile"))
-            (pdflatexPdf, aux, problems) = await _latexRenderService.RenderToPdfTolerantWithProblemsAsync(
-                latex, timeout: tagged ? TaggedPdf.PassTimeoutSeconds : PassTimeoutSeconds(latex.Length), engine: engine,
-                materialiseAssets: dir => WriteProjectAssetsAsync(archive, dir));
+        {
+            try
+            {
+                (pdflatexPdf, aux, problems) = await Compile(latex);
+            }
+            catch (LatexCompileException failed) when (unicodeMaths)
+            {
+                _logger.LogWarning("[Export] Accessible PDF of {DocumentId} failed with the Unicode maths font ({Error}); compiling with the Type 1 maths fonts",
+                    documentId, failed.Message.Split('\n').Skip(1).FirstOrDefault());
+                (pdflatexPdf, aux, problems) = await Compile(TaggedPdf.WithoutUnicodeMaths(latex));
+                unicodeMaths = false;
+            }
+            // A LaTeX error (not text cut off a page): perhaps the font's, so once more without it, and the fewer errors win.
+            if (unicodeMaths && problems.Any(p => !p.StartsWith(LaTeXRenderService.TextCutOffProblem, StringComparison.Ordinal)))
+            {
+                var plain = await Compile(TaggedPdf.WithoutUnicodeMaths(latex));
+                if (plain.Problems.Count < problems.Count)
+                {
+                    _logger.LogWarning("[Export] Accessible PDF of {DocumentId}: {With} problems with the Unicode maths font, {Without} without; kept the Type 1 maths fonts",
+                        documentId, problems.Count, plain.Problems.Count);
+                    (pdflatexPdf, aux, problems) = plain;
+                }
+            }
+        }
         using (Lilia.Core.Diagnostics.Timing.Measure("pdf.labels"))
             await KeepLabelNumbersAsync(documentId, aux);
         return (pdflatexPdf, engine, problems);

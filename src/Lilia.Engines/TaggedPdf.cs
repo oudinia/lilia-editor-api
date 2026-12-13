@@ -192,11 +192,211 @@ public static class TaggedPdf
         """;
     private static readonly Regex TheoremDefinition = new(@"\\newtheorem\*?\s*\{(?<env>[A-Za-z]+\*?)\}", RegexOptions.Compiled);
 
+    // Mohammed's screen-reader test (NVDA, Edge and PAC 2024, 13 Dec 2026), on a short thesis: a table, a TikZ plot with
+    // alt text, a footnote and 12 formulas. What follows is what it found, each checked on this TeX Live (latex-lab
+    // 2026-04, tagpdf 0.99) and with veraPDF (PDF/UA-2).
+
+    // The floats in reading order: by default the tagging code collects every figure and table in "figures" and
+    // "tables" groups at the end of the structure (float/defer), so NVDA read Table 2.1 and Figure 2.1 after
+    // section 2.2. float/here tags each float where the text puts it, inside its section.
+    // Each paragraph group (text-unit, role Part) a Div: PAC flagged 11 "possibly inappropriate" Parts.
+    private const string ReadingOrder = """
+        % Floats where the text puts them, not gathered at the end; paragraph groups as Div (TaggedPdf)
+        \tagpdfsetup{float/here=true}
+        \AssignStructureRole{para/semantic}{Div}
+        """;
+
+    // A TikZ picture with alt= is one Figure with that description; the words drawn in it (axis labels, tick numbers,
+    // the legend) were part of the Figure's content, and NVDA in Edge read "−3 −2 −1 0 1 2 3 0.2 … σ(2x)" instead of
+    // the description. Here they are artifacts: the tagging code's own alt plug, plus a switch to an artifact around
+    // each text the picture draws (\pgfsys@begin@text … \pgfsys@end@text) and back to the Figure after it. Pictures
+    // nested in a text (a legend's sample lines) stay inside its artifact. Only where the tagging code's names exist.
+    private const string TikzTextArtifacts = """
+        % A described TikZ picture: its description is read, the words drawn in it are artifacts (TaggedPdf)
+        \ExplSyntaxOn
+        \makeatletter
+        \int_new:N \g__lilia_figure_text_int
+        \int_new:N \l__lilia_figure_stop_int
+        % The marked content switched while tagging is suspended inside the picture, however deep: a pgfplots axis is a
+        % picture inside the picture, suspended twice, which one \tag_resume:n did not undo.
+        \cs_new_protected:Npn \__lilia_figure_mc:n #1
+          {
+            \int_set_eq:NN \l__lilia_figure_stop_int \l__tag_tag_stop_int
+            \int_set:Nn \l__tag_tag_stop_int { 1 }
+            \tag_resume:n {} \tag_mc_end: \tag_mc_begin:n {#1} \tag_suspend:n {}
+            \int_set_eq:NN \l__tag_tag_stop_int \l__lilia_figure_stop_int
+          }
+        \cs_if_exist:NT \l__tikz_tagging_alt_tl
+          {
+            \NewTaggingSocketPlug{tikz/picture/begin}{lilia-alt}
+              {
+                \mode_if_vertical:T
+                  { \legacy_if:nTF {@inlabel} {\leavevmode} {\tag_socket_use:n{para/begin}} }
+                \tag_mc_end_push:
+                \tag_struct_begin:n { tag=\UseStructureName{graphic}, alt=\l__tikz_tagging_alt_tl }
+                \pgfrememberpicturepositiononpagetrue
+                \tag_mc_begin:n{tag=Figure}
+                \def\pgfsys@begin@text
+                  {
+                    \int_gincr:N \g__lilia_figure_text_int
+                    \int_compare:nNnT { \g__lilia_figure_text_int } = { 1 } { \__lilia_figure_mc:n {artifact} }
+                  }
+                \def\pgfsys@end@text
+                  {
+                    \int_compare:nNnT { \g__lilia_figure_text_int } = { 1 } { \__lilia_figure_mc:n {tag=Figure} }
+                    \int_gdecr:N \g__lilia_figure_text_int
+                  }
+              }
+            \NewTaggingSocketPlug{tikz/picture/end}{lilia-alt}
+              {
+                \tag_mc_end:
+                \cs_set:Npn \pgfqpoint ##1 ##2
+                  {
+                    \tl_set:Ne \l_tmpa_tl
+                      {
+                        \dim_to_decimal_in_bp:n {##1+ \pgf@picminx} \c_space_tl
+                        \dim_to_decimal_in_bp:n {##2+ \pgf@picminy} \c_space_tl
+                        \dim_to_decimal_in_bp:n {##1+ \pgf@picmaxx} \c_space_tl
+                        \dim_to_decimal_in_bp:n {##2+ \pgf@picmaxx}
+                      }
+                  }
+                \cs_if_exist:cT { pgf@sys@pdf@mark@pos@pgfid\the\pgf@picture@serial@count }
+                  {
+                    \use:c { pgf@sys@pdf@mark@pos@pgfid\the\pgf@picture@serial@count }
+                    \tag_struct_gput:ene {\tag_get:n{struct_num}} {attribute} { /O /Layout /BBox~[ \l_tmpa_tl ] }
+                  }
+                \tag_struct_end:
+                \tag_mc_begin_pop:n{}
+              }
+            \IfPackageLoadedT{tikz}
+              {
+                \pgfqkeys{/tikz}
+                  {
+                    tagging-setup/alt/.code =
+                      {
+                        \tl_if_eq:nnF {#1} {\pgfkeysnovalue} { \pdf_purify:nN {#1} \l__tikz_tagging_alt_tl }
+                        \AssignTaggingSocketPlug{tikz/picture/begin}{lilia-alt}
+                        \AssignTaggingSocketPlug{tikz/picture/end}{lilia-alt}
+                      }
+                  }
+              }
+          }
+        \makeatother
+        \ExplSyntaxOff
+        """;
+
+    // The footnote mark's link had no description (PAC: "Contents is whitespace only"): a link to a footnote is
+    // described as "Footnote 1", in the document's language. Other internal links stay as they were.
+    private const string FootnoteLinkText = """
+        % A link to a footnote is described as the footnote (TaggedPdf)
+        \ExplSyntaxOn
+        \makeatletter
+        \cs_if_exist:NT \l__hyp_link_Contents_tl
+          {
+            \socket_new_plug:nnn {hyp/link/GoTo/Contents} {lilia-footnote}
+              {
+                \exp_args:Ne \str_if_in:nnTF {#1} {footnote}
+                  {
+                    \__hyp_text_pdfstring:eoN { @WORD@~\cs_if_exist_use:N \@thefnmark } { \l__hyp_text_enc_info_print_tl } \l__hyp_link_Contents_tl
+                    \pdfannot_dict_put:nne {link/GoTo} {Contents} {\l__hyp_link_Contents_tl}
+                  }
+                  { \pdfannot_dict_remove:nn {link/GoTo} {Contents} }
+              }
+            \socket_assign_plug:nn {hyp/link/GoTo/Contents} {lilia-footnote}
+          }
+        \makeatother
+        \ExplSyntaxOff
+        """;
+
+    private static string FootnoteWord(string lang) => lang.Split('-')[0].ToLowerInvariant() switch
+    {
+        "fr" => "Note~de~bas~de~page",
+        "es" => "Nota~al~pie",
+        "de" => "Fußnote",
+        "it" => "Nota",
+        "pt" => "Nota~de~rodapé",
+        _ => "Footnote",
+    };
+
+    // The maths in an OpenType maths font. With the Type 1 maths fonts, ∑, ∫ and every big bracket came out in the text
+    // layer followed by U+FE02 or U+FE03 (Edge read "︂ n = 1 ∞ b n …"), and copied as P and R (the accessible-maths
+    // audit). Latin Modern Math is the same Latin Modern; the MathML tagging (mathml-SE) reads it as it reads the
+    // Type 1 fonts. Only on Lilia's own classes, and never beside a package that sets its own maths fonts: those keep them.
+    // bm, loaded before, stopped the compile at the first \bm ("Improper alphabetic constant"): unicode-math's bold
+    // italic stands in for \bm and \boldsymbol, as it does for every letter, Greek too.
+    private const string UnicodeMaths = """
+        % The maths in Unicode: sums, integrals and big brackets copy, search and read as themselves (TaggedPdf)
+        \usepackage{unicode-math}
+        \setmathfont{Latin Modern Math}
+        \DeclareDocumentCommand\boldsymbol{m}{\symbfit{#1}}\ifdefined\bm\DeclareDocumentCommand\bm{m}{\symbfit{#1}}\fi
+        % (end of the Unicode maths)
+        """;
+
+    /// <summary>
+    /// The accessible PDF's LaTeX without the Unicode maths font: the export's fallback when a document doesn't compile
+    /// with it, and what <c>Export:UnicodeMathFont=false</c> gives (13 Dec 2026).
+    /// </summary>
+    public static string WithoutUnicodeMaths(string taggedLatex) => taggedLatex.Replace(UnicodeMaths + "\n", "");
+
+    /// <summary>Whether this accessible-PDF LaTeX sets its maths in Latin Modern Math (<see cref="UsesUnicodeMaths"/>).</summary>
+    public static bool HasUnicodeMaths(string taggedLatex) => taggedLatex.Contains(UnicodeMaths, StringComparison.Ordinal);
+
+    // Packages that set the maths fonts, or symbols unicode-math clashes with: the PDF keeps them, without unicode-math.
+    private static readonly HashSet<string> OwnMathFonts = new(StringComparer.Ordinal)
+    {
+        "unicode-math", "mathspec", "newtxmath", "newpxmath", "mathptmx", "mathpazo", "txfonts", "pxfonts", "fourier",
+        "fouriernc", "kpfonts", "eulervm", "euler", "cmbright", "mathdesign", "libertinust1math", "stix", "stix2",
+        "lucidabr", "mtpro2", "arev", "concmath", "mathastext", "sansmath", "mathabx", "MnSymbol", "fdsymbol", "boisik",
+        "kpfonts-otf", "notomath", "mlmodern", "lucimatx", "minimalist",
+    };
+
+    private static readonly Regex SetMathFont = new(@"\\setmathfont\b", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Whether the accessible PDF sets the maths in Latin Modern Math (unicode-math): a class of Lilia's own (not a
+    /// publisher's, not slides) and no package with maths fonts of its own (13 Dec 2026, Mohammed's test).
+    /// </summary>
+    public static bool UsesUnicodeMaths(string latex)
+    {
+        var cls = ClassOf(latex);
+        if (cls is null || Publishers.PublisherClasses.Is(cls) || cls == "beamer") return false;
+        var at = latex.IndexOf(@"\begin{document}", StringComparison.Ordinal);
+        var preamble = Comment.Replace(at < 0 ? latex : latex[..at], "");
+        if (SetMathFont.IsMatch(preamble)) return false;
+        foreach (Match m in Regex.Matches(preamble, @"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{(?<names>[^}]*)\}"))
+            if (m.Groups["names"].Value.Split(',').Any(n => OwnMathFonts.Contains(n.Trim()))) return false;
+        return true;
+    }
+
+    private static readonly Regex TabularEnvironment = new(
+        @"\\begin\{(?<env>tabular\*?|tabularx|tabulary)\}(?<body>.*?)\\end\{\k<env>\}", RegexOptions.Compiled | RegexOptions.Singleline);
+    private static readonly Regex RowEnd = new(@"\\\\(?![A-Za-z])", RegexOptions.Compiled);
+
+    /// <summary>
+    /// A table's header row tagged as header cells (TH, Scope Column), not data cells (TD): PAC flagged it and NVDA
+    /// announced no headers. Lilia's tables mark their header row with \liliaHeadRow; each such table is told how
+    /// many rows from the top are headers (a group header row above it counts), and the setting is cleared after it,
+    /// so a table without a header row is left as it was (13 Dec 2026, Mohammed's test). Not a longtable: the tagging
+    /// code makes the rows of its head (\endfirsthead) header cells by itself, its caption row included (checked on a
+    /// 60-row longtable, 13 Dec 2026).
+    /// </summary>
+    internal static string WithHeaderRows(string body) =>
+        TabularEnvironment.Replace(body, m =>
+        {
+            var inner = m.Groups["body"].Value;
+            var head = inner.IndexOf(LatexText.HeadRow.TrimEnd(), StringComparison.Ordinal);
+            if (head < 0 || inner.Contains(@"\begin{tabular", StringComparison.Ordinal)) return m.Value;
+            // The rows down to the header row are headers: a group header row above it too.
+            var headers = string.Join(",", Enumerable.Range(1, RowEnd.Split(inner[..head]).Length));
+            return $"\\tagpdfsetup{{table/header-rows={{{headers}}}}}%\n{m.Value}%\n\\tagpdfsetup{{table/header-rows={{}}}}";
+        });
+
     /// <summary>
     /// The export's main.tex as a tagged PDF/UA-2 source. <paramref name="language"/> is the
     /// document's (BCP 47: "fr", "en-GB"), <paramref name="title"/> its title: PDF/UA needs both.
     /// </summary>
-    public static Result Apply(string latex, string? language, string? title)
+    /// <param name="unicodeMaths">False keeps the maths fonts as they were (<c>Export:UnicodeMathFont</c>).</param>
+    public static Result Apply(string latex, string? language, string? title, bool unicodeMaths = true)
     {
         var lang = string.IsNullOrWhiteSpace(language) ? "en" : language.Trim();
         latex = Regex.Replace(latex, @"^\\DocumentMetadata\{.*\}[ \t]*\n", "", RegexOptions.Multiline);
@@ -217,6 +417,7 @@ public static class TaggedPdf
         });
         body = HereFloat.Replace(body, m => $"\\begin{{{m.Groups["env"].Value}}}[!htbp]");
         body = Highlight(body);
+        body = WithHeaderRows(body);
         var luaUl = false;
         foreach (var (from, to) in new[] { ("st", "strikeThrough"), ("sout", "strikeThrough"), ("ul", "underLine"), ("uline", "underLine") })
         {
@@ -287,6 +488,12 @@ public static class TaggedPdf
             "acmart" => AcmAuthorBoxes + "\n",
             _ => "",
         });
+        // What a screen reader got wrong (Mohammed's test, 13 Dec 2026): reading order, described pictures, the maths
+        // font, the footnote link.
+        sb.Append(ReadingOrder).Append('\n');
+        if (unicodeMaths && UsesUnicodeMaths(latex)) sb.Append(UnicodeMaths).Append('\n');
+        if (Regex.IsMatch(body, @"\\begin\{(?:tikzpicture|tikzcd)\}|\\tikz\b")) sb.Append(TikzTextArtifacts).Append('\n');
+        if (body.Contains(@"\footnote", StringComparison.Ordinal)) sb.Append(FootnoteLinkText.Replace("@WORD@", FootnoteWord(lang))).Append('\n');
         // PDF/UA: the title in the file, shown as the window's title.
         sb.Append("\\ifdefined\\hypersetup\\hypersetup{pdftitle={")
           .Append(LatexText.Escape(title ?? "")).Append("}, pdfdisplaydoctitle=true}\\fi\n");
