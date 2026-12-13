@@ -47,6 +47,15 @@ public sealed record TypstBlockDeleted(int StructureRev, IReadOnlyList<Guid> Ord
 
 public sealed record TypstDocumentDto(Guid Id, string Title, IReadOnlyList<TypstBlockDto> Blocks, int StructureRev = 0);
 
+/// <summary>
+/// <c>PATCH api/typst/documents/{id}</c> (13 Dec 2026): the new title, 1 to <see cref="MaxTitleLength"/> characters once
+/// trimmed. Edit rights. Answers the document's <see cref="TypstDocumentListItem"/>.
+/// </summary>
+public sealed record RenameTypstDocumentRequest(string? Title)
+{
+    public const int MaxTitleLength = 255;
+}
+
 /// <summary><c>afterBlockId</c> null or absent: the block goes first. <c>kind</c> absent: paragraph.</summary>
 public sealed record CreateTypstBlockRequest(Guid? AfterBlockId, string? Kind, string? Source);
 

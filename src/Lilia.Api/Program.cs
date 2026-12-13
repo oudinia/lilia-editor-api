@@ -634,6 +634,8 @@ if (!builder.Environment.IsEnvironment("Testing"))
 builder.Services.AddScoped<AccountDeletionService>();
 builder.Services.AddScoped<TwoStepService>();
 builder.Services.AddScoped<AccountSecurityService>();
+// Per-person limits on the hubs: Typst edits a second, document joins a minute (13 Dec 2026, Typst beta audit B4).
+Lilia.Api.Hubs.HubRateFilterRegistration.AddHubRateFilter(builder.Services);
 builder.Services.AddScoped<Lilia.Api.Features.Desktop.DesktopSignInService>();
 builder.Services.AddScoped<Lilia.Api.Features.Desktop.Contracts.IDesktopSessions>(sp => sp.GetRequiredService<Lilia.Api.Features.Desktop.DesktopSignInService>());
 builder.Services.AddHostedService<AccountErasureBackgroundService>();

@@ -2,6 +2,7 @@ using System.Text;
 using Lilia.Api.Features.Platform.Contracts;
 using Lilia.Api.Features.TypstApp.Contracts;
 using Lilia.Api.Features.TypstApp.Services;
+using Lilia.Api.Services;
 using Lilia.Core.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -22,12 +23,14 @@ public sealed class TypstDocumentsController : ControllerBase
     private readonly TypstDocumentStore _store;
     private readonly TypstLiveWorker _worker;
     private readonly TypstSandbox _sandbox;
+    private readonly IAuditService _audit;
 
-    public TypstDocumentsController(TypstDocumentStore store, TypstLiveWorker worker, TypstSandbox sandbox)
+    public TypstDocumentsController(TypstDocumentStore store, TypstLiveWorker worker, TypstSandbox sandbox, IAuditService audit)
     {
         _store = store;
         _worker = worker;
         _sandbox = sandbox;
+        _audit = audit;
     }
 
     private string? UserId() => User.FindFirst("sub")?.Value
@@ -54,6 +57,35 @@ public sealed class TypstDocumentsController : ControllerBase
     {
         if (await Denied(id, Permissions.Read, ct) is { } no) return no;
         return await _store.GetAsync(id, ct) is { } doc ? Ok(doc) : NotFound();
+    }
+
+    /// <summary>
+    /// Renames the document (13 Dec 2026, Typst beta P2): <c>{"title": "…"}</c>, trimmed, 1 to 255 characters. Edit
+    /// rights (the owner or an editor). 200 with <c>{id, title, updatedAt}</c>; 400 for an empty or too long title.
+    /// </summary>
+    [HttpPatch("{id:guid}")]
+    public async Task<ActionResult<TypstDocumentListItem>> Rename(Guid id, [FromBody] RenameTypstDocumentRequest? body, CancellationToken ct)
+    {
+        if (await Denied(id, Permissions.Write, ct) is { } no) return no;
+        var title = body?.Title?.Replace('\n', ' ').Replace('\r', ' ').Trim() ?? "";
+        if (title.Length == 0) return BadRequest(new { error = "title is required" });
+        if (title.Length > RenameTypstDocumentRequest.MaxTitleLength)
+            return BadRequest(new { error = $"a title holds at most {RenameTypstDocumentRequest.MaxTitleLength} characters" });
+        return await _store.RenameAsync(id, title, ct) is { } renamed ? Ok(renamed) : NotFound();
+    }
+
+    /// <summary>
+    /// Puts the document in the Trash (13 Dec 2026, Typst beta P2), as <c>DELETE /api/documents/{id}</c> does a LaTeX one:
+    /// restorable for 30 days from the Trash. The owner only (403 for a collaborator). 204.
+    /// </summary>
+    [HttpDelete("{id:guid}")]
+    public async Task<ActionResult> Delete(Guid id, CancellationToken ct)
+    {
+        if (await Denied(id, Permissions.Read, ct) is { } no) return no;
+        if (!await _store.IsOwnerAsync(id, UserId()!, ct)) return Forbid();
+        if (!await _store.TrashAsync(id, UserId()!, ct)) return NotFound();
+        await _audit.LogAsync("document.delete", "Document", id.ToString(), new { app = DocumentApps.Typst });
+        return NoContent();
     }
 
     [HttpPost("{id:guid}/blocks")]

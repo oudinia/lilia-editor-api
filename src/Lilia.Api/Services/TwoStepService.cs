@@ -167,10 +167,12 @@ public class TwoStepService
     private static string DeviceKey(string hash) => $"trusted-device:{hash}";
 
     /// <summary>Whether this cookie is one of the account's trusted devices, still valid (cached a minute).</summary>
-    public async Task<bool> IsTrustedAsync(string userId, string? token, DateTime now, CancellationToken ct = default)
+    public async Task<bool> IsTrustedAsync(string userId, string? token, DateTime now, CancellationToken ct = default) =>
+        !string.IsNullOrEmpty(token) && await IsTrustedHashAsync(userId, Hash(token), now, ct);
+
+    /// <summary>As <see cref="IsTrustedAsync"/>, given the token's hash (what <see cref="RememberDeviceSessionAsync"/> keeps).</summary>
+    private async Task<bool> IsTrustedHashAsync(string userId, string hash, DateTime now, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(token)) return false;
-        var hash = Hash(token);
         if (!_cache.TryGetValue(DeviceKey(hash), out (string User, Guid Id)? hit))
         {
             var row = await _db.TrustedDevices.AsNoTracking()
@@ -182,6 +184,52 @@ public class TwoStepService
                 await _db.TrustedDevices.Where(d => d.Id == row.Id).ExecuteUpdateAsync(s => s.SetProperty(d => d.LastUsedAt, now), ct);
         }
         return hit is { } h && h.User == userId;
+    }
+
+    // ── Trusted devices on the hubs (13 Dec 2026) ──────────────────────────
+    // The device cookie's path is /api, so a browser never sends it to /hubs/*. A session that passed the second step
+    // only through its trusted device would be refused there. So when such a session passes on /api, its id is
+    // remembered with the device's hash (Redis when there is one, so an API restart keeps it), and the hubs accept
+    // the session while that device is still trusted: forgetting the device closes the hubs to it within a minute.
+
+    public static readonly TimeSpan DeviceSessionLife = TimeSpan.FromHours(12);
+    private static string DeviceSessionKey(string sessionId) => $"two-step:device-session:{sessionId}";
+
+    /// <summary>This session passed on /api with this trusted device: the hubs may let it in (see above).</summary>
+    public async Task RememberDeviceSessionAsync(string userId, string sessionId, string deviceToken, CancellationToken ct = default)
+    {
+        var seen = $"two-step:device-session-seen:{sessionId}";
+        if (_cache.TryGetValue(seen, out _)) return;
+        var value = $"{userId}\n{Hash(deviceToken)}";
+        try
+        {
+            if (_limits is not null)
+                await _limits.SetStringAsync(DeviceSessionKey(sessionId), value,
+                    new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = DeviceSessionLife }, ct);
+            else _cache.Set(DeviceSessionKey(sessionId), value, DeviceSessionLife);
+            _cache.Set(seen, true, TimeSpan.FromMinutes(5));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "[TwoStep] could not remember the trusted-device session for the hubs");
+        }
+    }
+
+    /// <summary>Whether this session passed on /api with a device that is still trusted (see above).</summary>
+    public async Task<bool> DeviceSessionPassedAsync(string userId, string? sessionId, DateTime now, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(sessionId)) return false;
+        string? value;
+        try
+        {
+            value = _limits is not null ? await _limits.GetStringAsync(DeviceSessionKey(sessionId), ct) : _cache.Get<string>(DeviceSessionKey(sessionId));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "[TwoStep] could not read the trusted-device session for the hubs");
+            return false;
+        }
+        return value?.Split('\n') is [var user, var hash] && user == userId && await IsTrustedHashAsync(userId, hash, now, ct);
     }
 
     public async Task<IReadOnlyList<TrustedDeviceDto>> DevicesAsync(string userId, string? token, DateTime now, CancellationToken ct = default)

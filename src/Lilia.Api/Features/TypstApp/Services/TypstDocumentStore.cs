@@ -156,6 +156,37 @@ public sealed class TypstDocumentStore
         return new TypstDocumentDto(docId, title, blocks.Select(ToDto).ToList(), structureRev);
     }
 
+    /// <summary>
+    /// Renames the document (13 Dec 2026). Only the <c>documents</c> row's title: the heading block the document was
+    /// created with is the author's text and stays as written. Null when it isn't a Typst document (or is trashed).
+    /// </summary>
+    public async Task<TypstDocumentListItem?> RenameAsync(Guid docId, string title, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var n = await _db.Documents.Where(d => d.Id == docId && d.App == DocumentApps.Typst)
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.Title, title).SetProperty(d => d.UpdatedAt, now), ct);
+        return n == 1 ? new TypstDocumentListItem(docId, title, now) : null;
+    }
+
+    /// <summary>Whether <paramref name="userId"/> owns this Typst document (the one who may put it in the Trash).</summary>
+    public Task<bool> IsOwnerAsync(Guid docId, string userId, CancellationToken ct = default) =>
+        _db.Documents.AsNoTracking().AnyAsync(d => d.Id == docId && d.App == DocumentApps.Typst && d.OwnerId == userId, ct);
+
+    /// <summary>
+    /// To the Trash (13 Dec 2026), as a LaTeX document goes: <c>documents.deleted_at</c> set, nothing removed. The
+    /// documents' soft-delete filter then hides it and its Typst rows everywhere (the list, opening it, the hub, its
+    /// edits); it is listed in the Trash (<c>GET /api/documents/trash</c>), restored by <c>POST /api/documents/{id}/restore</c>,
+    /// and erased with its blocks after 30 days or by <c>DELETE /api/documents/{id}/permanent</c> (the rows cascade).
+    /// False when it isn't the owner's Typst document, or is already in the Trash.
+    /// </summary>
+    public async Task<bool> TrashAsync(Guid docId, string ownerId, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var n = await _db.Documents.Where(d => d.Id == docId && d.App == DocumentApps.Typst && d.OwnerId == ownerId)
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.DeletedAt, now), ct);
+        return n == 1;
+    }
+
     /// <summary>A new block after <paramref name="afterBlockId"/> (null: first). Null when that block isn't in the document.</summary>
     public async Task<TypstBlockDto?> AddBlockAsync(Guid docId, Guid? afterBlockId, string kind, string source, string userId, CancellationToken ct = default)
     {

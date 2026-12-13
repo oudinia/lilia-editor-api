@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using Lilia.Api.Features.TypstApp.Services;
 using Lilia.Import.Services;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -26,21 +27,63 @@ namespace Lilia.Api.Services;
 /// Telemetry: every compile failure writes a `partial_parse` event
 /// with `source_format='typst'` so we see real-world Typst quirks
 /// (catalog gaps, font missing, etc.) as users hit them.
+///
+/// Sandbox (13 Dec 2026, the Typst beta audit B6): given a <see cref="TypstSandbox"/> (the API's, through DI), every
+/// <c>typst compile</c> and <c>typst eval</c> runs in bubblewrap as the Typst app's do: no network, only the compile's
+/// own folder writable, nothing else of the server readable but /usr and the font configuration. Before, the LaTeX app's
+/// Typst preview and exports ran Typst bare, as the API's own user. Without bubblewrap a compile fails (it never falls
+/// back to running bare); <c>TypstApp:Sandbox=none</c> is the switch for a machine without it. Constructed without a
+/// sandbox (the tests' <c>new TypstCompileService()</c>), Typst runs bare as before.
 /// </summary>
 public class TypstCompileService : ITypstCompileService
 {
     private readonly ILogger<TypstCompileService> _logger;
     private readonly IImportTelemetrySink _telemetry;
     private readonly TypstCompileOptions _options;
+    private readonly TypstSandbox? _sandbox;
 
     public TypstCompileService(
         ILogger<TypstCompileService>? logger = null,
         IImportTelemetrySink? telemetry = null,
-        TypstCompileOptions? options = null)
+        TypstCompileOptions? options = null,
+        TypstSandbox? sandbox = null)
     {
         _logger = logger ?? NullLogger<TypstCompileService>.Instance;
         _telemetry = telemetry ?? new NoopImportTelemetrySink();
         _options = options ?? new TypstCompileOptions();
+        _sandbox = sandbox;
+    }
+
+    /// <summary>Whether Typst runs in bubblewrap here (a sandbox given, and not set to "none").</summary>
+    internal bool Sandboxed => _sandbox?.Sandboxed == true;
+
+    /// <summary>
+    /// The process for <c>typst &lt;args&gt;</c> in <paramref name="workDir"/>: through the sandbox when there is one
+    /// (which throws <see cref="InvalidOperationException"/> without bubblewrap), else the binary itself.
+    /// </summary>
+    internal ProcessStartInfo Prepare(string binary, string workDir, IReadOnlyList<string> args)
+    {
+        if (_sandbox is not null) return _sandbox.Build(workDir, args);
+        var psi = new ProcessStartInfo
+        {
+            FileName = binary,
+            WorkingDirectory = workDir,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        return psi;
+    }
+
+    /// <summary>Starts it: from the sandbox's own thread when sandboxed (its <c>--die-with-parent</c> needs one that lives).</summary>
+    private async Task<Process> StartAsync(ProcessStartInfo psi)
+    {
+        if (_sandbox is not null) return await _sandbox.StartAsync(psi);
+        var proc = new Process { StartInfo = psi };
+        proc.Start();
+        return proc;
     }
 
     /// <summary>
@@ -164,37 +207,34 @@ public class TypstCompileService : ITypstCompileService
             ct = Lilia.Engines.CompileSlots.With(ct);
             using var slot = await Lilia.Engines.CompileSlots.EnterTypstAsync(ct);
             var stopwatch = Stopwatch.StartNew();
-            var psi = new ProcessStartInfo
-            {
-                FileName = binary,
-                WorkingDirectory = workDir,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            psi.ArgumentList.Add("compile");
-            psi.ArgumentList.Add("--root");
-            psi.ArgumentList.Add(workDir);
+            var args = new List<string> { "compile", "--root", workDir };
             // The accessible PDF (launch-bot #259, 19 Nov 2026): Typst writes PDF/UA-1 and refuses, with an error, what
             // the standard forbids (no title, an image without alt text, maths without alt text, a skipped heading level).
             if (standard == TypstPdfStandard.Ua1 && format == TypstOutputFormat.Pdf)
-            {
-                psi.ArgumentList.Add("--pdf-standard");
-                psi.ArgumentList.Add("ua-1");
-            }
-            psi.ArgumentList.Add(sourceFile);
-            psi.ArgumentList.Add(outputFile);
+                args.AddRange(["--pdf-standard", "ua-1"]);
+            args.Add(sourceFile);
+            args.Add(outputFile);
 
-            using var proc = new Process { StartInfo = psi };
+            ProcessStartInfo psi;
+            try
+            {
+                psi = Prepare(binary, workDir, args);
+            }
+            catch (InvalidOperationException ex)
+            {
+                _logger.LogError(ex, "Typst compile refused: the sandbox cannot run");
+                return TypstCompileResult.Failure($"Typst cannot run in its sandbox: {ex.Message}");
+            }
+
+            using var proc = await StartAsync(psi);
             var stderrSb = new StringBuilder();
             proc.ErrorDataReceived += (_, e) =>
             {
-                if (e.Data is not null) stderrSb.AppendLine(e.Data);
+                if (e.Data is not null) lock (stderrSb) stderrSb.AppendLine(e.Data);
             };
-
-            proc.Start();
+            proc.OutputDataReceived += (_, _) => { };
             proc.BeginErrorReadLine();
+            proc.BeginOutputReadLine();
 
             // Apply per-compile timeout to keep one bad doc from
             // wedging the worker.
@@ -226,7 +266,9 @@ public class TypstCompileService : ITypstCompileService
             }
 
             stopwatch.Stop();
-            var stderr = stderrSb.ToString();
+            // WaitForExitAsync waits for the redirected streams to reach their end, so stderr is complete here.
+            string stderr;
+            lock (stderrSb) stderr = stderrSb.ToString();
 
             if (proc.ExitCode != 0)
             {
@@ -286,24 +328,8 @@ public class TypstCompileService : ITypstCompileService
     {
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = binary,
-                WorkingDirectory = workDir,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            psi.ArgumentList.Add("eval");
-            psi.ArgumentList.Add(expression);
-            psi.ArgumentList.Add("--in");
-            psi.ArgumentList.Add(sourceFile);
-            psi.ArgumentList.Add("--root");
-            psi.ArgumentList.Add(workDir);
-
-            using var proc = Process.Start(psi);
-            if (proc is null) return null;
+            var psi = Prepare(binary, workDir, ["eval", expression, "--in", sourceFile, "--root", workDir]);
+            using var proc = await StartAsync(psi);
             var stdout = proc.StandardOutput.ReadToEndAsync(ct);
             var stderr = proc.StandardError.ReadToEndAsync(ct);
 
