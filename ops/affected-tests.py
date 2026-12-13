@@ -6,7 +6,7 @@ run only tests for which code has been modified").
                                           head: a commit to look at instead of the working tree's
 
 Prints a JSON object: {"mode": "all" | "some" | "fast" | "none", "filter": "...", "classes": n,
-"why": [...], "admin": bool, "migrations": bool}. ops/ci-local.sh runs the tests it names; the
+"why": [...], "admin": bool, "migrations": bool, "a11y": bool, "a11y_why": "..."} (a11y: the accessibility guard, A11Y). ops/ci-local.sh runs the tests it names; the
 nightly run (ops/tex-tests.sh on the server) runs every test, so whatever this misses is found
 within a day.
 
@@ -43,6 +43,28 @@ MODEL = [r"^src/Lilia\.Infrastructure/Migrations/", r"^src/Lilia\.Infrastructure
          r"^src/Lilia\.Core/Entities/"]
 # Nothing a test runs: documentation, the GitHub workflows (disabled), server scripts.
 NOTHING = [r"\.md$", r"^docs/", r"^\.github/", r"^ops/", r"\.gitignore$", r"^LICENSE"]
+# The accessibility guard (13 Dec 2026: the accessible PDF and EPUB must not regress silently; the nightly run is stopped,
+# so it runs when the code it guards changes). A change here runs Category=A11yGuard (veraPDF PDF/UA-2 on a thesis and an
+# ACM paper; EPUBCheck and Ace on the thesis' EPUB) as CI's "a11y" step, about 1 to 2 minutes; otherwise "skip a11y".
+# The accessible PDF's code (tagging, formulas' alt text and words, document language), the EPUB export, and the
+# compile templates the accessible PDF is made from (the LaTeX export, its preamble, tables' header rows, the publisher
+# classes, Lilia's theme). CI_A11Y=1 runs it whatever changed, CI_A11Y=0 never; ops/a11y-check.sh runs it on demand.
+A11Y = [
+    r"(^|/)TaggedPdf[^/]*$", r"(^|/)TaggedMath[^/]*$", r"(^|/)MathSpeech[^/]*$", r"(^|/)SreMathSpeech[^/]*$",
+    r"(^|/)DocumentLanguage[^/]*$", r"(^|/)Features/EpubExport/",
+    r"^src/Lilia\.Api/Services/LaTeXExportService\.cs$", r"^src/Lilia\.Engines/LaTeXPreamble[^/]*\.cs$",
+    r"^src/Lilia\.Engines/TableLayout\.cs$", r"^src/Lilia\.Engines/Publishers/", r"^src/Lilia\.Engines/Themes/[^/]*\.sty$",
+    r"^tests/Lilia\.Api\.Tests/Features/Accessibility/", r"^ops/a11y-check\.sh$",
+]
+
+
+def a11y(changed):
+    """Whether CI runs the accessibility guard, and why: the first changed path it guards, or the override."""
+    forced = os.environ.get("CI_A11Y", "")
+    if forced in ("0", "1"):
+        return forced == "1", f"CI_A11Y={forced}"
+    hit = next((c for c in changed if any_match(c, A11Y)), None)
+    return (True, f"{hit} changed") if hit else (False, "no accessible-PDF or EPUB code changed")
 
 # The chooser (29 Nov 2026, the owner: "3 min max" for an admin change, "add a layer to choose what to run each time").
 #   CI_ONLY="AskLilia Billing"  run only the tests whose name holds one of these words, whatever changed
@@ -358,9 +380,10 @@ def main():
         changed += [l for l in git("diff", "--name-only", "HEAD").splitlines() if l and l not in changed]
     sel = select(changed)
     flt = "(" + "|".join(f"FullyQualifiedName~{c}" for c in sel["classes"]) + ")" if sel["classes"] else ""
+    guard, guard_why = a11y(changed)
     print(json.dumps({"mode": sel["mode"], "filter": flt, "classes": len(sel["classes"]), "why": [sel["why"]],
                       "changed": len(changed), "admin": sel["admin"], "migrations": sel["migrations"],
-                      "build": sel.get("build", True)}))
+                      "build": sel.get("build", True), "a11y": guard, "a11y_why": guard_why}))
 
 
 if __name__ == "__main__":
@@ -370,4 +393,4 @@ if __name__ == "__main__":
         raise
     except Exception as e:  # never fewer tests because the selector broke
         print(json.dumps({"mode": "all", "filter": "", "classes": 0, "why": [f"the selector failed: {e}"],
-                          "changed": 0, "admin": True, "migrations": True}))
+                          "changed": 0, "admin": True, "migrations": True, "a11y": True, "a11y_why": "the selector failed"}))
