@@ -30,6 +30,28 @@ public static class FractionalKey
         return keys;
     }
 
+    /// <summary>
+    /// <paramref name="count"/> keys in order, strictly between <paramref name="before"/> and <paramref name="after"/>
+    /// (null: the open end), spread evenly by halving (13 Dec 2026, review of #829: a tied run or a whole document is
+    /// re-keyed with these). Keys stay short: n keys over the whole range take about log62(n) + 1 characters.
+    /// </summary>
+    public static IReadOnlyList<string> Spread(string? before, string? after, int count)
+    {
+        var keys = new List<string>(Math.Max(count, 0));
+        Fill(before, after, count, keys);
+        return keys;
+
+        static void Fill(string? lo, string? hi, int n, List<string> into)
+        {
+            if (n <= 0) return;
+            var mid = Between(lo, hi);
+            var left = (n - 1) / 2;
+            Fill(lo, mid, left, into);
+            into.Add(mid);
+            Fill(mid, hi, n - 1 - left, into);
+        }
+    }
+
     public static bool IsValid(string? key)
     {
         if (string.IsNullOrEmpty(key) || key[^1] == '0') return false;

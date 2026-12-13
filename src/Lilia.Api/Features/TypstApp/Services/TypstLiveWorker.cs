@@ -175,6 +175,30 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
     }
 
     /// <summary>
+    /// <paramref name="message"/> as <paramref name="method"/> to every connection viewing the document (13 Dec 2026,
+    /// review of #829: <c>TypstStructureChanged</c>): the document's group, the same connections <c>TypstCompiled</c>
+    /// goes to. Nobody viewing: nothing sent. A failed send is logged, never thrown: the change is already committed.
+    /// </summary>
+    public async Task SendToViewersAsync(Guid docId, string method, object message)
+    {
+        if (!_docs.TryGetValue(docId, out var doc)) return;
+        var viewers = doc.ViewerConnections();
+        if (viewers.Count == 0) return;
+        try
+        {
+            await _hub.Clients.Clients(viewers).SendAsync(method, message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[TypstApp] could not send {Method} for {DocId}", method, docId);
+        }
+    }
+
+    /// <summary>For the tests: whether this connection views the document.</summary>
+    internal bool IsViewing(Guid docId, string connectionId) =>
+        _docs.TryGetValue(docId, out var doc) && doc.ViewerConnections().Contains(connectionId);
+
+    /// <summary>
     /// Compile the document again (its blocks as committed). Does nothing for a document nobody has open. While a
     /// compile runs, this only marks one more as pending.
     /// </summary>
@@ -784,6 +808,12 @@ public sealed class TypstLiveWorker : IHostedService, IDisposable
             {
                 _send.Release();
             }
+        }
+
+        /// <summary>The connections viewing this document now.</summary>
+        public IReadOnlyList<string> ViewerConnections()
+        {
+            lock (_gate) return _viewers.Keys.ToList();
         }
 
         public async Task SendFullAsync(string connectionId)

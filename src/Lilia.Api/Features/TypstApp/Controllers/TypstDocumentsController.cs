@@ -70,6 +70,7 @@ public sealed class TypstDocumentsController : ControllerBase
         var block = await _store.AddBlockAsync(id, body.AfterBlockId, kind, source, UserId()!, ct);
         if (block is null) return NotFound(new { error = "afterBlockId is not a block of this document" });
         _worker.RequestCompile(id, null);
+        await AnnounceAsync(block);
         return Ok(block);
     }
 
@@ -81,7 +82,9 @@ public sealed class TypstDocumentsController : ControllerBase
         if (body.AfterBlockId == blockId) return BadRequest(new { error = "a block can't go after itself" });
         var block = await _store.MoveBlockAsync(id, blockId, body.AfterBlockId, ct);
         if (block is null) return NotFound(new { error = "the block or afterBlockId is not a block of this document" });
+        if (_store.LastStructureChange is null) return Ok(block); // already there: nothing changed, nothing to say
         _worker.RequestCompile(id, null);
+        await AnnounceAsync(block);
         return Ok(block);
     }
 
@@ -91,6 +94,7 @@ public sealed class TypstDocumentsController : ControllerBase
         if (await Denied(id, Permissions.Write, ct) is { } no) return no;
         if (!await _store.DeleteBlockAsync(id, blockId, ct)) return NotFound();
         _worker.RequestCompile(id, null);
+        await AnnounceAsync(null);
         return NoContent();
     }
 
@@ -139,4 +143,14 @@ public sealed class TypstDocumentsController : ControllerBase
         var safe = new string(title.Select(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_' ? c : '_').ToArray()).Trim();
         return $"{(safe.Length == 0 ? "document" : safe[..Math.Min(safe.Length, 80)])}.{ext}";
     }
+
+    /// <summary>
+    /// The add, move or delete just committed, to the document's viewers on the hub (13 Dec 2026, review of #829: another
+    /// open tab kept its old list until reloaded). <paramref name="block"/>: the added or moved block; null for a delete.
+    /// </summary>
+    private Task AnnounceAsync(TypstBlockDto? block) =>
+        _store.LastStructureChange is { } c
+            ? _worker.SendToViewersAsync(c.DocId, TypstHubEvents.StructureChanged,
+                new TypstStructureChanged(c.DocId, c.StructureRev, c.Change, c.BlockId, block, c.Order, c.Rekeyed))
+            : Task.CompletedTask;
 }

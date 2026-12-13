@@ -25,7 +25,7 @@ public sealed record TypstDocumentListItem(Guid Id, string Title, DateTime Updat
 /// <summary>A block as the editor holds it. <c>sortKey</c> orders the blocks (byte order); the list comes ordered.</summary>
 public sealed record TypstBlockDto(Guid Id, string Kind, string Source, int Rev, string SortKey);
 
-public sealed record TypstDocumentDto(Guid Id, string Title, IReadOnlyList<TypstBlockDto> Blocks);
+public sealed record TypstDocumentDto(Guid Id, string Title, IReadOnlyList<TypstBlockDto> Blocks, int StructureRev = 0);
 
 /// <summary><c>afterBlockId</c> null or absent: the block goes first. <c>kind</c> absent: paragraph.</summary>
 public sealed record CreateTypstBlockRequest(Guid? AfterBlockId, string? Kind, string? Source);
@@ -66,10 +66,34 @@ public sealed record TypstCompiled(
     IReadOnlyList<TypstPage> Pages,
     IReadOnlyList<TypstDiagnostic> Diagnostics);
 
+/// <summary>
+/// A block was added, moved or deleted (13 Dec 2026, review of #829: another open tab kept its old block list until it
+/// was reloaded). Sent to every connection that joined the document (<c>JoinTypstDocument</c>), the one whose tab made
+/// the change included, after the change is committed.
+/// <list type="bullet">
+/// <item><c>structureRev</c>: the document's structure revision after the change (<c>GET</c> gives the current one as
+/// <c>structureRev</c>). Each add, move or delete adds one; an event at or below the revision a tab holds is old news.</item>
+/// <item><c>change</c>: "added", "moved" or "deleted"; <c>blockId</c>: the block it concerns.</item>
+/// <item><c>block</c>: that block as stored (source, rev, new sortKey) for "added" and "moved"; null for "deleted".</item>
+/// <item><c>order</c>: the id of every block of the document, in order, after the change: the truth for the list.</item>
+/// <item><c>rekeyed</c>: other blocks got new sort keys too (a tie or a key too long was met); <c>sortKey</c>s a tab
+/// holds are then stale. Order by <c>order</c>, never by a held <c>sortKey</c>.</item>
+/// </list>
+/// </summary>
+public sealed record TypstStructureChanged(
+    Guid DocId,
+    int StructureRev,
+    string Change,
+    Guid BlockId,
+    TypstBlockDto? Block,
+    IReadOnlyList<Guid> Order,
+    bool Rekeyed);
+
 /// <summary>The hub's server-to-client method names.</summary>
 public static class TypstHubEvents
 {
     public const string EditAck = "TypstEditAck";
     public const string EditConflict = "TypstEditConflict";
     public const string Compiled = "TypstCompiled";
+    public const string StructureChanged = "TypstStructureChanged";
 }

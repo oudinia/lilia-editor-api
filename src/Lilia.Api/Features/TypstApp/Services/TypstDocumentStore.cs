@@ -148,73 +148,114 @@ public sealed class TypstDocumentStore
         var title = await _db.Documents.AsNoTracking().Where(d => d.Id == docId && d.App == DocumentApps.Typst)
             .Select(d => d.Title).FirstOrDefaultAsync(ct);
         if (title is null) return null;
+        // The structure's revision before the blocks (13 Dec 2026): never newer than the list, so a hub event the list
+        // already includes is applied again (harmless: it carries the whole order) rather than one it lacks skipped.
+        var structureRev = await _db.TypstDocuments.AsNoTracking().Where(t => t.DocumentId == docId)
+            .Select(t => t.StructureRev).FirstOrDefaultAsync(ct);
         var blocks = await OrderedBlocksAsync(docId, ct);
-        return new TypstDocumentDto(docId, title, blocks.Select(ToDto).ToList());
+        return new TypstDocumentDto(docId, title, blocks.Select(ToDto).ToList(), structureRev);
     }
 
     /// <summary>A new block after <paramref name="afterBlockId"/> (null: first). Null when that block isn't in the document.</summary>
     public async Task<TypstBlockDto?> AddBlockAsync(Guid docId, Guid? afterBlockId, string kind, string source, string userId, CancellationToken ct = default)
     {
-        var keys = (await OrderedBlocksAsync(docId, ct)).Select(b => (b.Id, b.SortKey)).ToList();
-        var (found, before, after) = Place(keys, afterBlockId);
-        if (!found) return null;
-        var block = NewBlock(docId, FractionalKey.Between(before, after), kind, source, userId, DateTime.UtcNow);
-        _db.TypstBlocks.Add(block);
-        await _db.SaveChangesAsync(ct);
-        await TouchAsync(docId, structure: true, ct);
-        return ToDto(block);
+        var block = NewBlock(docId, "", kind, source, userId, DateTime.UtcNow);
+        var placed = await PlaceInLockAsync(docId, block.Id, afterBlockId, "added", block, ct);
+        return placed is null ? null : ToDto(block);
     }
 
     /// <summary>
     /// The block moved after <paramref name="afterBlockId"/> (null: first), 13 Dec 2026 (Zayd: blocks reordered in flow
     /// and blocks modes). Only its key changes: its source and rev stay as they are, so the Typst is moved as written and
-    /// an edit in flight still lands. Already there: unchanged. Null when either block isn't in the document.
+    /// an edit in flight still lands. Already there: unchanged (no write, no structure revision). Null when either block
+    /// isn't in the document.
     /// </summary>
-    public async Task<TypstBlockDto?> MoveBlockAsync(Guid docId, Guid blockId, Guid? afterBlockId, CancellationToken ct = default)
-    {
-        var blocks = await OrderedBlocksAsync(docId, ct);
-        var at = blocks.FindIndex(b => b.Id == blockId);
-        if (at < 0) return null;
-        var moving = blocks[at];
-        var rest = blocks.Where(b => b.Id != blockId).Select(b => (b.Id, b.SortKey)).ToList();
-        var (found, before, after) = Place(rest, afterBlockId);
-        if (!found) return null;
-        var wanted = afterBlockId is { } a ? rest.FindIndex(k => k.Id == a) + 1 : 0;
-        if (wanted == at) return ToDto(moving);
-        var key = FractionalKey.Between(before, after);
-        var n = await _db.TypstBlocks.Where(b => b.Id == blockId && b.DocumentId == docId)
-            .ExecuteUpdateAsync(s => s.SetProperty(b => b.SortKey, key), ct);
-        if (n == 0) return null;
-        await TouchAsync(docId, structure: true, ct);
-        moving.SortKey = key;
-        return ToDto(moving);
-    }
+    public async Task<TypstBlockDto?> MoveBlockAsync(Guid docId, Guid blockId, Guid? afterBlockId, CancellationToken ct = default) =>
+        await PlaceInLockAsync(docId, blockId, afterBlockId, "moved", null, ct) is { } moved ? ToDto(moved) : null;
 
-    /// <summary>The keys a block after <paramref name="afterBlockId"/> (null: first) goes between; not found when that block isn't there.</summary>
-    private static (bool Found, string? Before, string? After) Place(List<(Guid Id, string SortKey)> keys, Guid? afterBlockId)
-    {
-        if (afterBlockId is not { } a)
-            // No block named: first (what the web half sends for "insert at the top").
-            return (true, null, keys.Count > 0 ? keys[0].SortKey : null);
-        var i = keys.FindIndex(k => k.Id == a);
-        if (i < 0) return (false, null, null);
-        var before = keys[i].SortKey;
-        var after = i + 1 < keys.Count ? keys[i + 1].SortKey : null;
-        // Two blocks that were given the same key (two inserts at once): go after both.
-        while (after is not null && string.CompareOrdinal(after, before) <= 0)
-        {
-            i++;
-            before = keys[i].SortKey;
-            after = i + 1 < keys.Count ? keys[i + 1].SortKey : null;
-        }
-        return (true, before, after);
-    }
-
+    /// <summary>The block removed, in one transaction under the document's lock (as <see cref="PlaceInLockAsync"/>).</summary>
     public async Task<bool> DeleteBlockAsync(Guid docId, Guid blockId, CancellationToken ct = default)
     {
+        LastStructureChange = null;
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        if (await LockStructureAsync(docId, ct) is not { } rev) return false;
         var n = await _db.TypstBlocks.Where(b => b.Id == blockId && b.DocumentId == docId).ExecuteDeleteAsync(ct);
-        if (n > 0) await TouchAsync(docId, structure: true, ct);
-        return n > 0;
+        if (n == 0) return false;
+        var order = (await OrderedBlocksAsync(docId, ct)).Select(b => b.Id).ToList();
+        await CommitStructureAsync(docId, rev + 1, ct);
+        await tx.CommitAsync(ct);
+        LastStructureChange = new TypstStructureChange(docId, "deleted", blockId, rev + 1, order, false);
+        return true;
+    }
+
+    /// <summary>
+    /// The structure change this store (one per request) last committed: what the hub tells the document's other
+    /// viewers (<c>TypstStructureChanged</c>). Null before any, and after an add or move that changed nothing.
+    /// </summary>
+    public TypstStructureChange? LastStructureChange { get; private set; }
+
+    /// <summary>
+    /// An add (<paramref name="adding"/> set) or a move, in one transaction under the document's lock (13 Dec 2026,
+    /// review of #829: 11 parallel "move to top" calls read the same neighbours and wrote ties). The lock is
+    /// <c>SELECT … FOR UPDATE</c> on the <c>typst_documents</c> row: a second add, move or delete of the document waits
+    /// here until this one commits, then reads its keys. <see cref="TypstBlockOrder.Place"/> says the keys (one, a tied
+    /// run, or the whole document when a key would pass <see cref="TypstBlockOrder.MaxKeyLength"/>). The block as
+    /// stored; null when either block isn't the document's.
+    /// </summary>
+    private async Task<TypstBlock?> PlaceInLockAsync(Guid docId, Guid blockId, Guid? afterBlockId, string change, TypstBlock? adding, CancellationToken ct)
+    {
+        LastStructureChange = null;
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        if (await LockStructureAsync(docId, ct) is not { } rev) return null;
+        var blocks = await OrderedBlocksAsync(docId, ct);
+        var block = adding ?? blocks.Find(b => b.Id == blockId);
+        if (block is null) return null;
+        var plan = TypstBlockOrder.Place(blocks.Select(b => (b.Id, b.SortKey)).ToList(), blockId, afterBlockId);
+        if (plan.Outcome == TypstStructureOutcome.NotFound) return null;
+        if (plan.Outcome == TypstStructureOutcome.Unchanged) return block;
+
+        block.SortKey = plan.Keys[blockId];
+        if (adding is not null)
+        {
+            _db.TypstBlocks.Add(adding);
+            await _db.SaveChangesAsync(ct);
+        }
+        var others = plan.Keys.Where(k => adding is null || k.Key != blockId).ToList();
+        if (others.Count == 1)
+        {
+            var (id, key) = (others[0].Key, others[0].Value);
+            await _db.TypstBlocks.Where(b => b.Id == id && b.DocumentId == docId)
+                .ExecuteUpdateAsync(s => s.SetProperty(b => b.SortKey, key), ct);
+        }
+        else if (others.Count > 1)
+        {
+            var ids = others.Select(k => k.Key).ToArray();
+            var keys = others.Select(k => k.Value).ToArray();
+            await _db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE typst_blocks AS b SET sort_key = v.k FROM unnest({ids}::uuid[], {keys}::text[]) AS v(id, k) WHERE b.id = v.id AND b.document_id = {docId}",
+                ct);
+        }
+        await CommitStructureAsync(docId, rev + 1, ct);
+        await tx.CommitAsync(ct);
+        LastStructureChange = new TypstStructureChange(docId, change, blockId, rev + 1, plan.Order, plan.Rekeyed);
+        return block;
+    }
+
+    /// <summary>Locks the document's <c>typst_documents</c> row until the transaction ends; its structure revision, null when there is none.</summary>
+    private async Task<int?> LockStructureAsync(Guid docId, CancellationToken ct)
+    {
+        var rows = await _db.Database
+            .SqlQuery<int>($"SELECT structure_rev AS \"Value\" FROM typst_documents WHERE document_id = {docId} FOR UPDATE")
+            .ToListAsync(ct);
+        return rows.Count == 1 ? rows[0] : null;
+    }
+
+    private async Task CommitStructureAsync(Guid docId, int structureRev, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        await _db.Documents.Where(d => d.Id == docId).ExecuteUpdateAsync(s => s.SetProperty(d => d.UpdatedAt, now), ct);
+        await _db.TypstDocuments.IgnoreQueryFilters().Where(t => t.DocumentId == docId)
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.StructureRev, structureRev), ct);
     }
 
     /// <summary>
