@@ -122,8 +122,10 @@ public sealed class EpubV2SpokenMath : IEpubV2MathConverter
         if (head < 0) return mathml;
         var open = mathml[..head];
         var attr = $" alttext=\"{EpubV2Xml.Attr(words)}\"";
-        var replaced = System.Text.RegularExpressions.Regex.Replace(open, @"\salttext=""[^""]*""", attr.Replace("$", "$$"));
-        if (replaced == open) replaced = open + attr;
+        // 13 Dec 2026 (Mohammed's A1 rerun): "replaced == open" also held when the words equal the LaTeX ("L", "n"), so a
+        // second alttext was appended and the chapter stopped being well-formed XML. Ask whether there is one instead.
+        var existing = new System.Text.RegularExpressions.Regex(@"\salttext=""[^""]*""");
+        var replaced = existing.IsMatch(open) ? existing.Replace(open, attr.Replace("$", "$$"), 1) : open + attr;
         return replaced + mathml[head..];
     }
 
