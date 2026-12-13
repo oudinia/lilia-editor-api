@@ -632,7 +632,8 @@ public class DocumentExportService : IDocumentExportService
             var made = TaggedPdf.Apply(latex, DocumentLanguage.For(doc).Code, doc.Title);
             latex = made.Latex;
             engine = TaggedPdf.Engine;
-            // Each formula's words as its /Alt, beside its MathML (13 Dec 2026): "a over b", not its LaTeX.
+            // Each formula's words as its /Alt, beside its MathML (13 Dec 2026): "a over b", not glyph soup for a reader that
+            // reads the text layer (NVDA with Edge). Export:SpokenMathAlt=false turns it off.
             if (_mathSpeech is not null)
                 using (Lilia.Core.Diagnostics.Timing.Measure("pdf.speech"))
                     latex = (await _mathSpeech.AddAsync(latex, DocumentLanguage.For(doc).Code, doc.CustomPreamble)).Latex;

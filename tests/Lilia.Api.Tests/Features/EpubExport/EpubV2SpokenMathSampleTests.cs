@@ -92,7 +92,7 @@ public class EpubV2SpokenMathSampleTests : IntegrationTestBase
         var tex = new LaTeXExportService(null!, null!, NullLogger<LaTeXExportService>.Instance)
             .BuildSingleFileLatex(doc, pdfBlocks, [], new LaTeXExportOptions { Tagged = true });
         var made = TaggedPdf.Apply(tex, doc.Language, doc.Title);
-        var (spoken, outcome) = await new TaggedMathSpeech(MathSpeechTests.Katex, speech, NullLogger<TaggedMathSpeech>.Instance).AddAsync(made.Latex, "en", null);
+        var (spoken, outcome) = await new TaggedMathSpeech(MathSpeechTests.Katex, speech, NullLogger<TaggedMathSpeech>.Instance, TaggedMathAltTests.On).AddAsync(made.Latex, "en", null);
         _out.WriteLine($"PDF: {outcome.Spoken} of {outcome.Formulas} formulas spoken in {outcome.Milliseconds} ms");
         await File.WriteAllTextAsync(Path.Combine(OutDir, "thesis-spoken.tex"), spoken);
         var pdf = await new LaTeXRenderService(NullLogger<LaTeXRenderService>.Instance).RenderToPdfAsync(spoken, TaggedPdf.Engine, timeout: 240);

@@ -9,7 +9,13 @@ namespace Lilia.Api.Services;
 /// tagged LaTeX is read by KaTeX (MathML, the converter the EPUB uses, with the document's editor macros), spoken by
 /// <see cref="IMathSpeech"/>, and given its words with <see cref="TaggedMathAlt"/>. A formula KaTeX or the engine can't
 /// read gets no words and keeps its MathML alone, as before; speech missing altogether leaves the LaTeX untouched. Never
-/// fails the export. <c>Export:SpokenMathAlt=false</c> turns it off.
+/// fails the export.
+///
+/// <para><b>On by default</b> (<c>Export:SpokenMathAlt</c>, false turns it off). Weighed on 13 Dec 2026: a PDF
+/// <c>/Alt</c> tells a reader to say it instead of the formula's contents, so a MathML-aware reader might not step through
+/// the MathML. But Mohammed's test with NVDA and Edge showed Edge reads the PDF's text layer, not its MathML: without an
+/// <c>/Alt</c> the formulas came out as glyph soup ("∂ u ∂ t = α ∂ 2 u…", U+FE02 for the big brackets). The words are
+/// what that reader can say.</para>
 /// </summary>
 public sealed class TaggedMathSpeech
 {
@@ -25,6 +31,9 @@ public sealed class TaggedMathSpeech
         _logger = logger;
         _enabled = config?.GetValue<bool?>("Export:SpokenMathAlt") ?? true;
     }
+
+    /// <summary>Whether the PDF's formulas get spoken alt text here (<c>Export:SpokenMathAlt</c>, true by default).</summary>
+    public bool Enabled => _enabled;
 
     /// <summary>How the last call went, for the log and the tests.</summary>
     public sealed record Outcome(int Formulas, int Spoken, long Milliseconds);

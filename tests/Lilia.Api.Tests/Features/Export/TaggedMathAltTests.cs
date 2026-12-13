@@ -91,12 +91,32 @@ public class TaggedMathAltTests
         TaggedMathAlt.ForTex(null).Should().BeEmpty();
     }
 
+    /// <summary>The PDF part explicitly on (<c>Export:SpokenMathAlt=true</c>; it is on by default too).</summary>
+    internal static readonly IConfiguration On =
+        new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Export:SpokenMathAlt"] = "true" }).Build();
+
+    [Fact]
+    public async Task The_PDF_part_is_on_by_default_and_the_setting_turns_it_off()
+    {
+        // On by default (13 Dec 2026): NVDA with Edge reads the PDF's text layer, not its MathML, so without the words the
+        // formulas were glyph soup. Export:SpokenMathAlt=false leaves the LaTeX as it was.
+        using var speech = MathSpeechTests.NewSpeech();
+        foreach (var config in new IConfiguration?[] { null, new ConfigurationBuilder().Build(), On })
+            new TaggedMathSpeech(MathSpeechTests.Katex, speech, NullLogger<TaggedMathSpeech>.Instance, config).Enabled.Should().BeTrue();
+        var off = new TaggedMathSpeech(MathSpeechTests.Katex, speech, NullLogger<TaggedMathSpeech>.Instance,
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Export:SpokenMathAlt"] = "false" }).Build());
+        off.Enabled.Should().BeFalse();
+        var (tex, outcome) = await off.AddAsync(Body, "en", null);
+        tex.Should().Be(Body);
+        outcome.Formulas.Should().Be(0);
+    }
+
     [Fact]
     public async Task Without_the_speech_engine_the_LaTeX_is_left_as_it_was()
     {
         var speech = new SreMathSpeech(NullLogger<SreMathSpeech>.Instance,
             new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["MathSpeech:SrePath"] = "/nonexistent/sre" }).Build());
-        var step = new TaggedMathSpeech(MathSpeechTests.Katex, speech, NullLogger<TaggedMathSpeech>.Instance);
+        var step = new TaggedMathSpeech(MathSpeechTests.Katex, speech, NullLogger<TaggedMathSpeech>.Instance, On);
 
         var (tex, outcome) = await step.AddAsync(Body, "en", null);
 
@@ -129,7 +149,7 @@ public class TaggedMathAltTests
             .BuildSingleFileLatex(doc, blocks, [], new LaTeXExportOptions { Tagged = true });
         var made = TaggedPdf.Apply(tex, doc.Language, doc.Title);
         using var speech = MathSpeechTests.NewSpeech();
-        var (spoken, outcome) = await new TaggedMathSpeech(MathSpeechTests.Katex, speech, NullLogger<TaggedMathSpeech>.Instance)
+        var (spoken, outcome) = await new TaggedMathSpeech(MathSpeechTests.Katex, speech, NullLogger<TaggedMathSpeech>.Instance, On)
             .AddAsync(made.Latex, doc.Language, null);
 
         outcome.Formulas.Should().BeGreaterThanOrEqualTo(5);
