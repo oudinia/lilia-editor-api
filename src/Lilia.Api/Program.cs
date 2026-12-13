@@ -565,6 +565,8 @@ builder.Services.AddScoped<IBulkImportCompiler, BulkImportDocumentCompiler>();
 Lilia.Api.Features.BulkImport.BulkImportServiceCollectionExtensions.AddBulkImport(builder.Services);
 // The EPUB v2 export (3 Dec 2026): its route exists only with Features:EpubExportV2 on (off by default); nothing is built at start-up.
 Lilia.Api.Features.EpubExport.EpubExportV2Registration.AddEpubExportV2(builder.Services);
+// "Hear your formula" (13 Dec 2026): the public tool's formula → MathML and words, on the EPUB's KaTeX and speech pools.
+builder.Services.AddSingleton<Lilia.Api.Features.Tools.Services.MathSpeechTool>();
 // The EPUB import onto the catalog (3 Dec 2026, piece 3): used only with Features:EpubImportV2 on (off by default).
 Lilia.Api.Features.EpubImport.EpubImportV2Registration.AddEpubImportV2(builder.Services);
 // Lilia for Typst, PoC 1 (12 Dec 2026): its routes and hub exist only with Features:TypstApp on (off by default); nothing starts at start-up.
@@ -830,6 +832,8 @@ builder.Services.AddRateLimiter(options =>
                 httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = desktopSignInPerMinute, Window = TimeSpan.FromMinutes(1) })
             : RateLimitPartition.GetNoLimiter("testing"));
+    // The public "Hear your formula" tool, per address: 30 a minute and 300 a day (13 Dec 2026).
+    Lilia.Api.Features.Tools.Controllers.MathSpeechToolController.AddRateLimit(options);
     options.AddPolicy("strict", httpContext =>
     {
         var partitionKey = httpContext.Connection.RemoteIpAddress?.ToString()
