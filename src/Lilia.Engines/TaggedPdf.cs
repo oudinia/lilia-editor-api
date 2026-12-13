@@ -206,6 +206,51 @@ public static class TaggedPdf
         \AssignStructureRole{para/semantic}{Div}
         """;
 
+    // Each header cell's scope written on the cell itself (/A << /O /Table /Scope /Column >>), as well as through its
+    // class (/C /TH-col, which the ClassMap defines the same). PDF allows either; PAC 2024 and Edge read only /A: PAC said
+    // "Table header cell has no associated subcells" on each TH, and Edge exposed every cell as a data cell (Mohammed's
+    // retest, 13 Dec 2026). After latex-lab marks the header rows (\__tbl_set_header_rows:), each of their cells gets
+    // the TH-col attribute object, one shared object, beside any attribute it has. Only where latex-lab's names exist.
+    private const string HeaderCellScope = """
+        % Header cells carry their scope themselves, not only through their class (TaggedPdf)
+        \ExplSyntaxOn
+        \cs_if_exist:NT \__tbl_set_header_rows:
+          {
+            \tl_new:N \l__lilia_th_ref_tl
+            \tl_new:N \l__lilia_th_attr_tl
+            \clist_new:N \l__lilia_th_cells_clist
+            \cs_new_protected:Npn \__lilia_th_scope:n #1
+              {
+                \tl_set:Ne \l__lilia_th_ref_tl { \pdf_name_from_unicode_e:n {TH-col} }
+                \exp_args:NNV \prop_get:NnNF \g__tag_attr_objref_prop \l__lilia_th_ref_tl \l__lilia_th_attr_tl
+                  {
+                    \pdf_object_unnamed_write:ne { dict } { \exp_args:NNV \prop_item:Nn \g__tag_attr_entries_prop \l__lilia_th_ref_tl }
+                    \exp_args:NNV \prop_gput:Nne \g__tag_attr_objref_prop \l__lilia_th_ref_tl { \pdf_object_ref_last: }
+                    \tl_set:Ne \l__lilia_th_attr_tl { \pdf_object_ref_last: }
+                  }
+                \prop_get:cnNTF { g__tag_struct_#1_prop } { A } \l__lilia_th_ref_tl
+                  {
+                    \tl_remove_all:Nn \l__lilia_th_ref_tl { [ }
+                    \tl_remove_all:Nn \l__lilia_th_ref_tl { ] }
+                    \__tag_struct_prop_gput:nne {#1} {A} { [ \l__lilia_th_ref_tl \c_space_tl \l__lilia_th_attr_tl ] }
+                  }
+                  { \__tag_struct_prop_gput:nne {#1} {A} { \l__lilia_th_attr_tl } }
+              }
+            \cs_new_eq:NN \__lilia_tbl_set_header_rows: \__tbl_set_header_rows:
+            \cs_gset_protected:Npn \__tbl_set_header_rows:
+              {
+                \__lilia_tbl_set_header_rows:
+                \clist_map_inline:Nn \l__tbl_header_rows_clist
+                  {
+                    \clist_set:Ne \l__lilia_th_cells_clist { \seq_item:Nn \g__tbl_struct_cells_seq {##1} }
+                    \clist_map_inline:Nn \l__lilia_th_cells_clist
+                      { \prop_if_exist:cT { g__tag_struct_####1_prop } { \__lilia_th_scope:n {####1} } }
+                  }
+              }
+          }
+        \ExplSyntaxOff
+        """;
+
     // A TikZ picture with alt= is one Figure with that description; the words drawn in it (axis labels, tick numbers,
     // the legend) were part of the Figure's content, and NVDA in Edge read "−3 −2 −1 0 1 2 3 0.2 … σ(2x)" instead of
     // the description. Here they are artifacts: the tagging code's own alt plug, plus a switch to an artifact around
@@ -491,6 +536,7 @@ public static class TaggedPdf
         // What a screen reader got wrong (Mohammed's test, 13 Dec 2026): reading order, described pictures, the maths
         // font, the footnote link.
         sb.Append(ReadingOrder).Append('\n');
+        if (body.Contains(LatexText.HeadRow.TrimEnd(), StringComparison.Ordinal)) sb.Append(HeaderCellScope).Append('\n');
         if (unicodeMaths && UsesUnicodeMaths(latex)) sb.Append(UnicodeMaths).Append('\n');
         if (Regex.IsMatch(body, @"\\begin\{(?:tikzpicture|tikzcd)\}|\\tikz\b")) sb.Append(TikzTextArtifacts).Append('\n');
         if (body.Contains(@"\footnote", StringComparison.Ordinal)) sb.Append(FootnoteLinkText.Replace("@WORD@", FootnoteWord(lang))).Append('\n');
