@@ -1078,8 +1078,10 @@ public sealed class EpubV2BlockRenderer
     /// "celsius"), numbers and angles as siunitx sets them, and degrees in formulas as the degree sign.
     /// 2026-12-12.2 (the tester's science EPUB): accents ({\"U}ber, \c{c}), LaTeX's letter commands (\ss, \o) and \newblock
     /// read as text; the references written through this reader.
-    /// 2026-12-12.3 (Hassan's retest): the references' stock heading ("References") in the document's language.</summary>
-    public const string WriterVersion = "2026-12-12.3";
+    /// 2026-12-12.3 (Hassan's retest): the references' stock heading ("References") in the document's language.
+    /// 2026-12-13.1 (the accessible-maths push): a formula's alttext is its spoken description (Speech Rule Engine,
+    /// ClearSpeak), not its LaTeX; the LaTeX stays as the MathML's annotation.</summary>
+    public const string WriterVersion = "2026-12-13.1";
 
     private readonly EpubV2Catalog _catalog;
     private readonly EpubV2Target _target;
@@ -1101,7 +1103,7 @@ public sealed class EpubV2BlockRenderer
 
     public EpubV2BlockRenderer(EpubV2Catalog catalog, EpubV2Target target, IEpubV2MathConverter math, IEpubV2FragmentCache cache,
         IReadOnlyDictionary<string, string> macros, LanguageNames names, IReadOnlyDictionary<string, string>? theoremNames,
-        EpubV2PictureBudget? pictures = null, EpubV2SourceDocument? document = null, bool bookRtl = false)
+        EpubV2PictureBudget? pictures = null, EpubV2SourceDocument? document = null, bool bookRtl = false, string? speechLocale = null)
     {
         _bookRtl = bookRtl;
         _pictures = pictures;
@@ -1118,6 +1120,8 @@ public sealed class EpubV2BlockRenderer
         var context = JsonSerializer.Serialize(new
         {
             WriterVersion, catalog = catalog.Version, target = target.Slug, names, theoremNames, bookRtl,
+            // 13 Dec 2026: formulas' alttext in words, in this locale (null: the LaTeX).
+            speech = speechLocale,
             macros = macros.OrderBy(m => m.Key, StringComparer.Ordinal).Select(m => m.Key + "=" + m.Value),
             // What a picture is compiled with (piece 2): another preamble or engine draws it again.
             pictures = pictures is not null,

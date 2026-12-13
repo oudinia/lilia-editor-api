@@ -61,8 +61,10 @@ public class DocumentExportService : IDocumentExportService
         IStorageService storageService,
         ILogger<DocumentExportService> logger,
         DocumentVersions? versions = null,
-        IDocumentWatermark? watermark = null)
+        IDocumentWatermark? watermark = null,
+        TaggedMathSpeech? mathSpeech = null)
     {
+        _mathSpeech = mathSpeech;
         _versions = versions;
         _watermark = watermark;
         _context = context;
@@ -77,6 +79,9 @@ public class DocumentExportService : IDocumentExportService
 
     /// <summary>A document over its owner's per-document caps compiles with a watermark (8 Dec 2026, #312).</summary>
     private readonly IDocumentWatermark? _watermark;
+
+    /// <summary>The accessible PDF's formulas with spoken descriptions as their alt text (13 Dec 2026); null: none.</summary>
+    private readonly TaggedMathSpeech? _mathSpeech;
 
     private Func<string, string?>? _labelNumber;
     private Dictionary<Guid, string> _blockNumbers = [];
@@ -627,6 +632,11 @@ public class DocumentExportService : IDocumentExportService
             var made = TaggedPdf.Apply(latex, DocumentLanguage.For(doc).Code, doc.Title);
             latex = made.Latex;
             engine = TaggedPdf.Engine;
+            // Each formula's words as its /Alt, beside its MathML (13 Dec 2026): "a over b", not glyph soup for a reader that
+            // reads the text layer (NVDA with Edge). Export:SpokenMathAlt=false turns it off.
+            if (_mathSpeech is not null)
+                using (Lilia.Core.Diagnostics.Timing.Measure("pdf.speech"))
+                    latex = (await _mathSpeech.AddAsync(latex, DocumentLanguage.For(doc).Code, doc.CustomPreamble)).Latex;
             _logger.LogInformation("[Export] Accessible PDF of {DocumentId}: left out {Dropped}; used but not yet tagged by LaTeX: {Untaggable}",
                 documentId, string.Join(", ", made.Dropped), made.Untaggable.Count == 0 ? "none" : string.Join(", ", made.Untaggable));
         }

@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Lilia.Api.Services;
 using Lilia.Core.Entities;
 using Lilia.Engines;
 using SkiaSharp;
@@ -55,11 +56,15 @@ public sealed class EpubV2Exporter
     private readonly int _maxPictures;
     private readonly TimeSpan _pictureTime;
     private readonly int _prepassWorkers;
+    private readonly bool _prepassConfigured;
     private readonly int _tocDepth;
+    private readonly IMathSpeech? _speech;
 
     public EpubV2Exporter(EpubV2CatalogProvider catalogs, IEpubV2MathConverter math, IEpubV2FragmentCache cache, ILogger<EpubV2Exporter> logger,
-        IEpubV2PictureRenderer? pictures = null, IConfiguration? configuration = null)
+        IEpubV2PictureRenderer? pictures = null, IConfiguration? configuration = null, IMathSpeech? speech = null)
     {
+        // 13 Dec 2026: formulas' alttext in words (EpubV2SpokenMath); null or not installed: the LaTeX, as before.
+        _speech = speech;
         _catalogs = catalogs;
         _math = math;
         _cache = cache;
@@ -72,6 +77,7 @@ public sealed class EpubV2Exporter
         _pictureTime = TimeSpan.FromSeconds(Math.Clamp(configuration?.GetValue<double?>("EpubExport:PictureSeconds") ?? 60, 1, 600));
         // As many as the maths converter can serve at once (its pool), at least one.
         _prepassWorkers = Math.Clamp(configuration?.GetValue<int?>("EpubExport:PrepassWorkers") ?? (math as EpubV2KatexMath)?.Workers ?? 2, 1, 8);
+        _prepassConfigured = configuration?.GetValue<int?>("EpubExport:PrepassWorkers") is not null;
         // 4 Dec 2026, the reader check: how many heading levels the contents list (EPUB 3 nav, EPUB 2 NCX), counted from the
         // book's top level; 3 by default (chapters, sections, subsections).
         _tocDepth = Math.Clamp(configuration?.GetValue<int?>("EpubExport:TocDepth") ?? 3, 1, 6);
@@ -144,15 +150,21 @@ public sealed class EpubV2Exporter
         var names = DocumentLanguage.Names(language);
         var pictures = _pictures is null ? null : new EpubV2PictureBudget(_pictures, _maxPictures, _pictureTime);
         var theoremNames = DocumentLanguage.TheoremNames(language);
-        var renderer = new EpubV2BlockRenderer(catalog, target, math, _cache, macros, names, theoremNames, pictures, doc, language.Rtl);
+        // Spoken alttext in the book's language (13 Dec 2026), when the engine is here: its locale is in the fragments' key.
+        var spoken = _speech is { Available: true } speech ? new EpubV2SpokenMath(math, speech, speech.LocaleFor(language.Code)) : null;
+        IEpubV2MathConverter bookMath = spoken is null ? math : spoken;
+        var renderer = new EpubV2BlockRenderer(catalog, target, bookMath, _cache, macros, names, theoremNames, pictures, doc, language.Rtl, spoken?.Locale);
         // The pre-pass (3 Dec 2026): every block written in parallel into the fragment cache, the formulas KaTeX refuses
         // gathered and drawn together; the writing pass below then reads fragments and answers it already has.
         var mark = clock.ElapsedMilliseconds;
-        var (prepassHits, prepassMisses) = await PrepassAsync(source, catalog, target, math, macros, names, theoremNames, pictures, doc, language.Rtl, ct);
+        // With speech, a formula waits for KaTeX then the speech engine: more blocks at once keep both pools busy.
+        var prepassWorkers = spoken is null || _prepassConfigured ? _prepassWorkers
+            : Math.Clamp(_prepassWorkers + ((_speech as SreMathSpeech)?.Workers ?? 0), 1, 8);
+        var (prepassHits, prepassMisses) = await PrepassAsync(source, catalog, target, bookMath, macros, names, theoremNames, pictures, doc, language.Rtl, spoken?.Locale, prepassWorkers, ct);
         timings["prepass"] = clock.ElapsedMilliseconds - mark;
 
         var bibliography = await BibliographyAsync(source, outline, renderer, ct);
-        var state = new EpubV2WriteState(target, outline, doc, names, language, bibliography, source) { TocDepth = _tocDepth };
+        var state = new EpubV2WriteState(target, outline, doc, names, language, bibliography, source) { TocDepth = _tocDepth, SpokenMath = spoken is not null };
         if (bibliography.Count > 0 && outline.BibliographyBlock is null)
         {
             // Cited references and no bibliography block: the references get a file of their own, at the end.
@@ -225,6 +237,12 @@ public sealed class EpubV2Exporter
         timings["package"] = clock.ElapsedMilliseconds - timings["outline"] - timings["prepass"] - timings["write"];
         timings["maths"] = math.Milliseconds;
         timings["formulas"] = math.Count;
+        if (spoken is not null)
+        {
+            timings["speech"] = spoken.Milliseconds;
+            timings["spoken"] = spoken.Spoken;
+            timings["unspoken"] = spoken.Unspoken;
+        }
         timings["pictures"] = pictures?.Milliseconds ?? 0;
         // Counted in the pre-pass, which met every block first: from the cache, or written (and cached) there.
         _logger.LogInformation("[EpubV2] {Doc}: {Blocks} blocks, {Files} files, {Hits} fragments from cache, {Misses} written, {Warnings} warnings ({Target}) in {Ms} ms ({Timings})",
@@ -247,18 +265,18 @@ public sealed class EpubV2Exporter
     /// </summary>
     private async Task<(int Hits, int Misses)> PrepassAsync(IEpubV2DocumentSource source, EpubV2Catalog catalog, EpubV2Target target,
         IEpubV2MathConverter math, IReadOnlyDictionary<string, string> macros, LanguageNames names, IReadOnlyDictionary<string, string>? theoremNames,
-        EpubV2PictureBudget? pictures, EpubV2SourceDocument doc, bool bookRtl, CancellationToken ct)
+        EpubV2PictureBudget? pictures, EpubV2SourceDocument doc, bool bookRtl, string? speechLocale, int prepassWorkers, CancellationToken ct)
     {
         if (pictures is not null) pictures.Gathering = true;
         var hits = 0;
         var misses = 0;
         var channel = System.Threading.Channels.Channel.CreateBounded<EpubV2SourceBlock>(
-            new System.Threading.Channels.BoundedChannelOptions(_prepassWorkers * 8) { SingleWriter = true });
+            new System.Threading.Channels.BoundedChannelOptions(prepassWorkers * 8) { SingleWriter = true });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var workers = Enumerable.Range(0, _prepassWorkers).Select(n => Task.Run(async () =>
+        var workers = Enumerable.Range(0, prepassWorkers).Select(n => Task.Run(async () =>
         {
             var own = EpubV2Target.Resolve(catalog, target.Slug, out _)!;
-            var r = new EpubV2BlockRenderer(catalog, own, math, _cache, macros, names, theoremNames, pictures, doc, bookRtl);
+            var r = new EpubV2BlockRenderer(catalog, own, math, _cache, macros, names, theoremNames, pictures, doc, bookRtl, speechLocale);
             try
             {
                 await foreach (var block in channel.Reader.ReadAllAsync(stop.Token))
@@ -459,6 +477,8 @@ public sealed class EpubV2Exporter
         public int? BibliographyFile { get; set; }
         /// <summary>The heading levels the contents list, from the book's top level.</summary>
         public int TocDepth { get; init; } = 3;
+        /// <summary>Formulas' alttext is their spoken description (13 Dec 2026), for the accessibility summary.</summary>
+        public bool SpokenMath { get; init; }
         public int CurrentFile { get; private set; } = -1;
         public StreamWriter? Writer { get; private set; }
         public bool HasMath { get; private set; }
@@ -1260,7 +1280,10 @@ public sealed class EpubV2Exporter
         var parts = new List<string> { "This publication has a navigable table of contents and headings in reading order." };
         if (st.Images > 0)
             parts.Add(st.ImagesWithoutAlt == 0 ? "Every image has a text alternative." : $"{st.ImagesWithoutAlt} of {st.Images} images have no text alternative.");
-        if (st.HasMath) parts.Add("Mathematics is written as MathML, with its LaTeX source as alternative text.");
+        // 13 Dec 2026: the alternative text is the formula in words when the speech engine ran.
+        if (st.HasMath) parts.Add(st.SpokenMath
+            ? "Mathematics is written as MathML, with a spoken description of each formula as alternative text and its LaTeX source as an annotation."
+            : "Mathematics is written as MathML, with its LaTeX source as alternative text.");
         if (st.HasPageList) parts.Add("A page list follows the page numbers of the PDF edition.");
         return string.Join(" ", parts);
     }
