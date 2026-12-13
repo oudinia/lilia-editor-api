@@ -80,7 +80,7 @@ public class MathSpeechToolEndpointTests : IntegrationTestBase
         invalid.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         var body = await Json(invalid);
         body.GetProperty("code").GetString().Should().Be("invalid-latex");
-        body.GetProperty("message").GetString().Should().StartWith("This formula couldn't be read: ");
+        body.GetProperty("message").GetString().Should().StartWith("This formula couldn't be read. A { has no matching }. Details: ");
 
         var input = await client.PostAsJsonAsync(Route, new { latex = @"\input{/etc/passwd}" });
         input.StatusCode.Should().Be(HttpStatusCode.BadRequest);

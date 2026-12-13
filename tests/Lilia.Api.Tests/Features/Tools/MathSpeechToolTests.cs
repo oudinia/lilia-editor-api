@@ -120,8 +120,90 @@ public class MathSpeechToolTests
 
         answer.Status.Should().Be(StatusCodes.Status400BadRequest, answer.Speech);
         answer.Code.Should().Be("invalid-latex");
-        answer.Message.Should().StartWith("This formula couldn't be read: ").And.NotContain("KaTeX parse error");
+        answer.Message.Should().StartWith("This formula couldn't be read").And.NotContain("KaTeX parse error");
         answer.Message!.Length.Should().BeGreaterThan("This formula couldn't be read: ".Length + 5);
+    }
+
+    // 14 Dec 2026 (Mohammed's test): a plain sentence first for the usual slips, KaTeX's reason after "Details:".
+    [Theory]
+    [InlineData(@"\frac{a}{", "A { has no matching }.", "expected '}'")]
+    [InlineData(@"\sqrt{x", "A { has no matching }.", "expected '}', got 'EOF'")]
+    [InlineData(@"x}", "A } has no matching {.", "got '}'")]
+    [InlineData(@"\left( x", @"A \left has no matching \right.", @"expected '\right'")]
+    [InlineData(@"x \right)", @"A \right has no matching \left.", @"got '\right'")]
+    [InlineData(@"\begin{pmatrix} a & b", @"A \begin{…} has no matching \end{…}.", @"or \end at end of input")]
+    [InlineData(@"\end{pmatrix}", @"An \end{…} has no matching \begin{…}.", @"got '\end'")]
+    [InlineData(@"\begin{pmatrix} a \end{bmatrix}", @"\begin{pmatrix} is closed by \end{bmatrix}: the names must match.", "mismatch")]
+    [InlineData(@"x^", "A ^ has nothing after it.", "expected group after '^'")]
+    [InlineData(@"x_", "A _ has nothing after it.", "expected group after '_'")]
+    [InlineData(@"a_1_2", "Two _ in a row need braces: write a_{12}, or {a_1}_2.", "double subscript")]
+    [InlineData(@"a^1^2", "Two ^ in a row need braces: write {a^2}^3.", "double superscript")]
+    [InlineData(@"a & b", @"An & works only inside a matrix or table, such as \begin{pmatrix} … \end{pmatrix}.", "got '&'")]
+    [InlineData(@"\notacommand{x}", @"\notacommand isn't a command this tool knows.", @"undefined control sequence: \notacommand")]
+    [InlineData(@"\begin{multline} a \\ b \end{multline}", "The multline environment isn't one this tool knows.", "no such environment: multline")]
+    public async Task A_common_slip_gets_a_plain_sentence_first_then_KaTeXs_reason(string latex, string plain, string katexReason)
+    {
+        var answer = await Tool.HearAsync(latex, CancellationToken.None);
+
+        answer.Code.Should().Be("invalid-latex", answer.Speech);
+        answer.Message.Should().StartWith($"This formula couldn't be read. {plain} Details: ").And.Contain(katexReason);
+    }
+
+    [Fact]
+    public void Any_other_KaTeX_error_keeps_its_reason_alone()
+    {
+        MathSpeechTool.Plain("Too many expansions: infinite loop or need to increase maxExpand setting").Should().BeNull();
+        MathSpeechTool.InvalidMessage("KaTeX parse error: Too many expansions: infinite loop")
+            .Should().Be("This formula couldn't be read: too many expansions: infinite loop.");
+    }
+
+    // 14 Dec 2026 (Mohammed's test): "\begin{equation} E = mc^2 \end{equation}" was read "1 lines Line 1: blank E equals m
+    // c squared blank blank" (KaTeX draws a numbered equation as a table with a number column). One outer equation,
+    // equation* or displaymath goes, with \label, \nonumber and \notag.
+    [Theory]
+    [InlineData(@"\begin{equation} E = mc^2 \end{equation}")]
+    [InlineData(@"\begin{equation*}E=mc^2\end{equation*}")]
+    [InlineData(@"\begin{displaymath} E = mc^2 \end{displaymath}")]
+    [InlineData("\\begin{equation}\n  \\label{eq:einstein}\n  E = mc^2\n\\end{equation}\n")]
+    [InlineData(@"\begin{equation} E = mc^2 \label{eq:e} \nonumber \end{equation}")]
+    [InlineData(@"\begin{equation} E = mc^2 \notag \end{equation}")]
+    [InlineData(@"$$\begin{equation} E = mc^2 \end{equation}$$")]
+    public async Task One_equation_around_the_formula_is_read_as_the_formula_alone(string latex)
+    {
+        var answer = await Tool.HearAsync(latex, CancellationToken.None);
+
+        answer.Status.Should().Be(StatusCodes.Status200OK, answer.Message);
+        answer.Speech.Should().Be("E equals m c squared");
+    }
+
+    [Theory]
+    [InlineData(@"\begin{equation} a \end{equation}", "a")]
+    [InlineData(@"\begin{equation}\label{x}\notag a\nonumber\end{equation}", "a")]
+    // Two equations side by side are not one wrapper: left as typed (KaTeX then says what it thinks).
+    [InlineData(@"\begin{equation} a \end{equation} \begin{equation} b \end{equation}", @"\begin{equation} a \end{equation} \begin{equation} b \end{equation}")]
+    // Only an outer wrapper: an equation inside something else, a \label without one, and other environments stay.
+    [InlineData(@"x + \begin{equation} a \end{equation}", @"x + \begin{equation} a \end{equation}")]
+    [InlineData(@"a \label{x}", @"a \label{x}")]
+    [InlineData(@"\begin{align} a &= b \\ c &= d \end{align}", @"\begin{align} a &= b \\ c &= d \end{align}")]
+    [InlineData(@"\begin{gather} a \end{gather}", @"\begin{gather} a \end{gather}")]
+    [InlineData(@"\begin{equations} a \end{equations}", @"\begin{equations} a \end{equations}")]
+    [InlineData(@"\begin{equation} a \notagged \end{equation}", @"a \notagged")]
+    public void Unwrap_takes_one_outer_equation_only(string latex, string unwrapped)
+    {
+        MathSpeechTool.Unwrap(latex).Should().Be(unwrapped);
+    }
+
+    // align and gather stay as typed (14 Dec 2026): they are several lines, and SRE says so. The numbered ones keep KaTeX's
+    // number columns, read as "blank"; the starred ones and aligned read clean. Pinned so a change here is seen.
+    [Theory]
+    [InlineData(@"\begin{align*} a &= b \\ c &= d \end{align*}", "2 lines Line 1: a equals b Line 2: c equals d")]
+    [InlineData(@"\begin{aligned} a &= b \\ c &= d \end{aligned}", "2 lines Line 1: a equals b Line 2: c equals d")]
+    [InlineData(@"\begin{align} a &= b \\ c &= d \end{align}", "2 lines Line 1: blank a equals b blank blank Line 2: blank c equals d blank blank")]
+    [InlineData(@"\begin{gather} a = b \\ c = d \end{gather}", "2 lines Line 1: blank a equals b blank blank Line 2: blank c equals d blank blank")]
+    public async Task Align_and_gather_are_read_as_lines(string latex, string words)
+    {
+        var answer = await Tool.HearAsync(latex, CancellationToken.None);
+        answer.Speech.Should().Be(words);
     }
 
     [Fact]
@@ -164,6 +246,82 @@ public class MathSpeechToolTests
     public void KaTeXs_message_is_made_readable(string error, string readable)
     {
         MathSpeechTool.Readable(error).Should().Be(readable);
+    }
+
+    // 14 Dec 2026 (Mohammed with NVDA and MathCAT: "quantity lim of with x right arrow 0 below …"): KaTeX's operator name
+    // with its function application inside the munder's base. The base becomes the bare <mi>, the U+2061 follows.
+    private const string M = "http://www.w3.org/1998/Math/MathML";
+    private const string Apply = "\u2061";
+
+    [Fact]
+    public async Task The_limit_example_has_a_bare_lim_under_its_script_and_SRE_says_the_same_words_as_before()
+    {
+        const string latex = @"\lim_{x \to 0} \frac{\sin x}{x} = 1";
+        var (katex, _) = await MathSpeechTests.Katex.ToMathMLOrErrorAsync(latex, display: true, Lilia.Engines.MathMacros.ForEditor(null), CancellationToken.None);
+        katex.Should().Contain($"<munder><mrow><mi>lim</mi><mo>{Apply}</mo></mrow>", "KaTeX 0.16 writes it this way");
+        var before = await Speech.SpeakAsync(katex!, "en", CancellationToken.None);
+
+        var answer = await Tool.HearAsync(latex, CancellationToken.None);
+
+        answer.MathML.Should().Contain("<munder><mi>lim</mi><mrow><mi>x</mi><mo>→</mo><mn>0</mn></mrow></munder>")
+            .And.Contain($"</munder><mo>{Apply}</mo><mfrac>").And.NotContain($"<mi>lim</mi><mo>{Apply}</mo>");
+        // SRE 4.1.6's ClearSpeak reads both the same: the change is for the MathML people copy and their screen readers.
+        before.Text.Should().Be("lim over x right arrow 0 of sine x over x equals 1");
+        answer.Speech.Should().Be(before.Text);
+    }
+
+    [Theory]
+    [InlineData("lim")]
+    [InlineData("max")]
+    [InlineData("min")]
+    [InlineData("sup")]
+    [InlineData("inf")]
+    [InlineData("det")]
+    [InlineData("gcd")]
+    [InlineData("Pr")]
+    [InlineData("liminf")]
+    [InlineData("limsup")]
+    public void An_operator_names_function_application_moves_out_of_the_base(string name)
+    {
+        var mathml = $"<math xmlns=\"{M}\"><mrow><munder><mrow><mi>{name}</mi><mo>{Apply}</mo></mrow><mi>n</mi></munder><mi>a</mi></mrow></math>";
+
+        MathSpeechTool.BareOperatorNames(mathml).Should()
+            .Be($"<math xmlns=\"{M}\"><mrow><munder><mi>{name}</mi><mi>n</mi></munder><mo>{Apply}</mo><mi>a</mi></mrow></math>");
+    }
+
+    [Fact]
+    public async Task Limsup_with_KaTeXs_thin_space_and_munderover_and_msubsup_are_handled_too()
+    {
+        var limsup = (await Tool.HearAsync(@"\limsup_{n\to\infty} a_n", CancellationToken.None)).MathML;
+        limsup.Should().Contain("<munder><mi mathvariant=\"normal\">lim\u2009sup</mi><mrow>").And.Contain($"</munder><mo>{Apply}</mo>");
+
+        MathSpeechTool.BareOperatorNames($"<math xmlns=\"{M}\"><munderover><mrow><mi>max</mi><mo>{Apply}</mo></mrow><mi>a</mi><mi>b</mi></munderover></math>")
+            .Should().Be($"<math xmlns=\"{M}\"><munderover><mi>max</mi><mi>a</mi><mi>b</mi></munderover><mo>{Apply}</mo></math>");
+        MathSpeechTool.BareOperatorNames($"<math xmlns=\"{M}\"><mrow><msubsup><mrow><mi>sup</mi><mo>{Apply}</mo></mrow><mi>a</mi><mi>b</mi></msubsup></mrow></math>")
+            .Should().Be($"<math xmlns=\"{M}\"><mrow><msubsup><mi>sup</mi><mi>a</mi><mi>b</mi></msubsup><mo>{Apply}</mo></mrow></math>");
+    }
+
+    [Fact]
+    public void In_a_parent_whose_children_have_places_the_two_go_into_a_new_mrow()
+    {
+        var mathml = $"<math xmlns=\"{M}\"><mfrac><msub><mrow><mi>max</mi><mo>{Apply}</mo></mrow><mi>i</mi></msub><mn>2</mn></mfrac></math>";
+
+        MathSpeechTool.BareOperatorNames(mathml).Should()
+            .Be($"<math xmlns=\"{M}\"><mfrac><mrow><msub><mi>max</mi><mi>i</mi></msub><mo>{Apply}</mo></mrow><mn>2</mn></mfrac></math>",
+                "the fraction keeps two children");
+    }
+
+    [Theory]
+    [InlineData("<mrow><munder><mrow><mi>f</mi><mo>\u2061</mo></mrow><mi>n</mi></munder></mrow>")]          // not an operator name
+    [InlineData("<mrow><mi>lim</mi><mo>\u2061</mo><mi>x</mi></mrow>")]                                       // no script
+    [InlineData("<mrow><munder><mrow><mi>lim</mi><mo>\u2061</mo><mi>x</mi></mrow><mi>n</mi></munder></mrow>")] // more in the base
+    [InlineData("<mrow><munder><mrow><mi>lim</mi><mo>+</mo></mrow><mi>n</mi></munder></mrow>")]               // not U+2061
+    [InlineData("<mrow><mover><mrow><mi>lim</mi><mo>\u2061</mo></mrow><mi>n</mi></mover></mrow>")]           // over, not under
+    public void Anything_else_is_left_as_it_is(string inner)
+    {
+        var mathml = $"<math xmlns=\"{M}\">{inner}</math>";
+        MathSpeechTool.BareOperatorNames(mathml).Should().Be(mathml);
+        MathSpeechTool.BareOperatorNames("<math><mrow>not xml").Should().Be("<math><mrow>not xml");
     }
 
     private static string? MathSpeechToolAlt(string mathml) =>

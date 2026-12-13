@@ -86,8 +86,9 @@ public sealed class MathSpeechTool
             {
                 if (error is null) return Busy("katex");
                 _logger.LogInformation("[MathSpeechTool] a formula of {Length} characters couldn't be read by KaTeX", tex.Length);
-                return MathSpeechToolAnswer.Refused("invalid-latex", "This formula couldn't be read: " + Readable(error));
+                return MathSpeechToolAnswer.Refused("invalid-latex", InvalidMessage(error));
             }
+            mathml = BareOperatorNames(mathml);
             var spoken = await _speech.SpeakAsync(mathml, Locale, timeout.Token);
             if (spoken.Failed) return Busy("speech");
             if (spoken.Text is not { Length: > 0 } words)
@@ -110,7 +111,13 @@ public sealed class MathSpeechTool
         return MathSpeechToolAnswer.Unavailable("busy", "The service is busy, try again in a moment.");
     }
 
-    /// <summary>The input without surrounding whitespace and one pair of maths delimiters ($…$, $$…$$, \[…\], \(…\)).</summary>
+    /// <summary>
+    /// The input without surrounding whitespace, one pair of maths delimiters ($…$, $$…$$, \[…\], \(…\)), then one
+    /// outer <c>equation</c>, <c>equation*</c> or <c>displaymath</c> with its <c>\label{…}</c>, <c>\nonumber</c> and
+    /// <c>\notag</c> (14 Dec 2026, Mohammed's test: KaTeX draws a numbered equation as a one-row table, which SRE read as
+    /// "1 lines Line 1: blank E equals m c squared blank blank"; KaTeX doesn't know <c>\label</c> at all). align and gather
+    /// stay: they are several lines, and their words say so (KaTeX has no multline: its 400 says so).
+    /// </summary>
     internal static string Unwrap(string latex)
     {
         var t = latex.Trim();
@@ -122,7 +129,55 @@ public sealed class MathSpeechTool
                 break;
             }
         }
+        if (SingleEquation.Match(t) is { Success: true } eq && !eq.Groups["body"].Value.Contains(@"\end{" + eq.Groups["env"].Value + "}", StringComparison.Ordinal))
+            t = NumberingCommands.Replace(eq.Groups["body"].Value, " ").Trim();
         return t;
+    }
+
+    // One equation, equation* or displaymath around the whole formula (a second one inside is checked by Unwrap).
+    private static readonly Regex SingleEquation = new(
+        @"^\\begin\s*\{(?<env>equation\*?|displaymath)\}(?<body>.*)\\end\s*\{\k<env>\}$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    // What numbers or names an equation, not part of the maths: \label{eq:1}, \nonumber, \notag.
+    private static readonly Regex NumberingCommands = new(
+        @"\\label\s*\{[^{}]*\}|\\(?:nonumber|notag)(?![A-Za-z])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The 400's message for a formula KaTeX refused: for the common mistakes a plain sentence first (14 Dec 2026, for
+    /// people who don't read LaTeX errors), then KaTeX's own reason for those who do.
+    /// </summary>
+    internal static string InvalidMessage(string error) =>
+        Plain(error) is { } plain
+            ? $"This formula couldn't be read. {plain} Details: {Readable(error)}"
+            : "This formula couldn't be read: " + Readable(error);
+
+    // KaTeX 0.16's messages for the usual slips, and the words for them. Anything else keeps KaTeX's reason alone.
+    private static readonly (Regex Error, Func<Match, string> Say)[] PlainReasons =
+    [
+        (new(@"(Expected '\}', got 'EOF'|expected '\}' at end of input)"), _ => "A { has no matching }."),
+        (new(@"Expected 'EOF', got '\}'"), _ => "A } has no matching {."),
+        (new(@"Expected '\\right', got 'EOF'"), _ => @"A \left has no matching \right."),
+        (new(@"Expected 'EOF', got '\\right'"), _ => @"A \right has no matching \left."),
+        (new(@"Expected & or \\\\ or \\cr or \\end at end of input"), _ => @"A \begin{…} has no matching \end{…}."),
+        (new(@"Expected 'EOF', got '\\end'"), _ => @"An \end{…} has no matching \begin{…}."),
+        (new(@"Mismatch: (\\begin\{[^}]*\}) matched by (\\end\{[^}]*\})"), m => $"{m.Groups[1].Value} is closed by {m.Groups[2].Value}: the names must match."),
+        (new(@"Expected group after '([\^_])'"), m => $"A {m.Groups[1].Value} has nothing after it."),
+        (new(@"Double (subscript|superscript)"), m => m.Groups[1].Value == "subscript"
+            ? "Two _ in a row need braces: write a_{12}, or {a_1}_2."
+            : "Two ^ in a row need braces: write {a^2}^3."),
+        (new(@"Expected 'EOF', got '&'"), _ => @"An & works only inside a matrix or table, such as \begin{pmatrix} … \end{pmatrix}."),
+        (new(@"Undefined control sequence: (\\[A-Za-z]+)"), m => $"{m.Groups[1].Value} isn't a command this tool knows."),
+        (new(@"No such environment: ([A-Za-z]+\*?)"), m => $"The {m.Groups[1].Value} environment isn't one this tool knows."),
+    ];
+
+    /// <summary>A plain sentence for a common KaTeX error, or null.</summary>
+    internal static string? Plain(string error)
+    {
+        foreach (var (pattern, say) in PlainReasons)
+            if (pattern.Match(error) is { Success: true } m) return say(m);
+        return null;
     }
 
     /// <summary>KaTeX's message for a person: without its "KaTeX parse error:" prefix, on one line, ending with a full stop.</summary>
@@ -133,6 +188,58 @@ public sealed class MathSpeechTool
         if (text.Length > 300) text = text[..300] + "…";
         if (text.Length > 0) text = char.ToLowerInvariant(text[0]) + text[1..];
         return text.EndsWith('.') || text.EndsWith('…') ? text : text + ".";
+    }
+
+    // Operator names KaTeX writes as <mi>name</mi><mo>U+2061</mo> in an mrow (\lim, \max, \det …; \limsup is "lim sup").
+    private static readonly HashSet<string> OperatorNames = new(StringComparer.Ordinal)
+        { "lim", "max", "min", "sup", "inf", "lim sup", "lim inf", "liminf", "limsup", "det", "gcd", "Pr" };
+    private static readonly Regex Spaces = new(@"\s+", RegexOptions.Compiled); // KaTeX's "lim sup" has a thin space (U+2009)
+    private static readonly HashSet<string> Scripted = new(StringComparer.Ordinal) { "munder", "munderover", "msub", "msubsup" };
+    // Parents whose children have places (base, script, numerator…): an extra child there would change the maths.
+    private static readonly HashSet<string> Positional = new(StringComparer.Ordinal)
+        { "msub", "msup", "msubsup", "munder", "mover", "munderover", "mfrac", "mroot", "mmultiscripts", "semantics" };
+
+    /// <summary>
+    /// KaTeX's <c>\lim_{x \to 0}</c> is <c>&lt;munder&gt;&lt;mrow&gt;&lt;mi&gt;lim&lt;/mi&gt;&lt;mo&gt;U+2061&lt;/mo&gt;&lt;/mrow&gt;…&lt;/munder&gt;</c>.
+    /// The function application inside the base hides the operator from NVDA with MathCAT: "quantity lim of with x right
+    /// arrow 0 below …" (Mohammed, 14 Dec 2026). Here the base becomes the bare
+    /// <c>&lt;mi&gt;lim&lt;/mi&gt;</c> and the U+2061 follows the munder (in a new mrow when the munder holds a place in its
+    /// parent), for munder, munderover, msub and msubsup over <see cref="OperatorNames"/>. Only this tool's MathML: the
+    /// exports' shared <c>EpubV2Math.Clean</c> is unchanged for now. SRE 4.1.6's ClearSpeak says the same words either way
+    /// ("lim over x right arrow 0 of …", checked with bare mi and mo bases, 14 Dec 2026): this is for the MathML the
+    /// person copies and their screen reader reads.
+    /// </summary>
+    internal static string BareOperatorNames(string mathml)
+    {
+        XElement root;
+        try { root = XElement.Parse(mathml, LoadOptions.PreserveWhitespace); }
+        catch (XmlException) { return mathml; }
+        var changed = false;
+        foreach (var scripted in root.Descendants().Where(e => Scripted.Contains(e.Name.LocalName)).ToList())
+        {
+            if (scripted.Elements().FirstOrDefault() is not { } baseRow || baseRow.Name.LocalName != "mrow") continue;
+            var parts = baseRow.Elements().ToList();
+            if (parts.Count != 2 || parts[0].Name.LocalName != "mi" || !OperatorNames.Contains(Spaces.Replace(parts[0].Value.Trim(), " "))
+                || parts[1].Name.LocalName != "mo" || parts[1].Value.Trim() != "\u2061") continue;
+            var name = parts[0];
+            var apply = parts[1];
+            name.Remove();
+            apply.Remove();
+            baseRow.ReplaceWith(name);
+            if (scripted.Parent is { } parent && !Positional.Contains(parent.Name.LocalName))
+            {
+                scripted.AddAfterSelf(apply);
+            }
+            else if (scripted.Parent is not null)
+            {
+                var row = new XElement(scripted.Name.Namespace + "mrow");
+                scripted.AddBeforeSelf(row);
+                scripted.Remove();
+                row.Add(scripted, apply);
+            }
+            changed = true;
+        }
+        return changed ? root.ToString(SaveOptions.DisableFormatting) : mathml;
     }
 
     /// <summary>The <c>&lt;math&gt;</c> with the words as its <c>alttext</c> (KaTeX's carries the LaTeX; the LaTeX stays as
