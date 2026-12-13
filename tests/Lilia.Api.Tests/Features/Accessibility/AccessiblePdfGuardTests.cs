@@ -24,7 +24,8 @@ namespace Lilia.Api.Tests.Features.Accessibility;
 /// its Docker image pinned to the version the audit used. 0 failed rules, and in the thesis:
 /// <list type="bullet">
 /// <item>every Formula has an /Alt (its spoken words);</item>
-/// <item>the table's header row is TH cells;</item>
+/// <item>the table's header row is TH cells, each with its scope in its own /A (PAC and Edge read no classes);</item>
+/// <item>one Figure, with its alt text, and no second figure or description inside it;</item>
 /// <item>no "figures" or "tables" end groups (the floats stay in their section);</item>
 /// <item>no U+FE02/U+FE03 in any font's ToUnicode map (∑ and big brackets read as themselves).</item>
 /// </list>
@@ -93,10 +94,16 @@ public class AccessiblePdfGuardTests
         rows.Should().NotBeEmpty();
         rows[0].Kids.Select(c => c.Tag).Should().Equal(Enumerable.Repeat("TH", A11yThesis.Headers.Length), "the header row is header cells");
         rows[0].Kids.Select(c => c.Text.Trim()).Should().Equal(A11yThesis.Headers);
+        // The scope on each header cell itself (/A), not only through its class (/C /TH-col): PAC 2024 and Edge read only
+        // /A, and without it reported "no associated subcells" and exposed the headers as data cells (Mohammed, 13 Dec 2026).
+        rows[0].Kids.Should().OnlyContain(c => c.OwnAttributes.Contains("/O=Table") && c.OwnAttributes.Contains("/Scope=Column"),
+            "each TH carries /A << /O /Table /Scope /Column >> itself");
         rows.Skip(1).SelectMany(r => r.Kids).Should().OnlyContain(c => c.Tag == "TD");
 
         tree.Select(e => e.Tag).Should().NotContain(["figures", "tables"], "the floats stay inside their section, not in end groups");
-        tree.Where(e => e.Tag == "Figure").Select(e => e.Alt).Should().Equal([A11yThesis.FigureAlt], "the figure carries its alt text");
+        tree.Where(e => e.Tag == "Figure").Select(e => e.Alt).Should().Equal([A11yThesis.FigureAlt], "one Figure, carrying its alt text");
+        tree.Where(e => e.Tag == "Figure").SelectMany(f => f.Descendants()).Should().NotContain(e => e.Tag == "Figure" || e.Alt != null,
+            "nothing inside the Figure is a second figure or a second description");
         // LaTeX's own name, role-mapped to FENote.
         tree.Select(e => e.Tag).Should().Contain(t => t == "footnote" || t == "FENote", "the footnote is tagged as a note");
 

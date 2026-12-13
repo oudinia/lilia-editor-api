@@ -163,6 +163,8 @@ public class TaggedPdfScreenReaderTests
         var rows = table.Kids.Where(k => k.Tag == "TR").ToList();
         rows[0].Kids.Select(c => c.Tag).Should().Equal("TH", "TH", "TH");
         rows[0].Kids.Should().OnlyContain(c => c.Attributes.Contains("/Scope=Column"));
+        // On the cell itself too, not only through its class: PAC and Edge read only /A (Mohammed's retest).
+        rows[0].Kids.Should().OnlyContain(c => c.OwnAttributes.Contains("/O=Table") && c.OwnAttributes.Contains("/Scope=Column"));
         rows[0].Kids.Select(c => c.Text).Should().Equal("Position (cm)", "Measured (°C)", "Model (°C)");
         rows.Skip(1).SelectMany(r => r.Kids).Should().OnlyContain(c => c.Tag == "TD");
 
@@ -175,6 +177,7 @@ public class TaggedPdfScreenReaderTests
 
         // 3. The figure's own text (axis numbers, labels, legend) is not in it: only its description is read.
         var figure = tree.Single(e => e.Tag == "Figure");
+        figure.Descendants().Should().NotContain(e => e.Tag == "Figure", "one Figure, not a figure inside a figure");
         figure.Alt.Should().StartWith("Line plot for x from minus 3 to 3.");
         figure.Text.Trim().Should().BeEmpty();
         PdfStructure.TaggedText(pdf).Should().NotContain("σ(2x)").And.NotContain("0.5−0.1x");
@@ -227,6 +230,9 @@ internal sealed class PdfStructure
     public string Tag { get; init; } = "";
     public string? Alt { get; init; }
     public List<string> Attributes { get; } = [];
+    /// <summary>The attributes written on the element itself (/A), without those of its classes (/C): PAC 2024 and Edge
+    /// read only these (Mohammed's retest, 13 Dec 2026).</summary>
+    public List<string> OwnAttributes { get; } = [];
     public List<PdfStructure> Kids { get; } = [];
     public string Text { get; set; } = "";
 
@@ -261,7 +267,7 @@ internal sealed class PdfStructure
             {
                 var list = Res(attr) is ArrayToken aa ? aa.Data.Select(Res) : [Res(attr)];
                 foreach (var ad in list.OfType<DictionaryToken>())
-                    foreach (var kv in ad.Data) e.Attributes.Add($"/{kv.Key}={S(kv.Value)}");
+                    foreach (var kv in ad.Data) { e.Attributes.Add($"/{kv.Key}={S(kv.Value)}"); e.OwnAttributes.Add($"/{kv.Key}={S(kv.Value)}"); }
             }
             // Attribute classes (/C), as the ClassMap defines them: TH-col is /O /Table /Scope /Column.
             if (d.Data.TryGetValue("C", out var cls) && classMap is not null)
