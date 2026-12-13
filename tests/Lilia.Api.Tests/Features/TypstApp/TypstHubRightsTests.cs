@@ -255,6 +255,45 @@ public class TypstHubRightsTests : IntegrationTestBase
         (await Negotiate(hubs, "document")).StatusCode.Should().Be(HttpStatusCode.Forbidden, "the device was forgotten");
     }
 
+    private TwoStepService TwoStep(IServiceScope scope, Microsoft.Extensions.Caching.Memory.IMemoryCache memory,
+        Microsoft.Extensions.Caching.Distributed.IDistributedCache? redis) =>
+        new(scope.ServiceProvider.GetRequiredService<Lilia.Infrastructure.Data.LiliaDbContext>(), memory,
+            new Mock<IEmailService>().Object, NullLogger<TwoStepService>.Instance, redis);
+
+    private static Microsoft.Extensions.Caching.Memory.MemoryCache Memory() =>
+        new(Options.Create(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions()));
+
+    [Fact]
+    public async Task The_trusted_device_pass_survives_a_restart_through_redis_and_redis_being_down_through_memory()
+    {
+        var id = await TwoStepAuthorAsync();
+        var now = DateTime.UtcNow;
+        using var scope = Fixture.Factory.Services.CreateScope();
+        var token = await TwoStep(scope, Memory(), null).TrustAsync(id, "Firefox on Linux", now);
+
+        // Redis kept it: a new process (empty memory) still lets the session in.
+        var redis = new Microsoft.Extensions.Caching.Distributed.MemoryDistributedCache(
+            Options.Create(new Microsoft.Extensions.Caching.Memory.MemoryDistributedCacheOptions()));
+        await TwoStep(scope, Memory(), redis).RememberDeviceSessionAsync(id, "restart-session", token);
+        (await TwoStep(scope, Memory(), redis).DeviceSessionPassedAsync(id, "restart-session", now)).Should().BeTrue();
+        (await TwoStep(scope, Memory(), redis).DeviceSessionPassedAsync("someone-else", "restart-session", now)).Should().BeFalse();
+
+        // Redis down: memory answers, and /api writes to Redis at most every 30 s meanwhile.
+        var down = new Mock<Microsoft.Extensions.Caching.Distributed.IDistributedCache>();
+        down.Setup(r => r.SetAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Redis is down"));
+        down.Setup(r => r.GetAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("Redis is down"));
+        var memory = Memory();
+        var service = TwoStep(scope, memory, down.Object);
+        await service.RememberDeviceSessionAsync(id, "redis-down-session", token);
+        await service.RememberDeviceSessionAsync(id, "redis-down-session", token);
+        down.Verify(r => r.SetAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions>(), It.IsAny<CancellationToken>()),
+            Times.Once, "the second /api request within 30 s does not try again");
+        (await service.DeviceSessionPassedAsync(id, "redis-down-session", now)).Should().BeTrue("memory keeps it");
+        (await TwoStep(scope, Memory(), down.Object).DeviceSessionPassedAsync(id, "redis-down-session", now))
+            .Should().BeFalse("a process that never saw it, with Redis down, cannot know");
+    }
+
     [Fact]
     public async Task A_closed_or_suspended_account_does_not_connect()
     {

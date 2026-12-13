@@ -81,6 +81,66 @@ public sealed class TypstSandbox
     public string Bwrap => _config["TypstApp:Bwrap"] is { Length: > 0 } b ? b : "/usr/bin/bwrap";
     public bool Sandboxed => !string.Equals(_config["TypstApp:Sandbox"], "none", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Where the sandbox shows the extra fonts (<see cref="FontBinds"/>); Typst is pointed there by <c>TYPST_FONT_PATHS</c>.</summary>
+    public const string FontsInSandbox = "/opt/fonts";
+
+    /// <summary>
+    /// The TeX Live font folders Typst also needs (13 Dec 2026, review of API #831): bare, Typst saw Amiri and STIX Two
+    /// through <c>~/.local/share/fonts</c> (links into TeX Live) and set Arabic and Persian in Amiri; in the sandbox it saw
+    /// only /usr and fell back to DejaVu Sans. Each folder (resolved to its real path: the links' targets) is bound
+    /// read-only at <c>/opt/fonts/&lt;name&gt;</c>. <c>TypstApp:FontRoot</c> names TeX Live's <c>texmf-dist/fonts</c>
+    /// folder; else the usual installs are tried. A folder that isn't there is left out.
+    /// </summary>
+    public IReadOnlyList<(string Source, string Target)> FontBinds => _fontBinds ??= FindFontBinds(_config["TypstApp:FontRoot"]);
+    private IReadOnlyList<(string Source, string Target)>? _fontBinds;
+
+    internal static readonly (string Folder, string Name)[] FontFolders =
+    [
+        ("truetype/public/amiri", "amiri"),
+        ("opentype/public/stix2-otf", "stix2"),
+    ];
+
+    internal static IReadOnlyList<(string Source, string Target)> FindFontBinds(string? configured)
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var roots = new[]
+        {
+            configured,
+            string.IsNullOrEmpty(home) ? null : Path.Combine(home, "texlive", "current", "texmf-dist", "fonts"),
+            "/usr/share/texlive/texmf-dist/fonts",
+            "/usr/share/texmf/fonts",
+        };
+        var binds = new List<(string, string)>();
+        foreach (var (folder, name) in FontFolders)
+        {
+            foreach (var root in roots)
+            {
+                if (string.IsNullOrEmpty(root)) continue;
+                var dir = Path.Combine(root, folder);
+                if (!Directory.Exists(dir)) continue;
+                binds.Add((RealPath(dir), $"{FontsInSandbox}/{name}"));
+                break;
+            }
+        }
+        return binds;
+    }
+
+    /// <summary>The path with every link on the way resolved (a bind mount of a link would show the link, not the folder).</summary>
+    internal static string RealPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var parts = full.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var current = "/";
+        for (var i = 0; i < parts.Length; i++)
+        {
+            current = Path.Combine(current, parts[i]);
+            for (var hops = 0; hops < 40 && new FileInfo(current) is { LinkTarget: { } target }; hops++)
+                current = Path.GetFullPath(Path.IsPathRooted(target) ? target : Path.Combine(Path.GetDirectoryName(current)!, target));
+        }
+        return current;
+    }
+
+
     /// <summary>
     /// Where the documents' folders go (13 Dec 2026, the audit's B7: production and the test copy both used
     /// <c>/tmp/typst-poc</c>, and nothing cleaned it). <c>TypstApp:WorkRoot</c> when set (the restart scripts set
@@ -121,7 +181,7 @@ public sealed class TypstSandbox
         {
             if (!File.Exists(Bwrap)) throw new InvalidOperationException($"bubblewrap not found at {Bwrap}");
             command.Add(Bwrap);
-            command.AddRange(SandboxArguments(workDir, binary));
+            command.AddRange(SandboxArguments(workDir, binary, FontBinds));
             command.Add("--");
             command.Add(binary.StartsWith("/usr/", StringComparison.Ordinal) ? binary : BinaryInSandbox);
         }
@@ -148,6 +208,8 @@ public sealed class TypstSandbox
         psi.Environment["PATH"] = "/usr/bin:/bin";
         psi.Environment["HOME"] = workDir;
         psi.Environment["LANG"] = "C.UTF-8";
+        // The TeX Live fonts bound in (FontBinds), searched recursively: as `--font-path /opt/fonts`, for every command.
+        if (Sandboxed && FontBinds.Count > 0) psi.Environment["TYPST_FONT_PATHS"] = FontsInSandbox;
         if (scopeUnit is not null)
         {
             // systemd-run reaches the user's manager through these (no secrets in either); bubblewrap unsets them for Typst.
@@ -208,7 +270,7 @@ public sealed class TypstSandbox
         unit is not null && await Lilia.Api.Services.UserSystemd.FailedResultAsync(unit) == "oom-kill";
 
     /// <summary>bubblewrap's options (see the class comment). <paramref name="binary"/> is bound in unless under /usr.</summary>
-    public static IReadOnlyList<string> SandboxArguments(string workDir, string binary)
+    public static IReadOnlyList<string> SandboxArguments(string workDir, string binary, IReadOnlyList<(string Source, string Target)>? fonts = null)
     {
         var a = new List<string>
         {
@@ -219,6 +281,7 @@ public sealed class TypstSandbox
             "--ro-bind-try", "/var/cache/fontconfig", "/var/cache/fontconfig",
         };
         if (!binary.StartsWith("/usr/", StringComparison.Ordinal)) a.AddRange(["--ro-bind", binary, BinaryInSandbox]);
+        foreach (var (source, target) in fonts ?? []) a.AddRange(["--ro-bind-try", source, target]);
         a.AddRange([
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
             "--bind", workDir, workDir,

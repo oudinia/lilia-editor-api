@@ -46,7 +46,38 @@ public class TypstCompileSandboxTests : IntegrationTestBase
         args.Skip(separator + 1).Should().Equal(TypstSandbox.BinaryInSandbox, "compile", "--root", dir, $"{dir}/main.typ", $"{dir}/main.pdf");
         // The one writable bind is the compile's folder.
         args.Select((a, i) => (a, i)).Where(x => x.a == "--bind").Select(x => args[x.i + 1]).Should().Equal(dir);
-        psi.Environment.Keys.Should().BeEquivalentTo(["PATH", "HOME", "LANG"], "the API's environment (its secrets) stays out");
+        var fonts = TypstSandbox.FindFontBinds(null).Count > 0;
+        psi.Environment.Keys.Should().BeEquivalentTo(fonts ? ["PATH", "HOME", "LANG", "TYPST_FONT_PATHS"] : new[] { "PATH", "HOME", "LANG" },
+            "the API's environment (its secrets) stays out");
+        if (fonts) psi.Environment["TYPST_FONT_PATHS"].Should().Be(TypstSandbox.FontsInSandbox);
+    }
+
+    [Fact]
+    [Trait("Category", "RequiresTeX")]
+    public void TeX_Live_s_Amiri_and_STIX_Two_are_bound_in_read_only_at_their_real_paths()
+    {
+        var binds = TypstSandbox.FindFontBinds(null);
+        binds.Select(b => b.Target).Should().Equal($"{TypstSandbox.FontsInSandbox}/amiri", $"{TypstSandbox.FontsInSandbox}/stix2");
+        binds.Should().OnlyContain(b => Directory.Exists(b.Source) && TypstSandbox.RealPath(b.Source) == b.Source, "a bind of a link would show the link");
+        File.Exists(Path.Combine(binds[0].Source, "Amiri-Regular.ttf")).Should().BeTrue();
+
+        var args = TypstSandbox.SandboxArguments("/tmp/w", "/x/typst", binds).ToList();
+        foreach (var (source, target) in binds)
+            args.Should().ContainInConsecutiveOrder("--ro-bind-try", source, target);
+        args.IndexOf("--bind").Should().BeGreaterThan(args.IndexOf(binds[^1].Target), "the folder binds come before the work folder's");
+    }
+
+    [Fact]
+    public void A_link_is_resolved_to_its_target()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"realpath-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(root, "real", "fonts"));
+        Directory.CreateSymbolicLink(Path.Combine(root, "link"), Path.Combine(root, "real"));
+        try
+        {
+            TypstSandbox.RealPath(Path.Combine(root, "link", "fonts")).Should().Be(Path.Combine(TypstSandbox.RealPath(root), "real", "fonts"));
+        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
     [Fact]
@@ -86,6 +117,18 @@ public class TypstCompileSandboxTests : IntegrationTestBase
         pdf.Success.Should().BeTrue($"compile failed: {pdf.Error}");
         pdf.Output![..5].Should().Equal("%PDF-"u8.ToArray());
         pdf.Evaluated.Should().Be("3", "typst eval runs in the same sandbox and folder");
+    }
+
+    [Fact]
+    [Trait("Category", "RequiresTeX")]
+    public async Task Arabic_and_Persian_are_set_in_Amiri_in_the_sandbox()
+    {
+        TypstEnvironment.Require();
+        var service = Fixture.Factory.Services.GetRequiredService<ITypstCompileService>();
+        var pdf = await service.CompileAsync("#set text(lang: \"ar\", dir: rtl)\n= مقدمة\n\nهذا نص عربي. این یک متن فارسی است.", TypstOutputFormat.Pdf);
+        pdf.Success.Should().BeTrue($"compile failed: {pdf.Error}");
+        // The PDF names its embedded fonts (/BaseFont /XXXXXX+Amiri-Regular).
+        System.Text.Encoding.Latin1.GetString(pdf.Output!).Should().Contain("Amiri").And.NotContain("DejaVuSans");
     }
 
     [Fact]

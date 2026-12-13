@@ -12,8 +12,9 @@ namespace Lilia.Api.Tests.Features.TypstApp;
 
 /// <summary>
 /// The hubs' per-person limits (13 Dec 2026, the Typst beta audit B4): Typst edits a second (a token bucket with a
-/// burst), document joins a minute, counted per person across connections, refused with a clear hub error; other hub
-/// methods are not counted; <c>RateLimit:Enabled=false</c> turns it off.
+/// burst), Typst joins a minute, counted per person across connections, refused with a clear hub error; other hub
+/// methods (the LaTeX editor's JoinDocument among them) are not counted; <c>RateLimit:Enabled=false</c> and the test
+/// host turn it off.
 /// </summary>
 public class HubRateFilterTests
 {
@@ -35,6 +36,14 @@ public class HubRateFilterTests
     private static HubRateFilter Filter(params (string Key, string Value)[] settings) =>
         new(new ConfigurationBuilder().AddInMemoryCollection(settings.Select(s => new KeyValuePair<string, string?>(s.Key, s.Value))).Build(),
             NullLogger<HubRateFilter>.Instance);
+
+    private sealed class Host(string name) : Microsoft.Extensions.Hosting.IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = name;
+        public string ApplicationName { get; set; } = "Lilia.Api";
+        public string ContentRootPath { get; set; } = "/";
+        public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } = new Microsoft.Extensions.FileProviders.NullFileProvider();
+    }
 
     private static HubInvocationContext Call(HubCallerContext caller, string method)
     {
@@ -78,27 +87,29 @@ public class HubRateFilterTests
 
         // Methods without a limit are not counted.
         (await Run(filter, new Caller("rate_alice"), "UpdateCursor", 50)).Passed.Should().Be(50);
+        (await Run(filter, new Caller("rate_alice"), "JoinDocument", 50)).Passed.Should().Be(50, "the LaTeX editor's sync joins again on every reconnect");
         (await Run(filter, new Caller("rate_alice"), "LeaveTypstDocument", 50)).Passed.Should().Be(50);
     }
 
     [Fact]
-    public async Task The_default_lets_forty_edits_through_at_once()
+    public async Task The_default_lets_a_held_key_s_auto_repeat_through()
     {
+        // Auto-repeat is about 30 keys a second; the bucket holds 120 and refills 40 a second.
         using var filter = Filter();
-        (await Run(filter, new Caller("rate_typist"), "EditTypstBlock", 40)).Passed.Should().Be(40);
+        (await Run(filter, new Caller("rate_typist"), "EditTypstBlock", 120)).Passed.Should().Be(120);
+        (await Run(filter, new Caller("rate_opener"), "JoinTypstDocument", 60)).Passed.Should().Be(60);
     }
 
     [Fact]
-    public async Task Joins_past_the_minute_s_limit_are_refused_on_both_hubs_together()
+    public async Task Typst_joins_past_the_minute_s_limit_are_refused_and_latex_joins_never_are()
     {
         using var filter = Filter(("RateLimit:HubJoinsPerMinute", "4"));
         var caller = new Caller("rate_opener");
-        (await Run(filter, caller, "JoinTypstDocument", 2)).Passed.Should().Be(2);
-        (await Run(filter, caller, "JoinDocument", 2)).Passed.Should().Be(2);
-        var (passed, refused) = await Run(filter, caller, "JoinDocument", 3);
+        (await Run(filter, caller, "JoinTypstDocument", 4)).Passed.Should().Be(4);
+        var (passed, refused) = await Run(filter, caller, "JoinTypstDocument", 3);
         passed.Should().Be(0);
         refused.Should().HaveCount(3).And.OnlyContain(m => m == HubRateFilter.TooManyJoins);
-        (await Run(filter, caller, "JoinTypstDocument", 1)).Refused.Should().ContainSingle();
+        (await Run(filter, caller, "JoinDocument", 20)).Passed.Should().Be(20);
     }
 
     [Fact]
@@ -106,6 +117,16 @@ public class HubRateFilterTests
     {
         using var filter = Filter(("RateLimit:Enabled", "false"), ("RateLimit:TypstEditsPerSecond", "1"), ("RateLimit:TypstEditBurst", "1"));
         (await Run(filter, new Caller("rate_off"), "EditTypstBlock", 30)).Passed.Should().Be(30);
+    }
+
+    [Fact]
+    public async Task Under_the_test_host_nothing_is_counted()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection([new("RateLimit:TypstEditBurst", "1"), new("RateLimit:TypstEditsPerSecond", "1")]).Build();
+        using var testing = new HubRateFilter(config, NullLogger<HubRateFilter>.Instance, new Host("Testing"));
+        (await Run(testing, new Caller("rate_test"), "EditTypstBlock", 10)).Passed.Should().Be(10);
+        using var production = new HubRateFilter(config, NullLogger<HubRateFilter>.Instance, new Host("Production"));
+        (await Run(production, new Caller("rate_test"), "EditTypstBlock", 10)).Refused.Should().NotBeEmpty();
     }
 
     [Fact]

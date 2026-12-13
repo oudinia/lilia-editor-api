@@ -8,13 +8,15 @@ namespace Lilia.Api.Hubs;
 /// (one connection carries many calls), so nothing bounded how fast a person could send Typst edits (each one a
 /// Postgres update and a compile request) or open documents (each a join, and on <c>/hubs/typst</c> a warm compiler).
 /// <list type="bullet">
-/// <item>Typst edits (<c>EditTypstBlock</c>): a token bucket, <c>RateLimit:TypstEditsPerSecond</c> (20) a second with
-/// bursts up to <c>RateLimit:TypstEditBurst</c> (40). Typing sends one edit per pause, far below it.</item>
-/// <item>Joins (<c>JoinTypstDocument</c>, <c>JoinDocument</c>): <c>RateLimit:HubJoinsPerMinute</c> (30) in any minute.</item>
+/// <item>Typst edits (<c>EditTypstBlock</c>): a token bucket refilled with <c>RateLimit:TypstEditsPerSecond</c> (40) a
+/// second, holding up to <c>RateLimit:TypstEditBurst</c> (120), so a held key's auto-repeat never meets it.</item>
+/// <item>Typst joins (<c>JoinTypstDocument</c>, each a warm compiler): <c>RateLimit:HubJoinsPerMinute</c> (60) in any minute.</item>
 /// </list>
-/// Counted per signed-in person across all their connections and tabs. Over the limit the call is refused with a
-/// <see cref="HubException"/> whose message the browser shows as is; nothing is written. <c>RateLimit:Enabled=false</c>
-/// turns it off, as it does the HTTP limiter.
+/// The LaTeX editor's <c>JoinDocument</c> is not counted (review of API #831): its sync joins again on every reconnect,
+/// and a refused join would silently stop the document's live changes. Counted per signed-in person across all their
+/// connections and tabs. Over the limit the call is refused with a <see cref="HubException"/> whose message the browser
+/// shows as is; nothing is written. <c>RateLimit:Enabled=false</c> turns it off, and it is off under the test host
+/// ("Testing"), as the HTTP limiter is.
 /// </summary>
 public sealed class HubRateFilter : IHubFilter, IDisposable
 {
@@ -22,20 +24,20 @@ public sealed class HubRateFilter : IHubFilter, IDisposable
     public const string TooManyJoins = "Too many documents opened in a minute. Wait a moment, then try again.";
 
     public static readonly IReadOnlySet<string> EditMethods = new HashSet<string>(StringComparer.Ordinal) { "EditTypstBlock" };
-    public static readonly IReadOnlySet<string> JoinMethods = new HashSet<string>(StringComparer.Ordinal) { "JoinTypstDocument", "JoinDocument" };
+    public static readonly IReadOnlySet<string> JoinMethods = new HashSet<string>(StringComparer.Ordinal) { "JoinTypstDocument" };
 
     private readonly bool _enabled;
     private readonly PartitionedRateLimiter<string> _edits;
     private readonly PartitionedRateLimiter<string> _joins;
     private readonly ILogger<HubRateFilter> _logger;
 
-    public HubRateFilter(IConfiguration config, ILogger<HubRateFilter> logger)
+    public HubRateFilter(IConfiguration config, ILogger<HubRateFilter> logger, IHostEnvironment? environment = null)
     {
         _logger = logger;
-        _enabled = config.GetValue("RateLimit:Enabled", true);
-        var perSecond = Math.Max(1, config.GetValue("RateLimit:TypstEditsPerSecond", 20));
-        var burst = Math.Max(perSecond, config.GetValue("RateLimit:TypstEditBurst", 40));
-        var joinsPerMinute = Math.Max(1, config.GetValue("RateLimit:HubJoinsPerMinute", 30));
+        _enabled = config.GetValue("RateLimit:Enabled", true) && environment?.IsEnvironment("Testing") != true;
+        var perSecond = Math.Max(1, config.GetValue("RateLimit:TypstEditsPerSecond", 40));
+        var burst = Math.Max(perSecond, config.GetValue("RateLimit:TypstEditBurst", 120));
+        var joinsPerMinute = Math.Max(1, config.GetValue("RateLimit:HubJoinsPerMinute", 60));
         _edits = PartitionedRateLimiter.Create<string, string>(user => RateLimitPartition.GetTokenBucketLimiter(user, _ =>
             new TokenBucketRateLimiterOptions
             {
