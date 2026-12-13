@@ -12,6 +12,14 @@ public enum TypstStructureOutcome { Changed, Unchanged, NotFound }
 public sealed record TypstStructureChange(Guid DocId, string Change, Guid BlockId, int StructureRev, IReadOnlyList<Guid> Order, bool Rekeyed);
 
 /// <summary>
+/// The document's structure as an add, a move or a delete left it (14 Dec 2026, review of web #835): its structure
+/// revision and the order of every block, read in the same locked transaction. For a move that changed nothing, the
+/// current revision and order (nothing bumped). The REST answer carries it, so the tab that made the change can apply
+/// its answer exactly like the hub's <c>TypstStructureChanged</c> (ignored when not newer than the revision it holds).
+/// </summary>
+public sealed record TypstStructureState(int StructureRev, IReadOnlyList<Guid> Order);
+
+/// <summary>
 /// Where an added or moved block goes and which sort keys change (13 Dec 2026, review of #829). Pure: the store calls
 /// it under the document's lock with the blocks in display order (key, then id), and writes what it says.
 ///

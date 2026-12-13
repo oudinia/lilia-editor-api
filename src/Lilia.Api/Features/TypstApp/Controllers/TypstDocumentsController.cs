@@ -57,7 +57,7 @@ public sealed class TypstDocumentsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/blocks")]
-    public async Task<ActionResult<TypstBlockDto>> AddBlock(Guid id, [FromBody] CreateTypstBlockRequest body, CancellationToken ct)
+    public async Task<ActionResult<TypstBlockPlaced>> AddBlock(Guid id, [FromBody] CreateTypstBlockRequest body, CancellationToken ct)
     {
         if (await Denied(id, Permissions.Write, ct) is { } no) return no;
         var kind = string.IsNullOrWhiteSpace(body.Kind) ? "paragraph" : body.Kind.Trim();
@@ -71,31 +71,37 @@ public sealed class TypstDocumentsController : ControllerBase
         if (block is null) return NotFound(new { error = "afterBlockId is not a block of this document" });
         _worker.RequestCompile(id, null);
         await AnnounceAsync(block);
-        return Ok(block);
+        return Ok(Placed(block));
     }
 
     /// <summary>The block after <c>afterBlockId</c> (null: first), its Typst unchanged (13 Dec 2026, blocks reordered).</summary>
     [HttpPost("{id:guid}/blocks/{blockId:guid}/move")]
-    public async Task<ActionResult<TypstBlockDto>> MoveBlock(Guid id, Guid blockId, [FromBody] MoveTypstBlockRequest body, CancellationToken ct)
+    public async Task<ActionResult<TypstBlockPlaced>> MoveBlock(Guid id, Guid blockId, [FromBody] MoveTypstBlockRequest body, CancellationToken ct)
     {
         if (await Denied(id, Permissions.Write, ct) is { } no) return no;
         if (body.AfterBlockId == blockId) return BadRequest(new { error = "a block can't go after itself" });
         var block = await _store.MoveBlockAsync(id, blockId, body.AfterBlockId, ct);
         if (block is null) return NotFound(new { error = "the block or afterBlockId is not a block of this document" });
-        if (_store.LastStructureChange is null) return Ok(block); // already there: nothing changed, nothing to say
+        // Already there: nothing changed, nothing to announce; the answer still says the current revision and order.
+        if (_store.LastStructureChange is null) return Ok(Placed(block));
         _worker.RequestCompile(id, null);
         await AnnounceAsync(block);
-        return Ok(block);
+        return Ok(Placed(block));
     }
 
+    /// <summary>
+    /// 200 with the structure after the delete (14 Dec 2026; 204 before): the web's <c>deleteBlock</c> checks only
+    /// <c>response.ok</c> and reads no body, so a body changes nothing for a tab that ignores it.
+    /// </summary>
     [HttpDelete("{id:guid}/blocks/{blockId:guid}")]
-    public async Task<ActionResult> DeleteBlock(Guid id, Guid blockId, CancellationToken ct)
+    public async Task<ActionResult<TypstBlockDeleted>> DeleteBlock(Guid id, Guid blockId, CancellationToken ct)
     {
         if (await Denied(id, Permissions.Write, ct) is { } no) return no;
         if (!await _store.DeleteBlockAsync(id, blockId, ct)) return NotFound();
         _worker.RequestCompile(id, null);
         await AnnounceAsync(null);
-        return NoContent();
+        var s = _store.Structure!;
+        return Ok(new TypstBlockDeleted(s.StructureRev, s.Order));
     }
 
     /// <summary>The PDF: a one-off <c>typst compile</c> of the joined file, in the same sandbox and with the same Typst as the preview.</summary>
@@ -143,6 +149,10 @@ public sealed class TypstDocumentsController : ControllerBase
         var safe = new string(title.Select(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_' ? c : '_').ToArray()).Trim();
         return $"{(safe.Length == 0 ? "document" : safe[..Math.Min(safe.Length, 80)])}.{ext}";
     }
+
+    /// <summary>An add's or a move's answer: the block, and the structure revision and order it left (<see cref="TypstDocumentStore.Structure"/>).</summary>
+    private TypstBlockPlaced Placed(TypstBlockDto block) =>
+        TypstBlockPlaced.From(block, _store.Structure!.StructureRev, _store.Structure.Order);
 
     /// <summary>
     /// The add, move or delete just committed, to the document's viewers on the hub (13 Dec 2026, review of #829: another

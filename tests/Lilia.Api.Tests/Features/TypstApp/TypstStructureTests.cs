@@ -22,7 +22,9 @@ namespace Lilia.Api.Tests.Features.TypstApp;
 /// Adds, moves and deletes of Typst blocks against the test Postgres (13 Dec 2026, review of #829): run in parallel
 /// they no longer give two blocks one key (the document's row is locked for each); a tie left from before is re-keyed
 /// when met; 1,000 moves into one gap keep every key short; and every viewer of the document hears of each change
-/// (<c>TypstStructureChanged</c> on <c>/hubs/typst</c>), a second tab included.
+/// (<c>TypstStructureChanged</c> on <c>/hubs/typst</c>), a second tab included. Since 14 Dec 2026 (review of web #835)
+/// the REST answers of add, move and delete carry the same <c>structureRev</c> and <c>order</c> as the event, and a move
+/// that changed nothing answers the current ones.
 /// </summary>
 public class TypstStructureTests : IntegrationTestBase
 {
@@ -70,6 +72,20 @@ public class TypstStructureTests : IntegrationTestBase
         return await db.TypstDocuments.AsNoTracking().Where(t => t.DocumentId == docId).Select(t => t.StructureRev).SingleAsync();
     }
 
+    /// <summary>An add's or a move's answer.</summary>
+    private static async Task<TypstBlockPlaced> PlacedAsync(HttpResponseMessage r)
+    {
+        r.StatusCode.Should().Be(HttpStatusCode.OK);
+        return (await r.Content.ReadFromJsonAsync<TypstBlockPlaced>(Json))!;
+    }
+
+    /// <summary>The answer's revision and order are the document's as stored.</summary>
+    private async Task AnswerIsStoredAsync(Guid docId, int structureRev, IReadOnlyList<Guid> order)
+    {
+        structureRev.Should().Be(await StructureRevAsync(docId), "the answer's structureRev is the stored one");
+        order.Should().Equal((await StoredAsync(docId)).Select(b => b.Id), "the answer's order is the stored one");
+    }
+
     private static void DistinctAndShort(List<(Guid Id, string Key)> stored)
     {
         stored.Select(b => b.Key).Should().OnlyHaveUniqueItems("no two blocks share a key");
@@ -82,8 +98,12 @@ public class TypstStructureTests : IntegrationTestBase
     {
         await SeedUserAsync("typst_par_mover");
         var (id, blocks) = await DocAsync("typst_par_mover", 12);
+        var rev0 = await StructureRevAsync(id);
         await using var on = On();
         using var client = As(on, "typst_par_mover");
+        var worker = on.Services.GetRequiredService<TypstLiveWorker>();
+        await using var tab = await HubClient.ConnectAsync(on, "typst_par_mover");
+        await tab.JoinAsync(worker, id);
         Task<HttpResponseMessage> Move(Guid block, Guid? after) =>
             client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks/{block}/move", new { afterBlockId = after });
 
@@ -98,7 +118,31 @@ public class TypstStructureTests : IntegrationTestBase
         // What the web reads is what the keys say.
         var listed = (await client.GetFromJsonAsync<TypstDocumentDto>($"/api/typst/documents/{id}", Json))!;
         listed.Blocks.Select(b => b.Id).Should().Equal(stored.Select(b => b.Id));
-        listed.StructureRev.Should().Be(await StructureRevAsync(id));
+        var revN = await StructureRevAsync(id);
+        listed.StructureRev.Should().Be(revN);
+
+        // 14 Dec 2026 (review of web #835): every answer is an event's twin. Each change answered its own revision with
+        // the order it committed (the moved block on top); a move that found its block already on top answered the
+        // revision and order it found. So the answers' revisions are the events', and each answer's order is its event's.
+        var answers = new List<TypstBlockPlaced>();
+        foreach (var r in first.Concat(second)) answers.Add(await PlacedAsync(r));
+        var events = new Dictionary<int, TypstStructureChanged>();
+        for (var i = rev0; i < revN; i++)
+        {
+            var e = await tab.NextStructureAsync();
+            events[e.StructureRev] = e;
+        }
+        events.Keys.Should().BeEquivalentTo(Enumerable.Range(rev0 + 1, revN - rev0), "one event per revision");
+        answers.Select(a => a.StructureRev).Distinct().Should().BeEquivalentTo(events.Keys, "each answer names an event's revision");
+        foreach (var a in answers)
+        {
+            a.Order.Should().Equal(events[a.StructureRev].Order, $"the answer at revision {a.StructureRev} has its event's order");
+            a.Order[0].Should().Be(a.Id, "a move to the top answers an order with the block on top");
+        }
+        var changed = answers.Where(a => events[a.StructureRev].BlockId == a.Id).ToList();
+        changed.Select(a => a.StructureRev).Should().OnlyHaveUniqueItems().And.HaveCount(revN - rev0);
+        var newest = answers.MaxBy(a => a.StructureRev)!;
+        await AnswerIsStoredAsync(id, newest.StructureRev, newest.Order);
     }
 
     // Adds after one block, all at once: each is placed after the others committed, none is lost, the revision counts each.
@@ -115,6 +159,13 @@ public class TypstStructureTests : IntegrationTestBase
             using var scope = Fixture.Factory.Services.CreateScope();
             var store = scope.ServiceProvider.GetRequiredService<TypstDocumentStore>();
             await act(store);
+            // The REST answer's values (Structure) are the event's (LastStructureChange) for every change.
+            store.Structure.Should().NotBeNull("every add, move and delete here succeeds");
+            if (store.LastStructureChange is { } c)
+            {
+                store.Structure!.StructureRev.Should().Be(c.StructureRev);
+                store.Structure.Order.Should().Equal(c.Order);
+            }
             return store.LastStructureChange;
         }
         var adds = Enumerable.Range(0, 20).Select(i => Run(s => s.AddBlockAsync(id, blocks[0], "paragraph", $"Added {i}.", "typst_par_mixed")));
@@ -161,14 +212,18 @@ public class TypstStructureTests : IntegrationTestBase
             client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks/{block}/move", new { afterBlockId = after });
 
         // The no-op beside a tie: the second tied block "after" the first, where it is shown. Nothing written.
-        (await Move(before[2], before[1])).StatusCode.Should().Be(HttpStatusCode.OK);
+        var noop = await PlacedAsync(await Move(before[2], before[1]));
         (await StructureRevAsync(id)).Should().Be(rev);
+        noop.StructureRev.Should().Be(rev, "a no-op answers the current revision, not bumped");
+        noop.Order.Should().Equal(before, "a no-op answers the current order, the tie's display order included");
         (await StoredAsync(id)).Count(b => b.Key == "k").Should().Be(3, "a no-op writes no key");
 
         // C (the last block) after the first tied block: directly after it, before the other two.
         var c = before[4];
-        (await Move(c, before[1])).StatusCode.Should().Be(HttpStatusCode.OK);
+        var moved = await PlacedAsync(await Move(c, before[1]));
         var after = await StoredAsync(id);
+        moved.StructureRev.Should().Be(rev + 1);
+        await AnswerIsStoredAsync(id, moved.StructureRev, moved.Order);
         after.Select(b => b.Id).Should().Equal(before[0], before[1], c, before[2], before[3]);
         DistinctAndShort(after);
         (await StructureRevAsync(id)).Should().Be(rev + 1);
@@ -224,8 +279,8 @@ public class TypstStructureTests : IntegrationTestBase
         var rev = (await client.GetFromJsonAsync<TypstDocumentDto>($"/api/typst/documents/{id}", Json))!.StructureRev;
 
         // A move, from tab 1's REST call: both tabs hear it, with the whole order.
-        (await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks/{blocks[2]}/move", new { afterBlockId = (Guid?)null }))
-            .StatusCode.Should().Be(HttpStatusCode.OK);
+        var moveAnswer = await PlacedAsync(await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks/{blocks[2]}/move", new { afterBlockId = (Guid?)null }));
+        await AnswerIsStoredAsync(id, moveAnswer.StructureRev, moveAnswer.Order);
         foreach (var tab in new[] { tab1, tab2 })
         {
             var moved = await tab.NextStructureAsync();
@@ -236,29 +291,44 @@ public class TypstStructureTests : IntegrationTestBase
             moved.Order.Should().Equal(blocks[2], blocks[0], blocks[1]);
             moved.Block!.Id.Should().Be(blocks[2]);
             moved.Rekeyed.Should().BeFalse();
+            // The answer is the event's twin (14 Dec 2026, review of web #835).
+            moveAnswer.StructureRev.Should().Be(moved.StructureRev);
+            moveAnswer.Order.Should().Equal(moved.Order);
+            moveAnswer.Should().BeEquivalentTo(moved.Block!, o => o.ExcludingMissingMembers());
         }
 
         // A move to where the block already is: nothing to hear (the next event is the add's, one revision on).
-        (await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks/{blocks[2]}/move", new { afterBlockId = (Guid?)null }))
-            .StatusCode.Should().Be(HttpStatusCode.OK);
+        // Its answer: the current revision and order, nothing bumped.
+        var noopAnswer = await PlacedAsync(await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks/{blocks[2]}/move", new { afterBlockId = (Guid?)null }));
+        noopAnswer.StructureRev.Should().Be(rev + 1);
+        noopAnswer.Order.Should().Equal(moveAnswer.Order);
+        await AnswerIsStoredAsync(id, noopAnswer.StructureRev, noopAnswer.Order);
 
         // An add: the new block comes whole, so the other tab can show it without a reload.
-        var added = (await (await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks",
-            new { afterBlockId = blocks[0], kind = "equation", source = "$ e^(i pi) + 1 = 0 $" })).Content.ReadFromJsonAsync<TypstBlockDto>(Json))!;
+        var added = await PlacedAsync(await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks",
+            new { afterBlockId = blocks[0], kind = "equation", source = "$ e^(i pi) + 1 = 0 $" }));
+        await AnswerIsStoredAsync(id, added.StructureRev, added.Order);
         var heardAdd = await tab2.NextStructureAsync();
         heardAdd.Change.Should().Be("added");
         heardAdd.StructureRev.Should().Be(rev + 2);
-        heardAdd.Block.Should().BeEquivalentTo(added);
+        added.Should().BeEquivalentTo(heardAdd.Block!, o => o.ExcludingMissingMembers());
         heardAdd.Order.Should().Equal(blocks[2], blocks[0], added.Id, blocks[1]);
+        added.StructureRev.Should().Be(heardAdd.StructureRev);
+        added.Order.Should().Equal(heardAdd.Order);
 
         // A delete: no block, the order without it.
-        (await client.DeleteAsync($"/api/typst/documents/{id}/blocks/{blocks[0]}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        var deleteResponse = await client.DeleteAsync($"/api/typst/documents/{id}/blocks/{blocks[0]}");
+        deleteResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var deleted = (await deleteResponse.Content.ReadFromJsonAsync<TypstBlockDeleted>(Json))!;
+        await AnswerIsStoredAsync(id, deleted.StructureRev, deleted.Order);
         var heardDelete = await tab2.NextStructureAsync();
         heardDelete.Change.Should().Be("deleted");
         heardDelete.BlockId.Should().Be(blocks[0]);
         heardDelete.Block.Should().BeNull();
         heardDelete.StructureRev.Should().Be(rev + 3);
         heardDelete.Order.Should().Equal(blocks[2], added.Id, blocks[1]);
+        deleted.StructureRev.Should().Be(heardDelete.StructureRev);
+        deleted.Order.Should().Equal(heardDelete.Order);
 
         // Tab 1 heard the same three, in order.
         (await tab1.NextStructureAsync()).StructureRev.Should().Be(rev + 2);
