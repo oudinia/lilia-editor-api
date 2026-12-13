@@ -30,6 +30,9 @@ public sealed record TypstDocumentDto(Guid Id, string Title, IReadOnlyList<Typst
 /// <summary><c>afterBlockId</c> null or absent: the block goes first. <c>kind</c> absent: paragraph.</summary>
 public sealed record CreateTypstBlockRequest(Guid? AfterBlockId, string? Kind, string? Source);
 
+/// <summary>Move a block after <c>AfterBlockId</c>; null puts it first (13 Dec 2026).</summary>
+public sealed record MoveTypstBlockRequest(Guid? AfterBlockId);
+
 // ---- Hub (/hubs/typst), server to client ----------------------------------------------------------------------
 
 /// <summary>The edit is in Postgres at <c>rev</c>. <c>commitMs</c>: the guarded update's time, measured on the server.</summary>
