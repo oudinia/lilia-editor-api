@@ -77,6 +77,8 @@
             "usage" => "Usage",
             "credits" => "Credits",
             "actions" => "Actions",
+            "activity" => "Activity",
+            "activity-log" => relativePath.Split('?', '#')[0].TrimEnd('/').EndsWith("/people", StringComparison.OrdinalIgnoreCase) ? "People" : "Activity log",
             "documents" => relativePath.Split('?', '#')[0].TrimEnd('/').EndsWith("/structure", StringComparison.OrdinalIgnoreCase) ? "Structure" : "Document",
             _ => "",
         };

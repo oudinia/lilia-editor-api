@@ -1,6 +1,7 @@
 @page "/activity-log"
 @page "/activity-log/{UserId}"
 @inject AdminActivityLog Log
+@inject NavigationManager Nav
 
 @* 14 Dec 2026 (the owner: "strong tracing", a pulse of what people do): the rows of activity_events, one per action the API
    saw: a connector call, a write through the API, a document opened. Ids, tool and route names only: the table holds no
@@ -10,7 +11,7 @@
 <div class="big-read">
 @if (UserId is { Length: > 0 })
 {
-    <p><a href="activity-log" data-testid="admin-activitylog-back">← Everyone</a> · <a href="users/@Uri.EscapeDataString(UserId)" data-testid="admin-activitylog-account">The account</a></p>
+    <p><a href="activity-log" data-testid="admin-activitylog-back">← Everyone</a> · <a href="activity-log/people" data-testid="admin-activitylog-people-back">People</a> · <a href="users/@Uri.EscapeDataString(UserId)" data-testid="admin-activitylog-account">The account</a></p>
     <h1 data-testid="admin-activitylog-person">@(rows?.FirstOrDefault()?.Who ?? UserId)</h1>
     <p class="lede">Every action this person took, newest first (the newest @AdminActivityLog.TimelineSize). Times are Paris time.</p>
 }
@@ -18,6 +19,30 @@ else
 {
     <h1>Activity log</h1>
     <p class="lede">One line per action: what an app did through the connector, what was saved through the editor, each document opened. Newest first. <strong>Times are Paris time.</strong> Nothing here shows what people write.</p>
+
+    @* 14 Dec 2026 (the owner: "I prefer clicking on a card and going to list of activities and users"): each card opens
+       its people, newest activity first; "Actions today" opens the feed below, today's actions only. *@
+    @if (cards is { } c)
+    {
+        <nav class="tiles activity-cards" aria-label="Who did what" data-testid="admin-activitylog-cards">
+            <a class="tile" href="@PeopleHref("today")" data-testid="admin-activitylog-card" data-card="today">
+                <span class="label">People active today</span><span class="value">@Fmt.Number(c.ActiveToday)</span><span class="note">See who →</span>
+            </a>
+            <a class="tile" href="@PeopleHref("connected")" data-testid="admin-activitylog-card" data-card="connected">
+                <span class="label">Connected an app (@AdminActivityLog.Days days)</span><span class="value">@Fmt.Number(c.Connected)</span><span class="note">See who →</span>
+            </a>
+            <a class="tile" href="@PeopleHref("active")" data-testid="admin-activitylog-card" data-card="active">
+                <span class="label">Did something (@AdminActivityLog.Days days)</span><span class="value">@Fmt.Number(c.Active)</span><span class="note">See who →</span>
+            </a>
+            <a class="tile" href="@PeopleHref("new")" data-testid="admin-activitylog-card" data-card="new">
+                <span class="label">New accounts (@AdminActivityLog.Days days)</span><span class="value">@Fmt.Number(c.NewAccounts)</span><span class="note">See who →</span>
+            </a>
+            <a class="tile" href="@FeedHref(today: true)#feed" data-testid="admin-activitylog-card" data-card="actions-today">
+                <span class="label">Actions today</span><span class="value">@Fmt.Number(c.ActionsToday)</span><span class="note">See them →</span>
+            </a>
+        </nav>
+        <p><a href="@PeopleHref(null)" data-testid="admin-activitylog-everyone">Everyone seen in the last @AdminActivityLog.Days days →</a></p>
+    }
 
     @if (summary is { } s)
     {
@@ -58,14 +83,18 @@ else
         }
     }
 
-    <h2>Live feed</h2>
+    <h2 id="feed">Live feed@(today ? " · today" : "")</h2>
+    @if (today)
+    {
+        <p data-testid="admin-activitylog-today">Today's actions only (Paris time), setup calls hidden. <a href="@FeedHref(today: false)" data-testid="admin-activitylog-today-clear">Show every day</a></p>
+    }
     <div class="filters" data-testid="admin-activitylog-sources">
         @foreach (var (value, label) in Sources)
         {
             <button class="@(source == value ? "on" : "")" @onclick="() => SetSource(value)" data-testid="admin-activitylog-source-@(value ?? "all")">@label</button>
         }
         <button class="@(hideSetup ? "on" : "")" @onclick="ToggleSetup" data-testid="admin-activitylog-hide-setup">Hide setup calls</button>
-        <button class="@(includeTest ? "on" : "")" @onclick="ToggleTest" data-testid="admin-activitylog-test">Include test accounts</button>
+        <button class="@(includeTest ? "on" : "")" @onclick="ToggleTest" aria-pressed="@(includeTest ? "true" : "false")" data-testid="admin-activitylog-test">Include test accounts</button>
     </div>
     <form class="search" @onsubmit="Load" data-testid="admin-activitylog-search">
         <input @bind="action" placeholder="Action (add_block, PUT /api/…)" aria-label="Action" data-testid="admin-activitylog-action" />
@@ -107,11 +136,15 @@ else
 
 @code {
     [Parameter] public string? UserId { get; set; }
+    [SupplyParameterFromQuery(Name = "test")] public string? TestParam { get; set; }
+    [SupplyParameterFromQuery(Name = "when")] public string? WhenParam { get; set; }
 
     private static readonly (string? Value, string Label)[] Sources = [(null, "Everything"), ("mcp", "Connector"), ("web", "Editor saves"), ("hub", "Documents opened"), ("history", "Before 14 Dec")];
 
     private IReadOnlyList<ActivityLogRow>? rows;
     private ActivityLogSummary? summary;
+    private ActivityLogCards? cards;
+    private bool today;
     private string? source;
     private string? action;
     private string? user;
@@ -120,8 +153,33 @@ else
 
     protected override async Task OnParametersSetAsync()
     {
-        if (UserId is null) summary = await Log.SummaryAsync(includeTest);
+        // The switch and "today" live in the address, so a card's list and the way back keep them.
+        includeTest = TestParam is "1" or "true";
+        var wasToday = today;
+        today = WhenParam == "today";
+        if (today != wasToday) hideSetup = today;
+        if (UserId is null)
+        {
+            summary = await Log.SummaryAsync(includeTest);
+            cards = await Log.CardsAsync(includeTest);
+        }
         await Load();
+    }
+
+    private string PeopleHref(string? filter)
+    {
+        var query = new List<string>();
+        if (filter is not null) query.Add("filter=" + filter);
+        if (includeTest) query.Add("test=1");
+        return "activity-log/people" + (query.Count == 0 ? "" : "?" + string.Join("&", query));
+    }
+
+    private string FeedHref(bool today, bool? test = null)
+    {
+        var query = new List<string>();
+        if (today) query.Add("when=today");
+        if (test ?? includeTest) query.Add("test=1");
+        return "activity-log" + (query.Count == 0 ? "" : "?" + string.Join("&", query));
     }
 
     private static string SourceName(string source) => source switch
@@ -137,18 +195,14 @@ else
     private Task ToggleSetup() { hideSetup = !hideSetup; return Load(); }
     private Task FilterAction(string value) { action = value; return Load(); }
 
-    private async Task ToggleTest()
-    {
-        includeTest = !includeTest;
-        summary = await Log.SummaryAsync(includeTest);
-        await Load();
-    }
+    private void ToggleTest() => Nav.NavigateTo(FeedHref(today, !includeTest));
 
     private async Task Load()
     {
         rows = null;
         rows = UserId is { Length: > 0 } id
             ? await Log.TimelineAsync(id)
-            : await Log.FeedAsync(new ActivityLogFilter(source, action, user, hideSetup, includeTest));
+            : await Log.FeedAsync(new ActivityLogFilter(source, action, user, hideSetup, includeTest,
+                Since: today ? Log.Window().Today : null));
     }
 }
