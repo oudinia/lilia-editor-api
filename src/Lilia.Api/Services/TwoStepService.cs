@@ -167,10 +167,12 @@ public class TwoStepService
     private static string DeviceKey(string hash) => $"trusted-device:{hash}";
 
     /// <summary>Whether this cookie is one of the account's trusted devices, still valid (cached a minute).</summary>
-    public async Task<bool> IsTrustedAsync(string userId, string? token, DateTime now, CancellationToken ct = default)
+    public async Task<bool> IsTrustedAsync(string userId, string? token, DateTime now, CancellationToken ct = default) =>
+        !string.IsNullOrEmpty(token) && await IsTrustedHashAsync(userId, Hash(token), now, ct);
+
+    /// <summary>As <see cref="IsTrustedAsync"/>, given the token's hash (what <see cref="RememberDeviceSessionAsync"/> keeps).</summary>
+    private async Task<bool> IsTrustedHashAsync(string userId, string hash, DateTime now, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(token)) return false;
-        var hash = Hash(token);
         if (!_cache.TryGetValue(DeviceKey(hash), out (string User, Guid Id)? hit))
         {
             var row = await _db.TrustedDevices.AsNoTracking()
@@ -182,6 +184,69 @@ public class TwoStepService
                 await _db.TrustedDevices.Where(d => d.Id == row.Id).ExecuteUpdateAsync(s => s.SetProperty(d => d.LastUsedAt, now), ct);
         }
         return hit is { } h && h.User == userId;
+    }
+
+    // ── Trusted devices on the hubs (13 Dec 2026) ──────────────────────────
+    // The device cookie's path is /api, so a browser never sends it to /hubs/*. A session that passed the second step
+    // only through its trusted device would be refused there. So when such a session passes on /api, its id is
+    // remembered with the device's hash, and the hubs accept the session while that device is still trusted:
+    // forgetting the device closes the hubs to it within a minute. Kept in this process's memory and in Redis (when
+    // there is one, so an API restart keeps it); either answers, so Redis being down never refuses a session memory
+    // knows. Sliding: 12 hours from the session's last pass, on /api or on a hub (review of API #831).
+
+    public static readonly TimeSpan DeviceSessionLife = TimeSpan.FromHours(12);
+    private static string DeviceSessionKey(string sessionId) => $"two-step:device-session:{sessionId}";
+    private static string DeviceSessionSeenKey(string sessionId) => $"two-step:device-session-seen:{sessionId}";
+
+    /// <summary>This session passed on /api with this trusted device: the hubs may let it in (see above).</summary>
+    public async Task RememberDeviceSessionAsync(string userId, string sessionId, string deviceToken, CancellationToken ct = default)
+    {
+        // At most one write every 5 minutes per session (every /api request comes here); 30 s after a failed Redis
+        // write, so /api is never slowed by a Redis that is down.
+        if (_cache.TryGetValue(DeviceSessionSeenKey(sessionId), out _)) return;
+        var value = $"{userId}\n{Hash(deviceToken)}";
+        _cache.Set(DeviceSessionKey(sessionId), value, new MemoryCacheEntryOptions { SlidingExpiration = DeviceSessionLife });
+        var stored = await StoreDeviceSessionAsync(sessionId, value, ct);
+        _cache.Set(DeviceSessionSeenKey(sessionId), true, stored ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(30));
+    }
+
+    /// <summary>Whether this session passed on /api with a device that is still trusted (see above). A pass renews it.</summary>
+    public async Task<bool> DeviceSessionPassedAsync(string userId, string? sessionId, DateTime now, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(sessionId)) return false;
+        var key = DeviceSessionKey(sessionId);
+        var value = _cache.Get<string>(key);          // a read renews the memory entry (sliding)
+        var inMemory = value is not null;
+        if (value is null && _limits is not null)
+        {
+            try { value = await _limits.GetStringAsync(key, ct); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "[TwoStep] could not read the trusted-device session for the hubs");
+            }
+        }
+        if (value?.Split('\n') is not [var user, var hash] || user != userId || !await IsTrustedHashAsync(userId, hash, now, ct))
+            return false;
+        if (!inMemory) _cache.Set(key, value, new MemoryCacheEntryOptions { SlidingExpiration = DeviceSessionLife });
+        await StoreDeviceSessionAsync(sessionId, value, ct); // renew Redis's copy too (a hub connection is rare: one write)
+        return true;
+    }
+
+    /// <summary>Writes the session to Redis for 12 hours from now; false when there is none or it failed (logged).</summary>
+    private async Task<bool> StoreDeviceSessionAsync(string sessionId, string value, CancellationToken ct)
+    {
+        if (_limits is null) return true;
+        try
+        {
+            await _limits.SetStringAsync(DeviceSessionKey(sessionId), value,
+                new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = DeviceSessionLife }, ct);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "[TwoStep] could not keep the trusted-device session for the hubs in Redis (memory keeps it)");
+            return false;
+        }
     }
 
     public async Task<IReadOnlyList<TrustedDeviceDto>> DevicesAsync(string userId, string? token, DateTime now, CancellationToken ct = default)

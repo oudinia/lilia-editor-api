@@ -48,6 +48,8 @@ public class TypstAppApiTests : IntegrationTestBase
         (await client.PostAsJsonAsync($"/api/typst/documents/{id}/blocks/{Guid.NewGuid()}/move", new { afterBlockId = (Guid?)null })).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await client.GetAsync($"/api/typst/documents/{id}/pdf")).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await client.GetAsync($"/api/typst/documents/{id}/typ")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await client.PatchAsJsonAsync($"/api/typst/documents/{id}", new { title = "x" })).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await client.DeleteAsync($"/api/typst/documents/{id}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await client.PostAsync("/hubs/typst/negotiate?negotiateVersion=1", null)).StatusCode.Should().Be(HttpStatusCode.NotFound);
 
         var features = JsonDocument.Parse(await client.GetStringAsync("/api/features")).RootElement;
@@ -210,6 +212,93 @@ public class TypstAppApiTests : IntegrationTestBase
         var first = (await alice.GetFromJsonAsync<TypstDocumentDto>($"/api/typst/documents/{id}", Json))!.Blocks[0].Id;
         (await mallory.PostAsJsonAsync($"/api/typst/documents/{id}/blocks/{first}/move", new { afterBlockId = (Guid?)null })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         (await mallory.GetFromJsonAsync<List<TypstDocumentListItem>>("/api/typst/documents", Json)).Should().BeEmpty();
+    }
+
+    private async Task ShareAsync(Guid docId, string userId, string roleName, params string[] permissions)
+    {
+        await using var db = CreateDbContext();
+        var role = await db.Roles.FirstOrDefaultAsync(r => r.Name == roleName)
+            ?? db.Roles.Add(new Role { Id = Guid.NewGuid(), Name = roleName, Permissions = permissions.ToList() }).Entity;
+        db.DocumentCollaborators.Add(new DocumentCollaborator
+        {
+            Id = Guid.NewGuid(), DocumentId = docId, UserId = userId, RoleId = role.Id, InvitedBy = "typst_p2_owner", CreatedAt = DateTime.UtcNow,
+        });
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>13 Dec 2026, Typst beta P2: PATCH renames (edit rights), trimmed, 1 to 255 characters; the heading block stays.</summary>
+    [Fact]
+    public async Task Renaming_needs_edit_rights_and_a_title()
+    {
+        foreach (var u in new[] { "typst_p2_owner", "typst_p2_editor", "typst_p2_viewer", "typst_p2_stranger" }) await SeedUserAsync(u);
+        var latex = await SeedDocumentAsync("typst_p2_owner", "LaTeX");
+        await using var on = On();
+        using var owner = As(on, "typst_p2_owner");
+        var id = (await (await owner.PostAsJsonAsync("/api/typst/documents", new { title = "Draft" }))
+            .Content.ReadFromJsonAsync<TypstDocumentCreated>(Json))!.Id;
+        await ShareAsync(id, "typst_p2_editor", RoleNames.Editor, Permissions.Read, Permissions.Write);
+        await ShareAsync(id, "typst_p2_viewer", RoleNames.Viewer, Permissions.Read);
+
+        var renamed = await owner.PatchAsJsonAsync($"/api/typst/documents/{id}", new { title = "  The final paper \n" });
+        renamed.StatusCode.Should().Be(HttpStatusCode.OK);
+        var item = (await renamed.Content.ReadFromJsonAsync<TypstDocumentListItem>(Json))!;
+        item.Id.Should().Be(id);
+        item.Title.Should().Be("The final paper");
+        var doc = (await owner.GetFromJsonAsync<TypstDocumentDto>($"/api/typst/documents/{id}", Json))!;
+        doc.Title.Should().Be("The final paper");
+        doc.Blocks[0].Source.Should().Be("= Draft", "the heading is the author's text");
+        (await owner.GetFromJsonAsync<List<TypstDocumentListItem>>("/api/typst/documents", Json))!.Single().Title.Should().Be("The final paper");
+
+        (await As(on, "typst_p2_editor").PatchAsJsonAsync($"/api/typst/documents/{id}", new { title = "Edited" })).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await As(on, "typst_p2_viewer").PatchAsJsonAsync($"/api/typst/documents/{id}", new { title = "Viewer" })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await As(on, "typst_p2_stranger").PatchAsJsonAsync($"/api/typst/documents/{id}", new { title = "Mallory" })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await owner.PatchAsJsonAsync($"/api/typst/documents/{id}", new { title = "   " })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await owner.PatchAsJsonAsync($"/api/typst/documents/{id}", new { })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await owner.PatchAsJsonAsync($"/api/typst/documents/{id}", new { title = new string('x', 256) })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await owner.PatchAsJsonAsync($"/api/typst/documents/{latex.Id}", new { title = "Not mine to rename" })).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await owner.PatchAsJsonAsync($"/api/typst/documents/{Guid.NewGuid()}", new { title = "Nothing" })).StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        await using var db = CreateDbContext();
+        (await db.Documents.SingleAsync(d => d.Id == id)).Title.Should().Be("Edited");
+        (await db.Documents.SingleAsync(d => d.Id == latex.Id)).Title.Should().Be("LaTeX");
+    }
+
+    /// <summary>13 Dec 2026, Typst beta P2: DELETE puts the document in the Trash (the owner only), restorable as a LaTeX one is.</summary>
+    [Fact]
+    public async Task Deleting_is_the_owner_s_and_sends_the_document_to_the_trash()
+    {
+        foreach (var u in new[] { "typst_p2_owner", "typst_p2_editor", "typst_p2_stranger" }) await SeedUserAsync(u);
+        var latex = await SeedDocumentAsync("typst_p2_owner", "LaTeX");
+        await using var on = On();
+        using var owner = As(on, "typst_p2_owner");
+        var id = (await (await owner.PostAsJsonAsync("/api/typst/documents", new { title = "To the bin" }))
+            .Content.ReadFromJsonAsync<TypstDocumentCreated>(Json))!.Id;
+        await ShareAsync(id, "typst_p2_editor", RoleNames.Editor, Permissions.Read, Permissions.Write);
+
+        (await As(on, "typst_p2_editor").DeleteAsync($"/api/typst/documents/{id}")).StatusCode.Should().Be(HttpStatusCode.Forbidden, "an editor is not the owner");
+        (await As(on, "typst_p2_stranger").DeleteAsync($"/api/typst/documents/{id}")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await owner.DeleteAsync($"/api/typst/documents/{latex.Id}")).StatusCode.Should().Be(HttpStatusCode.NotFound, "a LaTeX document is not the Typst app's");
+
+        (await owner.DeleteAsync($"/api/typst/documents/{id}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await owner.GetAsync($"/api/typst/documents/{id}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await owner.GetAsync($"/api/typst/documents/{id}/typ")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await owner.GetFromJsonAsync<List<TypstDocumentListItem>>("/api/typst/documents", Json)).Should().BeEmpty();
+        (await As(on, "typst_p2_editor").GetAsync($"/api/typst/documents/{id}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await owner.DeleteAsync($"/api/typst/documents/{id}")).StatusCode.Should().Be(HttpStatusCode.NotFound, "already in the Trash");
+
+        await using (var db = CreateDbContext())
+        {
+            var row = await db.Documents.IgnoreQueryFilters().SingleAsync(d => d.Id == id);
+            row.DeletedAt.Should().NotBeNull("a soft delete, as a LaTeX document's");
+            (await db.TypstBlocks.IgnoreQueryFilters().CountAsync(b => b.DocumentId == id)).Should().Be(2, "nothing is removed until the Trash is emptied");
+            (await db.Documents.SingleAsync(d => d.Id == latex.Id)).DeletedAt.Should().BeNull();
+        }
+
+        // The Trash is the LaTeX app's: listed there, restored from there.
+        (await owner.GetStringAsync("/api/documents/trash")).Should().Contain(id.ToString());
+        (await owner.PostAsync($"/api/documents/{id}/restore", null)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        var back = (await owner.GetFromJsonAsync<TypstDocumentDto>($"/api/typst/documents/{id}", Json))!;
+        back.Blocks.Should().HaveCount(2);
     }
 
     [Fact]

@@ -199,7 +199,10 @@ public class AccountDeletionService
     }
 }
 
-/// <summary>A closed account reaches only its status and Restore (403 ACCOUNT_CLOSED elsewhere).</summary>
+/// <summary>
+/// A closed account reaches only its status and Restore (403 ACCOUNT_CLOSED elsewhere); a suspended one nothing. The
+/// hubs (<c>/hubs/*</c>) are refused to both (13 Dec 2026, the Typst beta audit B4: only <c>/api/</c> was checked).
+/// </summary>
 public enum AccountState { Open, Closed, Suspended }
 
 public class AccountClosedMiddleware
@@ -212,7 +215,8 @@ public class AccountClosedMiddleware
     {
         var userId = context.User.FindFirst("sub")?.Value ?? context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
         var path = context.Request.Path.Value ?? "";
-        if (!string.IsNullOrEmpty(userId) && path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrEmpty(userId)
+            && (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) || TwoStepMiddleware.IsHubPath(path)))
         {
             var state = await accounts.StateAsync(userId, context.RequestAborted);
             if (state == AccountState.Closed && !Open.Any(o => path.Equals(o, StringComparison.OrdinalIgnoreCase)))

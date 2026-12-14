@@ -54,6 +54,27 @@ public class AccountSecurityService
         await SecondStepAtAsync(user, userId, now, ct) is not null
         || (_twoStep is not null && await _twoStep.IsTrustedAsync(userId, deviceToken, now, ct));
 
+    /// <summary>
+    /// Whether a hub connection (<c>/hubs/*</c>) has passed the second step (13 Dec 2026, the Typst beta audit B4). As
+    /// <see cref="PassedAsync"/>, and also a session that passed on <c>/api</c> through a device still trusted: the
+    /// device cookie's path is <c>/api</c>, so it never reaches the hubs (see <see cref="TwoStepService.RememberDeviceSessionAsync"/>).
+    /// </summary>
+    public async Task<bool> PassedForHubAsync(ClaimsPrincipal user, string userId, string? deviceToken, DateTime now, CancellationToken ct = default) =>
+        await PassedAsync(user, userId, deviceToken, now, ct)
+        || (_twoStep is not null && await _twoStep.DeviceSessionPassedAsync(userId, SessionId(user), now, ct));
+
+    /// <summary>
+    /// After an <c>/api</c> request passed: when only its trusted device let it through (no code in this session),
+    /// remember the session for the hubs. Nothing to do when the session itself passed: the hubs see that in its token.
+    /// </summary>
+    public async Task RememberDevicePassAsync(ClaimsPrincipal user, string userId, string? deviceToken, DateTime now, CancellationToken ct = default)
+    {
+        if (_twoStep is null || string.IsNullOrEmpty(deviceToken) || SessionId(user) is not { } sessionId) return;
+        if (await SecondStepAtAsync(user, userId, now, ct) is not null) return;
+        if (await _twoStep.IsTrustedAsync(userId, deviceToken, now, ct))
+            await _twoStep.RememberDeviceSessionAsync(userId, sessionId, deviceToken, ct);
+    }
+
     /// <summary>A second step in the last 10 minutes: what turning two-step on, or trusting a device, needs.</summary>
     public async Task<bool> FreshSecondStepAsync(ClaimsPrincipal user, string userId, DateTime now, CancellationToken ct = default) =>
         await SecondStepAtAsync(user, userId, now, ct) is { } at && now - at <= FreshFactor;
@@ -225,6 +246,9 @@ public class TwoStepMiddleware
 
     public static readonly string[] OpenBeforeSecondStep = ["/api/me/two-step/email/send", "/api/me/two-step/email/verify"];
 
+    /// <summary>A SignalR hub's path (<c>/hubs/…</c>: its negotiation and its connection).</summary>
+    public static bool IsHubPath(string path) => path.StartsWith("/hubs/", StringComparison.OrdinalIgnoreCase);
+
     private readonly RequestDelegate _next;
     public TwoStepMiddleware(RequestDelegate next) => _next = next;
 
@@ -252,16 +276,28 @@ public class TwoStepMiddleware
             await _next(context);
             return;
         }
+        // The hubs too (13 Dec 2026, the Typst beta audit B4): a session past only the password could join a document
+        // and edit it over /hubs/typst or /hubs/document. Refused at the negotiation and at the connection itself.
+        var api = path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
+        var hub = IsHubPath(path);
         if (!string.IsNullOrEmpty(userId)
-            && path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
-            && !OpenBeforeSecondStep.Any(p => path.Equals(p, StringComparison.OrdinalIgnoreCase))
+            && (api || hub)
+            && !(api && OpenBeforeSecondStep.Any(p => path.Equals(p, StringComparison.OrdinalIgnoreCase)))
             && AccountSecurityService.Session(user) is not null
-            && await security.IsEnabledAsync(userId, context.RequestAborted)
-            && !await security.PassedAsync(user, userId, context.Request.Cookies[TwoStepService.DeviceCookie], DateTime.UtcNow, context.RequestAborted))
+            && await security.IsEnabledAsync(userId, context.RequestAborted))
         {
-            context.Response.StatusCode = StatusCodes.Status403Forbidden;
-            await context.Response.WriteAsJsonAsync(new { code = "TWO_STEP_REQUIRED", message = "Enter a code from your authenticator app or your email to continue." });
-            return;
+            var device = context.Request.Cookies[TwoStepService.DeviceCookie];
+            var now = DateTime.UtcNow;
+            var passed = hub
+                ? await security.PassedForHubAsync(user, userId, device, now, context.RequestAborted)
+                : await security.PassedAsync(user, userId, device, now, context.RequestAborted);
+            if (!passed)
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(new { code = "TWO_STEP_REQUIRED", message = "Enter a code from your authenticator app or your email to continue." });
+                return;
+            }
+            if (api) await security.RememberDevicePassAsync(user, userId, device, now, context.RequestAborted);
         }
         await _next(context);
     }
