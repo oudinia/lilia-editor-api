@@ -124,6 +124,8 @@ public class LiliaDbContext : DbContext, IDataProtectionKeyContext
     // A person's journey, step by step, and its daily roll-up (30 Nov 2026; Features/Steps).
     public DbSet<UserStep> UserSteps => Set<UserStep>();
     public DbSet<UserStepDay> UserStepDays => Set<UserStepDay>();
+    // The actions people took, one row each, kept 90 days (14 Dec 2026, Features/Steps/Activity).
+    public DbSet<ActivityEntry> ActivityEvents => Set<ActivityEntry>();
 
     // Every email sent, one row each (3 Dec 2026; Services/Email/EmailLog.cs).
     public DbSet<EmailLogEntry> EmailLog => Set<EmailLogEntry>();

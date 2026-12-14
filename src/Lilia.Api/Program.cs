@@ -642,6 +642,13 @@ builder.Services.AddScoped<AccountSecurityService>();
 // One [Activity] line per action (14 Dec 2026, the owner: "strong tracing"): connector calls, API writes, document joins.
 // The hub filter goes first, so it is outside the rate filter and logs the joins that filter refuses.
 Lilia.Api.Features.Steps.Activity.ActivityRegistration.AddActivityLog(builder.Services);
+// Each action is also a row of activity_events (14 Dec 2026): a bounded queue, a writer every ~2 s, a daily purge past
+// Activity:RetentionDays (not under the test host, whose tests run it themselves).
+builder.Services.AddSingleton<Lilia.Api.Features.Steps.Activity.ActivityQueue>();
+builder.Services.AddSingleton<Lilia.Api.Features.Steps.Activity.IActivityObserver>(sp => sp.GetRequiredService<Lilia.Api.Features.Steps.Activity.ActivityQueue>());
+builder.Services.AddHostedService<Lilia.Api.Features.Steps.Activity.ActivityWriter>();
+if (!builder.Environment.IsEnvironment("Testing"))
+    builder.Services.AddHostedService<Lilia.Api.Features.Steps.Activity.ActivityPurgeService>();
 // Per-person limits on the hubs: Typst edits a second, document joins a minute (13 Dec 2026, Typst beta audit B4).
 Lilia.Api.Hubs.HubRateFilterRegistration.AddHubRateFilter(builder.Services);
 builder.Services.AddScoped<Lilia.Api.Features.Desktop.DesktopSignInService>();

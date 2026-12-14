@@ -1,0 +1,153 @@
+@page "/activity-log"
+@page "/activity-log/{UserId}"
+@inject AdminActivityLog Log
+
+@* 14 Dec 2026 (the owner: "strong tracing", a pulse of what people do): the rows of activity_events, one per action the API
+   saw: a connector call, a write through the API, a document opened. Ids, tool and route names only: the table holds no
+   content. Large type: the owner reads it on a phone. *@
+<PageTitle>Activity log · Lilia admin</PageTitle>
+
+<div class="big-read">
+@if (UserId is { Length: > 0 })
+{
+    <p><a href="activity-log" data-testid="admin-activitylog-back">← Everyone</a> · <a href="users/@Uri.EscapeDataString(UserId)" data-testid="admin-activitylog-account">The account</a></p>
+    <h1 data-testid="admin-activitylog-person">@(rows?.FirstOrDefault()?.Who ?? UserId)</h1>
+    <p class="lede">Every action this person took, newest first (the newest @AdminActivityLog.TimelineSize). Times are Paris time.</p>
+}
+else
+{
+    <h1>Activity log</h1>
+    <p class="lede">One line per action: what an app did through the connector, what was saved through the editor, each document opened. Newest first. <strong>Times are Paris time.</strong> Nothing here shows what people write.</p>
+
+    @if (summary is { } s)
+    {
+        <h2>Last @AdminActivityLog.Days days</h2>
+        <table class="cards" data-testid="admin-activitylog-days">
+            <thead><tr><th>Day</th><th>Connected an app</th><th>Did something</th><th>Actions</th></tr></thead>
+            <tbody>
+                @foreach (var d in s.Days)
+                {
+                    <tr data-testid="admin-activitylog-day" data-day="@d.Day.ToString("yyyy-MM-dd")">
+                        <td data-label="Day">@d.Day.ToString("ddd d MMM", System.Globalization.CultureInfo.InvariantCulture)</td>
+                        <td data-label="Connected an app">@d.Connected</td>
+                        <td data-label="Did something">@d.Active</td>
+                        <td data-label="Actions">@d.Actions</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <p class="muted">"Connected an app": people with any connector call that day. "Did something": people with at least one action that isn't an app setting up (initialize, loading the tool list).</p>
+
+        <h2>Most used actions, last @AdminActivityLog.Days days</h2>
+        @if (s.TopActions.Count == 0) { <p class="muted" data-testid="admin-activitylog-top-empty">No actions yet.</p> }
+        else
+        {
+            <table class="cards" data-testid="admin-activitylog-top">
+                <thead><tr><th>Action</th><th>From</th><th>Times</th></tr></thead>
+                <tbody>
+                    @foreach (var a in s.TopActions)
+                    {
+                        <tr data-testid="admin-activitylog-top-row">
+                            <td data-label="Action"><button class="link" @onclick="() => FilterAction(a.Action)" data-testid="admin-activitylog-top-action">@a.Action</button></td>
+                            <td data-label="From">@SourceName(a.Source)</td>
+                            <td data-label="Times">@a.Count</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+
+    <h2>Live feed</h2>
+    <div class="filters" data-testid="admin-activitylog-sources">
+        @foreach (var (value, label) in Sources)
+        {
+            <button class="@(source == value ? "on" : "")" @onclick="() => SetSource(value)" data-testid="admin-activitylog-source-@(value ?? "all")">@label</button>
+        }
+        <button class="@(hideSetup ? "on" : "")" @onclick="ToggleSetup" data-testid="admin-activitylog-hide-setup">Hide setup calls</button>
+        <button class="@(includeTest ? "on" : "")" @onclick="ToggleTest" data-testid="admin-activitylog-test">Include test accounts</button>
+    </div>
+    <form class="search" @onsubmit="Load" data-testid="admin-activitylog-search">
+        <input @bind="action" placeholder="Action (add_block, PUT /api/…)" aria-label="Action" data-testid="admin-activitylog-action" />
+        <input @bind="user" placeholder="Account id or email" aria-label="Account" data-testid="admin-activitylog-user" />
+        <button type="submit" data-testid="admin-activitylog-apply">Show</button>
+    </form>
+}
+
+@if (rows is null) { <p class="muted" data-testid="admin-loading">Loading…</p> }
+else if (rows.Count == 0) { <p class="muted" data-testid="admin-activitylog-empty">Nothing recorded.</p> }
+else
+{
+    <p data-testid="admin-activitylog-total">@rows.Count actions@(UserId is null ? $" · {rows.Select(r => r.UserId).Distinct().Count()} accounts" : "")@(rows.Count >= (UserId is null ? AdminActivityLog.FeedSize : AdminActivityLog.TimelineSize) ? " (the newest)" : "").</p>
+    <table class="cards activity-log" data-testid="admin-activitylog-feed">
+        <thead><tr><th>When</th>@if (UserId is null) { <th>Who</th> }<th>What</th><th>From</th><th>Result</th><th>Document</th></tr></thead>
+        <tbody>
+            @foreach (var r in rows)
+            {
+                <tr data-testid="admin-activitylog-row" data-source="@r.Source" data-setup="@r.Setup" data-test="@r.Test">
+                    <td data-label="When">@Fmt.When(r.At)</td>
+                    @if (UserId is null)
+                    {
+                        <td data-label="Who">
+                            @if (r.UserId is { } id) { <a href="activity-log/@Uri.EscapeDataString(id)" data-testid="admin-activitylog-who">@r.Who</a> }
+                            else { <span class="muted">@r.Who</span> }
+                            @(r.Test ? " · test" : "")
+                        </td>
+                    }
+                    <td data-label="What"><code>@r.Action</code></td>
+                    <td data-label="From">@SourceName(r.Source)@(r.App is { } app ? $" · {app}" : "")</td>
+                    <td data-label="Result"><span class="chip outcome @r.Tone" data-testid="admin-activitylog-result">@r.Outcome</span>@(r.ElapsedMs is { } ms ? $" {ms} ms" : "")</td>
+                    <td data-label="Document">@if (r.DocumentId is { } doc) { <a href="documents/@doc" data-testid="admin-activitylog-doc">@doc.ToString()[..8]</a> }</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+</div>
+
+@code {
+    [Parameter] public string? UserId { get; set; }
+
+    private static readonly (string? Value, string Label)[] Sources = [(null, "Everything"), ("mcp", "Connector"), ("web", "Editor saves"), ("hub", "Documents opened")];
+
+    private IReadOnlyList<ActivityLogRow>? rows;
+    private ActivityLogSummary? summary;
+    private string? source;
+    private string? action;
+    private string? user;
+    private bool hideSetup;
+    private bool includeTest;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (UserId is null) summary = await Log.SummaryAsync(includeTest);
+        await Load();
+    }
+
+    private static string SourceName(string source) => source switch
+    {
+        "mcp" => "Connector",
+        "web" => "Editor",
+        "hub" => "Opened",
+        _ => source,
+    };
+
+    private Task SetSource(string? value) { source = value; return Load(); }
+    private Task ToggleSetup() { hideSetup = !hideSetup; return Load(); }
+    private Task FilterAction(string value) { action = value; return Load(); }
+
+    private async Task ToggleTest()
+    {
+        includeTest = !includeTest;
+        summary = await Log.SummaryAsync(includeTest);
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        rows = null;
+        rows = UserId is { Length: > 0 } id
+            ? await Log.TimelineAsync(id)
+            : await Log.FeedAsync(new ActivityLogFilter(source, action, user, hideSetup, includeTest));
+    }
+}
