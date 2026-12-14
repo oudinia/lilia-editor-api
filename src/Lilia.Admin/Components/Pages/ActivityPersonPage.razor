@@ -1,22 +1,22 @@
 @page "/activity-log/{UserId}"
-@page "/activity-log/{UserId}/connections"
 @inject AdminActivityLog Log
-@inject NavigationManager Nav
 
 @* 14 Dec 2026 (the owner: "Separate pages per category better."): one person's timeline, in two tabs: what they did
    (/activity-log/{id}, real actions only) and their app's connections (/activity-log/{id}/connections, one line each).
-   It was one page with both sections. The Activity log's own tabs stay above, and every link keeps the test switch. *@
+   It was one page with both sections. The Activity log's own tabs stay above, and every link keeps the test switch.
+   The connections tab is its own component (ActivityPersonConnectionsPage, this page with ConnectionsTab true): one
+   component on both addresses was never re-rendered when only the address changed, its parameters being the same. *@
 <PageTitle>@(timeline?.Who ?? "Person") · Activity log · Lilia admin</PageTitle>
 
 <div class="big-read">
     <ActivityTabs Tabs="ActivityLinks.Main(includeTest)" Current="people" />
     <p><a href="@ActivityLinks.With(ActivityLinks.People, includeTest)" data-testid="admin-activitylog-people-back">← People</a> · <a href="users/@Uri.EscapeDataString(UserId)" data-testid="admin-activitylog-account">The account</a></p>
     <h1 data-testid="admin-activitylog-person">@(timeline?.Who ?? UserId)</h1>
-    <ActivityTabs Tabs="ActivityLinks.PersonTabs(UserId, includeTest, timeline?.Actions.Count, timeline?.Connections.Count)" Current="@(connectionsTab ? "connections" : "did")"
+    <ActivityTabs Tabs="ActivityLinks.PersonTabs(UserId, includeTest, timeline?.Actions.Count, timeline?.Connections.Count)" Current="@(ConnectionsTab ? "connections" : "did")"
                   Label="This person" TestId="admin-activityperson-tabs" />
 
     @if (timeline is null) { <p class="muted" data-testid="admin-loading">Loading…</p> }
-    else if (connectionsTab)
+    else if (ConnectionsTab)
     {
         <p class="lede">Each time their app got ready to work with Lilia, one line each. Newest first. Times are Paris time. Nothing is done in a connection: what they did is on the other tab.</p>
         @if (timeline.Connections.Count == 0) { <p class="muted" data-testid="admin-activitylog-connections-empty">No connections.</p> }
@@ -40,14 +40,13 @@
 
     private ActivityTimeline? timeline;
     private bool includeTest;
-    private bool connectionsTab;
+    /// <summary>True on /activity-log/{id}/connections (<see cref="ActivityPersonConnectionsPage"/>).</summary>
+    protected virtual bool ConnectionsTab => false;
     private string? loadedFor;
 
     protected override async Task OnParametersSetAsync()
     {
         includeTest = TestParam is "1" or "true";
-        connectionsTab = Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].TrimEnd('/').EndsWith("/connections", StringComparison.OrdinalIgnoreCase);
-        // Switching between the two tabs keeps the timeline already read.
         if (loadedFor == UserId && timeline is not null) return;
         timeline = null;
         timeline = await Log.TimelineAsync(UserId);
