@@ -26,9 +26,39 @@ public sealed record ActivityLogRow(
     };
 }
 
+/// <summary>
+/// Which rows a list holds (14 Dec 2026, the owner: "Keep those apart… Shouldn't show along with documents lists."): the
+/// real actions (the default everywhere), the connection calls an app makes to get ready (initialize, tools/list…), or
+/// both (the tests only: no page mixes them).
+/// </summary>
+public enum ActivityRows { Actions, Connections, All }
+
 /// <summary>The feed's filters. <see cref="User"/> is an account id, or part of an email (looked up in users).</summary>
-public sealed record ActivityLogFilter(string? Source = null, string? Action = null, string? User = null, bool HideSetup = false,
-    bool IncludeTest = false, int Take = AdminActivityLog.FeedSize, DateTime? Since = null);
+public sealed record ActivityLogFilter(string? Source = null, string? Action = null, string? User = null,
+    ActivityRows Rows = ActivityRows.Actions, bool IncludeTest = false, int Take = AdminActivityLog.FeedSize, DateTime? Since = null);
+
+/// <summary>
+/// One connection: an app's setup calls for one person, each within <see cref="AdminActivityLog.ConnectionGap"/> of the
+/// one before (initialize, tools/list, prompts/list… in a burst), shown as one line. <see cref="Steps"/> are the calls in
+/// plain words, in order, once each; <see cref="Calls"/> counts them all.
+/// </summary>
+public sealed record ActivityConnection(DateTime Start, DateTime End, string? UserId, string Who, bool Test, string? App,
+    IReadOnlyList<string> Steps, int Calls)
+{
+    /// <summary>"Connected from Claude", or "Connected an app" when the row doesn't name one (copied history).</summary>
+    public string Title => App switch
+    {
+        null or "" => "Connected an app",
+        "other" => "Connected from another app",
+        var app => "Connected from " + app,
+    };
+
+    /// <summary>The steps for the line's detail: "initialize, tools list, prompts list".</summary>
+    public string Detail => string.Join(", ", Steps);
+}
+
+/// <summary>One person's timeline, the two kinds apart: what they did (newest first), and their app's connections.</summary>
+public sealed record ActivityTimeline(string? Who, IReadOnlyList<ActivityLogRow> Actions, IReadOnlyList<ActivityConnection> Connections);
 
 /// <summary>One day of the last 14: people who connected an app, people who did something (not setup), and the actions.</summary>
 public sealed record ActivityLogDay(DateOnly Day, int Connected, int Active, int Actions);
@@ -62,11 +92,17 @@ public enum ActivityPeopleFilter
 public enum ActivityPeopleSort { Recent, Joined, Actions }
 
 /// <summary>
-/// One person on the people list. <see cref="LastAt"/> and <see cref="LastAction"/> are their newest row ever (a setup
-/// call included: an app connecting is a visit); the counts and apps are over the list's period.
+/// One person on the people list. <see cref="LastAction"/> is their newest real action ever, never a setup call;
+/// <see cref="LastConnectedAt"/> and <see cref="LastConnectedApp"/> their app's newest setup call. <see cref="Actions"/>
+/// and <see cref="Connections"/> (bursts of setup calls, as on the timeline) and the apps are over the list's period.
 /// </summary>
-public sealed record ActivityPerson(string UserId, string Who, bool Test, DateTime Joined, DateTime? LastAt, string? LastAction,
-    string? LastSource, bool LastSetup, int Actions, int SetupCalls, IReadOnlyList<string> Apps, int Documents);
+public sealed record ActivityPerson(string UserId, string Who, bool Test, DateTime Joined,
+    DateTime? LastActionAt, string? LastAction, string? LastSource, DateTime? LastConnectedAt, string? LastConnectedApp,
+    int Actions, int Connections, IReadOnlyList<string> Apps, int Documents)
+{
+    /// <summary>Their newest row of either kind: what "Most recent" sorts by.</summary>
+    public DateTime? LastAt => LastActionAt is { } a && LastConnectedAt is { } c ? (a > c ? a : c) : LastActionAt ?? LastConnectedAt;
+}
 
 public sealed record ActivityPeople(ActivityPeopleFilter Filter, ActivityPeopleSort Sort, DateTime Since, IReadOnlyList<ActivityPerson> People, bool Capped);
 
@@ -85,9 +121,24 @@ public sealed class AdminActivityLog(IDbContextFactory<LiliaDbContext> factory, 
     public const int TopActionsShown = 15;
     public const int PeopleShown = 500;
 
+    /// <summary>
+    /// Setup calls from the same app for the same person within two minutes of the one before are one connection (an app
+    /// connecting sends initialize, tools/list, prompts/list… in a burst). The people list counts them the same way in SQL.
+    /// </summary>
+    public static readonly TimeSpan ConnectionGap = TimeSpan.FromMinutes(2);
+
+    // The same as ActivityEntry.IsSetup, for queries.
+    private static readonly System.Linq.Expressions.Expression<Func<ActivityEntry, bool>> SetupRow = e =>
+        (e.Source == "mcp" && ActivityEntry.SetupActions.Contains(e.Action))
+        || (e.Source == ActivityEntry.HistorySource && ActivityEntry.HistorySetupActions.Contains(e.Action));
+
+    private static readonly System.Linq.Expressions.Expression<Func<ActivityEntry, bool>> ActionRow = e =>
+        !((e.Source == "mcp" && ActivityEntry.SetupActions.Contains(e.Action))
+        || (e.Source == ActivityEntry.HistorySource && ActivityEntry.HistorySetupActions.Contains(e.Action)));
+
     private readonly TestAccountRule _rule = new(configuration);
 
-    /// <summary>The newest actions, newest first, filtered.</summary>
+    /// <summary>The newest rows, newest first, filtered: real actions only unless <see cref="ActivityLogFilter.Rows"/> says otherwise.</summary>
     public async Task<IReadOnlyList<ActivityLogRow>> FeedAsync(ActivityLogFilter filter, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
@@ -99,9 +150,12 @@ public sealed class AdminActivityLog(IDbContextFactory<LiliaDbContext> factory, 
             var like = "%" + Escape(action.Trim()) + "%";
             q = q.Where(e => EF.Functions.ILike(e.Action, like, "\\"));
         }
-        if (filter.HideSetup)
-            q = q.Where(e => !((e.Source == "mcp" && ActivityEntry.SetupActions.Contains(e.Action))
-                || (e.Source == ActivityEntry.HistorySource && ActivityEntry.HistorySetupActions.Contains(e.Action))));
+        q = filter.Rows switch
+        {
+            ActivityRows.Actions => q.Where(ActionRow),
+            ActivityRows.Connections => q.Where(SetupRow),
+            _ => q,
+        };
         if (filter.User is { Length: > 0 } who)
         {
             var ids = await MatchingUsersAsync(db, who.Trim(), ct);
@@ -114,14 +168,67 @@ public sealed class AdminActivityLog(IDbContextFactory<LiliaDbContext> factory, 
         return await ShapeAsync(db, rows.Where(r => filter.IncludeTest || r.UserId is null || !testIds.Contains(r.UserId)).Take(take).ToList(), testIds, ct);
     }
 
-    /// <summary>One person's actions, newest first (the newest 500).</summary>
-    public async Task<IReadOnlyList<ActivityLogRow>> TimelineAsync(string userId, CancellationToken ct = default)
+    /// <summary>
+    /// The connections behind the feed's filters, newest first: the newest setup calls (up to <see cref="TimelineSize"/>)
+    /// grouped into one line per connection, at most <see cref="ActivityLogFilter.Take"/> lines.
+    /// </summary>
+    public async Task<IReadOnlyList<ActivityConnection>> ConnectionsAsync(ActivityLogFilter filter, CancellationToken ct = default)
+    {
+        var calls = await FeedAsync(filter with { Rows = ActivityRows.Connections, Take = TimelineSize }, ct);
+        return Connections(calls).Take(Math.Clamp(filter.Take, 1, 1000)).ToList();
+    }
+
+    /// <summary>
+    /// One person's timeline, the two kinds apart: their real actions, newest first (the newest 500), and their app's
+    /// connections, one line each (from their newest 500 setup calls).
+    /// </summary>
+    public async Task<ActivityTimeline> TimelineAsync(string userId, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var rows = await db.ActivityEvents.AsNoTracking().Where(e => e.UserId == userId)
-            .OrderByDescending(e => e.At).ThenByDescending(e => e.Id).Take(TimelineSize).ToListAsync(ct);
-        return await ShapeAsync(db, rows, await _rule.TestIdsAsync(db, ct), ct);
+        var mine = db.ActivityEvents.AsNoTracking().Where(e => e.UserId == userId);
+        var actions = await mine.Where(ActionRow).OrderByDescending(e => e.At).ThenByDescending(e => e.Id).Take(TimelineSize).ToListAsync(ct);
+        var setup = await mine.Where(SetupRow).OrderByDescending(e => e.At).ThenByDescending(e => e.Id).Take(TimelineSize).ToListAsync(ct);
+        var shaped = await ShapeAsync(db, [.. actions, .. setup], await _rule.TestIdsAsync(db, ct), ct);
+        var did = shaped.Where(r => !r.Setup).ToList();
+        var connections = Connections(shaped.Where(r => r.Setup));
+        return new ActivityTimeline(shaped.FirstOrDefault()?.Who, did, connections);
     }
+
+    /// <summary>
+    /// Setup calls grouped into connections, newest first: per person and app, a call within <see cref="ConnectionGap"/>
+    /// of the one before joins its connection; a longer gap starts a new one.
+    /// </summary>
+    public static IReadOnlyList<ActivityConnection> Connections(IEnumerable<ActivityLogRow> setupCalls)
+    {
+        var result = new List<ActivityConnection>();
+        foreach (var group in setupCalls.Where(r => r.Setup).GroupBy(r => (r.UserId, App: r.App ?? "")))
+        {
+            List<ActivityLogRow>? burst = null;
+            foreach (var call in group.OrderBy(r => r.At))
+            {
+                if (burst is not null && call.At - burst[^1].At > ConnectionGap)
+                {
+                    result.Add(Burst(burst));
+                    burst = null;
+                }
+                (burst ??= []).Add(call);
+            }
+            if (burst is not null) result.Add(Burst(burst));
+        }
+        return result.OrderByDescending(c => c.End).ThenBy(c => c.UserId, StringComparer.Ordinal).ToList();
+
+        static ActivityConnection Burst(List<ActivityLogRow> calls) => new(calls[0].At, calls[^1].At, calls[0].UserId,
+            calls[0].Who, calls[0].Test, calls[0].App is { Length: > 0 } app ? app : null,
+            calls.Select(c => StepName(c.Action)).Distinct().ToList(), calls.Count);
+    }
+
+    /// <summary>A setup call in plain words, for a connection's detail: "tools/list" (or "mcp tools/list") is "tools list".</summary>
+    public static string StepName(string action) => (action.StartsWith("mcp ", StringComparison.Ordinal) ? action[4..] : action) switch
+    {
+        "resources/templates/list" => "resource templates list",
+        "logging/setLevel" => "log level",
+        var a => a.Replace('/', ' '),
+    };
 
     /// <summary>
     /// The last 14 Paris days, newest first: people who connected an app (any connector call, setup included), people who
@@ -167,9 +274,12 @@ public sealed class AdminActivityLog(IDbContextFactory<LiliaDbContext> factory, 
     }
 
     // A row's kind in SQL, the same as ActivityEntry.IsSetup and IsConnector (the tests hold them together).
-    private const string EventsSql = """
+    private static string SetupSql(string e) =>
+        $"(({e}.source = 'mcp' and {e}.action = any(@setup)) or ({e}.source = @history and {e}.action = any(@history_setup)))";
+
+    private static readonly string EventsSql = $"""
         select e.user_id, e.at, e.app,
-               ((e.source = 'mcp' and e.action = any(@setup)) or (e.source = @history and e.action = any(@history_setup))) as setup,
+               {SetupSql("e")} as setup,
                (e.source = 'mcp' or (e.source = @history and e.action like 'mcp %')) as connector
         from activity_events e
         where e.at >= @since and e.at <= @until and e.user_id is not null and not (e.user_id = any(@exclude))
@@ -220,8 +330,9 @@ public sealed class AdminActivityLog(IDbContextFactory<LiliaDbContext> factory, 
 
     /// <summary>
     /// The people behind a card, one row each, grouped by the database (the 14 days, or today for
-    /// <see cref="ActivityPeopleFilter.Today"/>): their newest row ever (by the (user_id, at) index), their actions and
-    /// setup calls in the period, the apps they used, their documents. At most <see cref="PeopleShown"/>.
+    /// <see cref="ActivityPeopleFilter.Today"/>): their newest real action ever and their newest connection (by the
+    /// (user_id, at) index), their actions and connections in the period, the apps they used, their documents. At most
+    /// <see cref="PeopleShown"/>.
     /// </summary>
     public async Task<ActivityPeople> PeopleAsync(ActivityPeopleFilter filter = ActivityPeopleFilter.All,
         ActivityPeopleSort sort = ActivityPeopleSort.Recent, bool includeTest = false, CancellationToken ct = default)
@@ -232,6 +343,7 @@ public sealed class AdminActivityLog(IDbContextFactory<LiliaDbContext> factory, 
         var testIds = await _rule.TestIdsAsync(db, ct);
         var parameters = Parameters(since, includeTest ? [] : testIds.ToArray());
         parameters.Add(new NpgsqlParameter("take", PeopleShown + 1));
+        parameters.Add(new NpgsqlParameter("gap", ConnectionGap));
         // Fixed fragments only: nothing from the address reaches the text of the query.
         var (from, where) = filter switch
         {
@@ -243,35 +355,44 @@ public sealed class AdminActivityLog(IDbContextFactory<LiliaDbContext> factory, 
         };
         var order = sort switch
         {
-            ActivityPeopleSort.Joined => "u.created_at desc, l.at desc nulls last",
-            ActivityPeopleSort.Actions => "coalesce(p.actions, 0) desc, l.at desc nulls last",
-            _ => "l.at desc nulls last, u.created_at desc",
+            ActivityPeopleSort.Joined => "u.created_at desc, greatest(l.at, c.at) desc nulls last",
+            ActivityPeopleSort.Actions => "coalesce(p.actions, 0) desc, greatest(l.at, c.at) desc nulls last",
+            _ => "greatest(l.at, c.at) desc nulls last, u.created_at desc",
         };
+        // A connection starts at a setup call with no setup call from the same app in the gap before it (in the period):
+        // the same grouping as Connections() on the timeline.
         var rows = await db.Database.SqlQueryRaw<PersonRow>($"""
             with ev as ({EventsSql}),
+            gaps as (
+                select ev.*, case when setup then at - lag(at) over (partition by user_id, setup, coalesce(app, '') order by at) end as gap
+                from ev),
             per as (
                 select user_id,
                        count(*) filter (where not setup)::int as actions,
-                       count(*) filter (where setup)::int as setup_calls,
+                       count(*) filter (where setup and (gap is null or gap > @gap))::int as connections,
                        bool_or(connector) as connected,
                        string_agg(distinct app, '|') filter (where app is not null) as apps
-                from ev
+                from gaps
                 group by user_id)
             select u.id as "UserId", u.email as "Email", u.created_at as "Joined",
-                   l.at as "LastAt", l.action as "LastAction", l.source as "LastSource",
-                   coalesce(p.actions, 0) as "Actions", coalesce(p.setup_calls, 0) as "SetupCalls", p.apps as "Apps",
+                   l.at as "LastActionAt", l.action as "LastAction", l.source as "LastSource",
+                   c.at as "LastConnectedAt", c.app as "LastConnectedApp",
+                   coalesce(p.actions, 0) as "Actions", coalesce(p.connections, 0) as "Connections", p.apps as "Apps",
                    (select count(*) from documents d where d.owner_id = u.id and d.deleted_at is null and not d.is_playground)::int as "Documents"
             from {from}
             left join lateral (select x.at, x.action, x.source from activity_events x
-                               where x.user_id = u.id order by x.at desc limit 1) l on true
+                               where x.user_id = u.id and not {SetupSql("x")} order by x.at desc limit 1) l on true
+            left join lateral (select x.at, x.app from activity_events x
+                               where x.user_id = u.id and {SetupSql("x")} order by x.at desc limit 1) c on true
             where {where}
             order by {order}, u.id
             limit @take
             """, parameters.ToArray<object>()).ToListAsync(ct);
+        static DateTime? Utc(DateTime? at) => at is { } a ? DateTime.SpecifyKind(a, DateTimeKind.Utc) : null;
         var people = rows.Take(PeopleShown).Select(r => new ActivityPerson(r.UserId, AdminEmails.Mask(r.Email), testIds.Contains(r.UserId),
-                DateTime.SpecifyKind(r.Joined, DateTimeKind.Utc), r.LastAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null,
-                r.LastAction, r.LastSource, r.LastSource is { } src && r.LastAction is { } act && ActivityEntry.IsSetup(src, act),
-                r.Actions, r.SetupCalls, r.Apps is { Length: > 0 } apps ? apps.Split('|').Order(StringComparer.OrdinalIgnoreCase).ToList() : [],
+                DateTime.SpecifyKind(r.Joined, DateTimeKind.Utc), Utc(r.LastActionAt), r.LastAction, r.LastSource,
+                Utc(r.LastConnectedAt), r.LastConnectedApp is { Length: > 0 } lastApp ? lastApp : null,
+                r.Actions, r.Connections, r.Apps is { Length: > 0 } apps ? apps.Split('|').Order(StringComparer.OrdinalIgnoreCase).ToList() : [],
                 r.Documents))
             .ToList();
         return new ActivityPeople(filter, sort, since, people, rows.Count > PeopleShown);
@@ -307,11 +428,13 @@ public sealed class AdminActivityLog(IDbContextFactory<LiliaDbContext> factory, 
         public string UserId { get; set; } = "";
         public string? Email { get; set; }
         public DateTime Joined { get; set; }
-        public DateTime? LastAt { get; set; }
+        public DateTime? LastActionAt { get; set; }
         public string? LastAction { get; set; }
         public string? LastSource { get; set; }
+        public DateTime? LastConnectedAt { get; set; }
+        public string? LastConnectedApp { get; set; }
         public int Actions { get; set; }
-        public int SetupCalls { get; set; }
+        public int Connections { get; set; }
         public string? Apps { get; set; }
         public int Documents { get; set; }
     }

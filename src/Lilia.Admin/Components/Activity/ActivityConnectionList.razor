@@ -1,0 +1,25 @@
+@* 14 Dec 2026 (the owner: "Keep those apart… Shouldn't show along with documents lists."): an app's connections, one
+   line each ("Connected from Claude — 14 Dec 07:32"), the setup calls behind it in small type after. Listed apart from
+   what people did, never in the same table. *@
+<ul class="activity-connections" data-testid="admin-activitylog-connections">
+    @foreach (var c in Connections)
+    {
+        <li data-testid="admin-activitylog-connection" data-test="@c.Test" data-calls="@c.Calls">
+            @if (ShowWho)
+            {
+                <span class="who">
+                    @if (c.UserId is { } id) { <a href="activity-log/@Uri.EscapeDataString(id)" data-testid="admin-activitylog-connection-who">@c.Who</a> }
+                    else { <span class="muted">@c.Who</span> }
+                    @(c.Test ? " · test" : "")
+                </span>
+            }
+            <span class="line"><strong>@c.Title</strong> <span class="nowrap">— <time datetime="@c.Start.ToString("o")">@Fmt.When(c.Start)</time></span></span>
+            <span class="muted small" data-testid="admin-activitylog-connection-steps">(@c.Detail)</span>
+        </li>
+    }
+</ul>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<ActivityConnection> Connections { get; set; } = [];
+    [Parameter] public bool ShowWho { get; set; }
+}
