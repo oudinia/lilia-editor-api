@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 using Lilia.Api.Features.Steps.Services;
 using Microsoft.AspNetCore.SignalR;
 
-namespace Lilia.Api.Features.Activity;
+namespace Lilia.Api.Features.Steps.Activity;
 
 /// <summary>
 /// One <c>[Activity]</c> line per write through the API (14 Dec 2026): POST, PUT, PATCH and DELETE under <c>/api</c>,

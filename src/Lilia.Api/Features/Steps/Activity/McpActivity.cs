@@ -1,11 +1,12 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Lilia.Api.Features.Steps.Contracts;
 using Lilia.Api.Features.Steps.Services;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
-namespace Lilia.Api.Features.Activity;
+namespace Lilia.Api.Features.Steps.Activity;
 
 /// <summary>
 /// One <c>[Activity]</c> line per connector (MCP) call (14 Dec 2026). Before this, a call left only the request line

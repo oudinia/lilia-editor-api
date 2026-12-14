@@ -668,7 +668,7 @@ public sealed class ConnectorAllowance(
         if (decision.Refusal is { } refusal)
         {
             // The activity line says "limit", not "error" (14 Dec 2026).
-            Lilia.Api.Features.Activity.ActivityOutcome.Mark("limit");
+            Lilia.Api.Features.Steps.Contracts.ActivityOutcome.Mark("limit");
             var refused = new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = refusal }] };
             await AddCounterAsync(request.Services, allowance, userId, decision, refused, ct);
             return refused;

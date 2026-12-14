@@ -44,6 +44,8 @@ public sealed class TypstCapUnavailableException() : InvalidOperationException(T
 /// killed minutes later for no reason. Every Typst process here is started by <see cref="Spawner"/>'s own thread,
 /// which lives as long as the API.</para>
 /// </summary>
+// In Contracts/ (14 Dec 2026): Services/TypstCompileService, outside the slice, takes it (B6), and SliceBoundaryTests
+// counts a type used across a slice's edge as its contract. Its namespace is unchanged.
 public sealed class TypstSandbox
 {
     public const string BinaryInSandbox = "/opt/typst/typst";

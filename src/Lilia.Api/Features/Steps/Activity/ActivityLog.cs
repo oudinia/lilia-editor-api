@@ -1,8 +1,11 @@
 using System.Security.Claims;
+using Serilog; // WriteTo.File
+using ILogger = Microsoft.Extensions.Logging.ILogger;
+using Lilia.Api.Features.Steps.Contracts;
 using Lilia.Api.Features.Steps.Services;
 using Microsoft.Extensions.Caching.Memory;
 
-namespace Lilia.Api.Features.Activity;
+namespace Lilia.Api.Features.Steps.Activity;
 
 /// <summary>
 /// One action someone took (14 Dec 2026, the owner: "strong tracing", one log line per action, to get a pulse of what
@@ -27,7 +30,7 @@ public sealed record ActivityEvent(
     public bool Setup => Source == ActivityLog.Mcp && Result is null;
 }
 
-/// <summary>Something else that wants each action (the activity table comes next); called after the line is written.</summary>
+/// <summary>Something else that wants each action; called after the line is written.</summary>
 public interface IActivityObserver
 {
     void Observe(ActivityEvent activity);
@@ -108,28 +111,6 @@ public sealed class ActivityLog(ILoggerFactory loggers, IEnumerable<IActivityObs
     }
 }
 
-/// <summary>
-/// How an MCP call ended when an inner filter knows better than the reply's error flag: the daily or monthly allowance
-/// refused it (<c>limit</c>). Carried down the call by an <see cref="AsyncLocal{T}"/> box the outer filter opens.
-/// </summary>
-public static class ActivityOutcome
-{
-    private static readonly AsyncLocal<Box?> Current = new();
-
-    public sealed class Box
-    {
-        public string? Result { get; set; }
-    }
-
-    /// <summary>Opens the box for one call; <see cref="Mark"/> fills it.</summary>
-    public static Box Open() => Current.Value = new Box();
-
-    /// <summary>Says how the current call ended (<c>limit</c>, <c>refused</c>). Nothing happens outside an opened call.</summary>
-    public static void Mark(string result)
-    {
-        if (Current.Value is { } box) box.Result = result;
-    }
-}
 
 /// <summary>
 /// Where the activity lines are kept across restarts (14 Dec 2026): production's console log starts over at every
@@ -150,6 +131,16 @@ public static class ActivityFile
         if (configured is not null) return configured.Trim() is { Length: > 0 } p ? Expand(p) : null;
         return env.IsProduction() ? Expand("~/.local/share/lilia/logs/activity-.log") : null;
     }
+
+    /// <summary>The file's sink: the activity log's lines only, a file a day, <see cref="RetainedDays"/> kept.</summary>
+    public static Serilog.LoggerConfiguration AddSink(Serilog.LoggerConfiguration configuration, string path) =>
+        configuration.WriteTo.Logger(sink => sink
+            .Filter.ByIncludingOnly(Serilog.Filters.Matching.FromSource(ActivityLog.Category))
+            .WriteTo.File(path,
+                rollingInterval: Serilog.RollingInterval.Day,
+                retainedFileCountLimit: RetainedDays,
+                outputTemplate: OutputTemplate,
+                shared: true));
 
     internal static string Expand(string path) =>
         path == "~" || path.StartsWith("~/", StringComparison.Ordinal)

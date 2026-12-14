@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using FluentAssertions;
-using Lilia.Api.Features.Activity;
+using Lilia.Api.Features.Steps.Activity;
 using Lilia.Api.Tests.Integration.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -17,7 +17,7 @@ using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
 using Xunit;
 
-namespace Lilia.Api.Tests.Features.Activity;
+namespace Lilia.Api.Tests.Features.Steps.Activity;
 
 /// <summary>
 /// One [Activity] line per action (14 Dec 2026, the owner: "strong tracing"): each connector call gives exactly one line,
@@ -195,52 +195,39 @@ public class ActivityLogTests : IntegrationTestBase, IDisposable
     }
 
     /// <summary>
-    /// Through Serilog itself: the activity file (Logging:ActivityPath) gets the [Activity] lines and nothing else.
-    /// LILIA_ACTIVITY_SAMPLE_DIR keeps the file there, to read the lines a run gives.
+    /// Through Serilog itself, with the sink Program.cs adds: the activity file gets the [Activity] lines and nothing else,
+    /// one per line, with the time. (Not through the test host: Serilog's hosts share one static logger, so the last host
+    /// built in the run would be the one writing.)
     /// </summary>
     [Fact]
-    public async Task The_activity_file_keeps_the_activity_lines_only()
+    public void The_activity_file_keeps_the_activity_lines_only()
     {
-        var keep = Environment.GetEnvironmentVariable("LILIA_ACTIVITY_SAMPLE_DIR");
-        var dir = keep is { Length: > 0 } ? keep : Path.Combine(Path.GetTempPath(), "lilia-activity-" + Guid.NewGuid().ToString("N"));
+        var dir = Path.Combine(Path.GetTempPath(), "lilia-activity-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
         {
-            var id = NewId("file");
-            await SeedUserAsync(id);
-            var doc = await SeedDocumentAsync(id);
-            var factory = Fixture.Factory.WithWebHostBuilder(b =>
+            var doc = Guid.NewGuid();
+            using (var serilog = ActivityFile.AddSink(new Serilog.LoggerConfiguration().MinimumLevel.Information(), Path.Combine(dir, "activity-.log")).CreateLogger())
+            using (var factory = new Serilog.Extensions.Logging.SerilogLoggerFactory(serilog))
             {
-                b.UseSetting(ActivityFile.Setting, Path.Combine(dir, "activity-.log"));
-                b.UseSetting("Mcp:CallsPerMinute", "1000");
-            });
-            _factories.Add(factory);
-            var client = factory.CreateClient();
-            client.DefaultRequestHeaders.Add("X-Test-UserId", id);
-            client.DefaultRequestHeaders.Add("X-Test-Email", $"{id}@lilia.test");
-            client.DefaultRequestHeaders.Add("X-Test-Name", id);
-            await client.SendAsync(Rpc("initialize", new { protocolVersion = "2025-06-18", capabilities = new { }, clientInfo = new { name = "claude-ai", version = "0.1" } }));
-            await client.SendAsync(Rpc("tools/list", new { }));
-            await CallAsync(client, "get_outline", new { documentId = doc.Id.ToString() });
-            await CallAsync(client, "get_outline", new { documentId = Guid.NewGuid().ToString() });
-            (await client.PutAsync($"/api/documents/{doc.Id}", new StringContent("""{"title":"SECRET-TITLE"}""", Encoding.UTF8, "application/json")))
-                .StatusCode.Should().Be(HttpStatusCode.OK);
-            (await client.GetAsync("/api/documents")).StatusCode.Should().Be(HttpStatusCode.OK);
-
+                factory.CreateLogger("Serilog.AspNetCore.RequestLoggingMiddleware").LogInformation("HTTP POST /api/mcp responded 200");
+                var log = new ActivityLog(factory, []);
+                log.Record(new ActivityEvent(ActivityLog.Mcp, "initialize", "user-1", "Claude", null, null, null));
+                log.Record(new ActivityEvent(ActivityLog.Mcp, "add_block", "user-1", "Claude", doc, "ok", 84));
+                log.Record(new ActivityEvent(ActivityLog.Web, "PUT /api/documents/{id}", "user-1", null, doc, "200", 41));
+            }
             var file = Directory.GetFiles(dir, "activity-*.log").Should().ContainSingle().Subject;
-            string[] lines;
-            using (var read = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            using (var reader = new StreamReader(read))
-                lines = (await reader.ReadToEndAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => l.Contains($"user={id} ")).ToArray();
-            lines.Should().HaveCount(5, string.Join("\n", lines));
+            Path.GetFileName(file).Should().MatchRegex(@"^activity-\d{8}\.log$");
+            var lines = File.ReadAllLines(file);
+            lines.Should().HaveCount(3);
             lines.Should().OnlyContain(l => Regex.IsMatch(l, @"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} [+-]\d\d:\d\d \[Activity\] "));
-            lines[0].Should().EndWith($"[Activity] mcp initialize user={id} app=Claude");
-            lines[4].Should().Contain($"[Activity] web PUT /api/documents/{{id}} user={id} doc={doc.Id} status=200 ");
-            File.ReadAllText(file).Should().NotContain("HTTP ").And.NotContain("SECRET-TITLE");
+            lines[0].Should().EndWith("[Activity] mcp initialize user=user-1 app=Claude");
+            lines[1].Should().EndWith($"[Activity] mcp add_block user=user-1 app=Claude doc={doc} result=ok 84ms");
+            lines[2].Should().EndWith($"[Activity] web PUT /api/documents/{{id}} user=user-1 doc={doc} status=200 41ms");
         }
         finally
         {
-            if (keep is not { Length: > 0 }) try { Directory.Delete(dir, true); } catch { }
+            try { Directory.Delete(dir, true); } catch { }
         }
     }
 
