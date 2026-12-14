@@ -155,30 +155,66 @@ public class AdminActivityPeopleTests(AdminFixture fx)
         var alice = all[s.Alice];
         alice.Who.Should().NotContain($"alice{s.Tag}@", "addresses are masked");
         alice.Test.Should().BeFalse();
-        alice.LastAt.Should().Be(now.AddHours(-1));
+        alice.LastActionAt.Should().Be(now.AddHours(-1));
         alice.LastAction.Should().Be("add_block");
-        alice.LastSetup.Should().BeFalse();
+        (alice.LastConnectedAt, alice.LastConnectedApp).Should().Be((now.AddHours(-2), "Claude"));
+        alice.LastAt.Should().Be(now.AddHours(-1));
         alice.Actions.Should().Be(2);
-        alice.SetupCalls.Should().Be(1);
+        alice.Connections.Should().Be(1);
         alice.Apps.Should().Equal("Claude");
         alice.Documents.Should().Be(2, "the trashed one doesn't count");
         alice.Joined.Should().Be(now.AddDays(-30));
 
         var carol = all[s.Carol];
-        (carol.LastAction, carol.LastSetup, carol.Actions, carol.SetupCalls).Should().Be(("tools/list", true, 0, 1));
+        // Only an app connecting: no last action ("— nothing yet" on the page), connected yesterday.
+        (carol.LastAction, carol.LastActionAt, carol.Actions, carol.Connections).Should().Be(((string?)null, (DateTime?)null, 0, 1));
+        (carol.LastConnectedAt, carol.LastConnectedApp, carol.LastAt).Should().Be((now.AddDays(-1), "ChatGPT", now.AddDays(-1)));
         carol.Apps.Should().Equal("ChatGPT");
 
         var eve = all[s.Eve];
-        (eve.LastAction, eve.LastSource, eve.Actions, eve.SetupCalls).Should().Be(("mcp list_documents", "history", 1, 1));
+        (eve.LastAction, eve.LastSource, eve.Actions, eve.Connections).Should().Be(("mcp list_documents", "history", 1, 1));
+        (eve.LastConnectedAt, eve.LastConnectedApp).Should().Be((now.AddMinutes(-40), (string?)null));
 
         // Today only: Alice's action 3 days ago is outside it.
         var today = (await log.PeopleAsync(ActivityPeopleFilter.Today)).People.Single(p => p.UserId == s.Alice);
-        (today.Actions, today.SetupCalls).Should().Be((1, 1));
+        (today.Actions, today.Connections).Should().Be((1, 1));
 
         all.Should().NotContainKey(s.Old, "20 days ago is outside the 14");
         all.Should().NotContainKey(s.Bot, "test accounts are left out by default");
         var dan = (await log.PeopleAsync(ActivityPeopleFilter.New)).People.Single(p => p.UserId == s.Dan);
         (dan.LastAt, dan.LastAction, dan.Actions).Should().Be(((DateTime?)null, (string?)null, 0));
+    }
+
+    [Fact]
+    public async Task The_last_action_ignores_newer_setup_calls_and_connections_count_like_the_timeline()
+    {
+        var now = ParisNoon(2025, 3, 12);
+        var s = await SeedAsync(now);
+        var frank = $"user-live-{s.Tag}-frank";
+        await using (var db = fx.CreateDbContext())
+        {
+            db.Users.Add(new User { Id = frank, Email = $"frank{s.Tag}@example.org", CreatedAt = now.AddDays(-30), UpdatedAt = now });
+            db.ActivityEvents.AddRange(
+                Row(now.AddHours(-3), frank, "mcp", "list_documents", "Claude"),
+                Row(now.AddHours(-1), frank, "mcp", "initialize", "Claude", result: null),
+                Row(now.AddMinutes(-10), frank, "mcp", "initialize", "Claude", result: null),
+                Row(now.AddMinutes(-9), frank, "mcp", "tools/list", "Claude", result: null),
+                Row(now.AddMinutes(-9), frank, "mcp", "tools/list", "ChatGPT", result: null),
+                Row(now.AddMinutes(-8).AddSeconds(-30), frank, "mcp", "prompts/list", "Claude", result: null),
+                Row(now.AddDays(-2), frank, "history", "mcp tools/list", result: null));
+            await db.SaveChangesAsync();
+        }
+        using var scope = fx.Factory.Services.CreateScope();
+        var log = Log(scope, now);
+
+        var person = (await log.PeopleAsync()).People.Single(p => p.UserId == frank);
+        (person.LastAction, person.LastActionAt).Should().Be(("list_documents", (DateTime?)now.AddHours(-3)), "a newer setup call is not an action");
+        (person.LastConnectedAt, person.LastConnectedApp).Should().Be((now.AddMinutes(-8).AddSeconds(-30), "Claude"));
+        person.Actions.Should().Be(1);
+        // Claude an hour ago, Claude 10 minutes ago (three calls), ChatGPT, the copied one: four connections, as on the timeline.
+        person.Connections.Should().Be(4);
+        (await log.TimelineAsync(frank)).Connections.Should().HaveCount(person.Connections);
+        (await log.PeopleAsync(ActivityPeopleFilter.Connected)).People.Select(p => p.UserId).First().Should().Be(frank, "the newest row of either kind sorts first");
     }
 
     [Fact]
@@ -189,9 +225,11 @@ public class AdminActivityPeopleTests(AdminFixture fx)
         using var scope = fx.Factory.Services.CreateScope();
         var log = Log(scope, now);
 
-        var rows = await log.FeedAsync(new ActivityLogFilter(User: s.Alice, HideSetup: true, Since: log.Window().Today));
+        var rows = await log.FeedAsync(new ActivityLogFilter(User: s.Alice, Since: log.Window().Today));
         rows.Select(r => r.Action).Should().Equal("add_block");
-        (await log.FeedAsync(new ActivityLogFilter(User: s.Alice))).Should().HaveCount(3);
+        (await log.FeedAsync(new ActivityLogFilter(User: s.Alice))).Should().HaveCount(2);
+        (await log.ConnectionsAsync(new ActivityLogFilter(User: s.Alice, Since: log.Window().Today)))
+            .Should().ContainSingle().Which.Title.Should().Be("Connected from Claude");
     }
 
     [Fact]

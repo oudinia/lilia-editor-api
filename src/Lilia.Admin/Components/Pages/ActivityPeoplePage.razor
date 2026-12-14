@@ -5,7 +5,9 @@
 
 @* 14 Dec 2026 (the owner: "I prefer clicking on a card and going to list of activities and users. Sortable by most
    recent."): the people behind an Activity log card, one row each, newest activity first by default. A row opens the
-   person's timeline. Large type: the owner reads it on a phone. *@
+   person's timeline. Large type: the owner reads it on a phone.
+   14 Dec 2026 (the owner: "Keep those apart…"): "Last action" is the last real thing they did, never an app connecting;
+   "Last connected" is apart, and connections are counted apart from actions. *@
 <PageTitle>@Title · Activity log · Lilia admin</PageTitle>
 
 <div class="big-read">
@@ -39,7 +41,7 @@
         <p data-testid="admin-activitypeople-total">@people.People.Count @(people.People.Count == 1 ? "person" : "people")@(people.Capped ? $" (the first {AdminActivityLog.PeopleShown})" : "").</p>
         <table class="cards activity-people" data-testid="admin-activitypeople-list">
             <thead>
-                <tr><th>Person</th><th>Last activity</th><th>Last action</th><th>Actions</th><th>Setup calls</th><th>Apps</th><th>Documents</th><th>Joined</th></tr>
+                <tr><th>Person</th><th>Last action</th><th>Last connected</th><th>Actions</th><th>Connections</th><th>Apps</th><th>Documents</th><th>Joined</th></tr>
             </thead>
             <tbody>
                 @foreach (var p in people.People)
@@ -49,19 +51,22 @@
                             <a href="@TimelineHref(p.UserId)" @onclick:stopPropagation="true" data-testid="admin-activitypeople-who">@p.Who</a>
                             <span class="chip @(p.Test ? "test" : "ok")" data-testid="admin-activitypeople-kind">@(p.Test ? "test" : "real")</span>
                         </td>
-                        <td data-label="Last activity">
-                            @if (p.LastAt is { } at)
+                        <td data-label="Last action" data-testid="admin-activitypeople-last-action">
+                            @if (p.LastAction is { } action && p.LastActionAt is { } at)
                             {
-                                <span class="stack"><time datetime="@at.ToString("o")" title="@Fmt.DayLong(Fmt.ParisDay(at)) @Fmt.Time(at)" data-testid="admin-activitypeople-ago">@Fmt.Ago(at, now)</time><span class="muted small">@Fmt.When(at)</span></span>
+                                <span class="stack"><code>@action</code><span class="small"><time datetime="@at.ToString("o")" title="@Fmt.DayLong(Fmt.ParisDay(at)) @Fmt.Time(at)" data-testid="admin-activitypeople-ago">@Fmt.Ago(at, now)</time> <span class="muted">· @Fmt.When(at)</span></span></span>
+                            }
+                            else { <span class="muted">— nothing yet</span> }
+                        </td>
+                        <td data-label="Last connected" data-testid="admin-activitypeople-last-connected">
+                            @if (p.LastConnectedAt is { } connected)
+                            {
+                                <span class="stack"><span>@(p.LastConnectedApp is { } app ? (app == "other" ? "another app" : app) : "an app")</span><span class="small"><time datetime="@connected.ToString("o")" title="@Fmt.DayLong(Fmt.ParisDay(connected)) @Fmt.Time(connected)">@Fmt.Ago(connected, now)</time> <span class="muted">· @Fmt.When(connected)</span></span></span>
                             }
                             else { <span class="muted">never</span> }
                         </td>
-                        <td data-label="Last action">
-                            @if (p.LastAction is { } action) { <code>@action</code>@if (p.LastSetup) { <span class="chip setup">setup</span> } }
-                            else { <span class="muted">–</span> }
-                        </td>
                         <td data-label="Actions" data-testid="admin-activitypeople-actions">@p.Actions</td>
-                        <td data-label="Setup calls">@p.SetupCalls</td>
+                        <td data-label="Connections" data-testid="admin-activitypeople-connections">@p.Connections</td>
                         <td data-label="Apps">@(p.Apps.Count == 0 ? "–" : string.Join(", ", p.Apps))</td>
                         <td data-label="Documents">@p.Documents</td>
                         <td data-label="Joined"><time datetime="@p.Joined.ToString("o")">@Fmt.Day(p.Joined)</time></td>
@@ -69,7 +74,7 @@
                 }
             </tbody>
         </table>
-        <p class="muted">Actions and setup calls are over @(filter == ActivityPeopleFilter.Today ? "today" : $"the last {AdminActivityLog.Days} days"). Setup calls are an app getting ready (initialize, loading the tool list): they never count as actions. Rows from before 14 Dec (history) count too.</p>
+        <p class="muted">Actions and connections are over @(filter == ActivityPeopleFilter.Today ? "today" : $"the last {AdminActivityLog.Days} days"). A connection is an app getting ready to work with Lilia: it is never an action. Rows from before 14 Dec count too.</p>
     }
 </div>
 
@@ -104,11 +109,11 @@
 
     private string Explain => filter switch
     {
-        ActivityPeopleFilter.Today => "People with at least one action today that isn't an app setting up",
-        ActivityPeopleFilter.Connected => "People whose app called the connector at least once, setup included",
-        ActivityPeopleFilter.Active => "People with at least one action that isn't an app setting up",
+        ActivityPeopleFilter.Today => "People who did at least one thing today (an app connecting doesn't count)",
+        ActivityPeopleFilter.Connected => "People whose app connected to Lilia at least once",
+        ActivityPeopleFilter.Active => "People who did at least one thing (an app connecting doesn't count)",
         ActivityPeopleFilter.New => "Accounts created in these days, active or not",
-        _ => "Everyone with at least one line in the log in these days",
+        _ => "Everyone who did something or connected an app in these days",
     };
 
     protected override async Task OnParametersSetAsync()

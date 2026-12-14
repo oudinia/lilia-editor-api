@@ -1,0 +1,39 @@
+@* 14 Dec 2026: the Activity log's table of real actions (the feed and a person's "What they did"). It never holds an app's
+   setup calls: those are connections, listed apart (ActivityConnectionList). *@
+<table class="cards activity-log" data-testid="admin-activitylog-feed">
+    <thead><tr><th>When</th>@if (ShowWho) { <th>Who</th> }<th>What</th><th>From</th><th>Result</th><th>Document</th></tr></thead>
+    <tbody>
+        @foreach (var r in Rows)
+        {
+            <tr data-testid="admin-activitylog-row" data-source="@r.Source" data-setup="@r.Setup" data-test="@r.Test">
+                <td data-label="When">@Fmt.When(r.At)</td>
+                @if (ShowWho)
+                {
+                    <td data-label="Who">
+                        @if (r.UserId is { } id) { <a href="activity-log/@Uri.EscapeDataString(id)" data-testid="admin-activitylog-who">@r.Who</a> }
+                        else { <span class="muted">@r.Who</span> }
+                        @(r.Test ? " · test" : "")
+                    </td>
+                }
+                <td data-label="What"><code>@r.Action</code></td>
+                <td data-label="From">@SourceName(r.Source)@(r.App is { } app ? $" · {app}" : "")</td>
+                <td data-label="Result"><span class="chip outcome @r.Tone" data-testid="admin-activitylog-result">@r.Outcome</span>@(r.ElapsedMs is { } ms ? $" {ms} ms" : "")</td>
+                <td data-label="Document">@if (r.DocumentId is { } doc) { <a href="documents/@doc" data-testid="admin-activitylog-doc">@doc.ToString()[..8]</a> }</td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<ActivityLogRow> Rows { get; set; } = [];
+    [Parameter] public bool ShowWho { get; set; }
+
+    public static string SourceName(string source) => source switch
+    {
+        "mcp" => "Connector",
+        "web" => "Editor",
+        "hub" => "Opened",
+        "history" => "History",
+        _ => source,
+    };
+}

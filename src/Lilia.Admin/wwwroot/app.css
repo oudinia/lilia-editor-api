@@ -521,6 +521,12 @@ td.hot { color: var(--danger); font-weight: 600; }
 .big-read .filters a.pill:hover { border-color: var(--accent); text-decoration: none; }
 .big-read .filters a.pill.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 .big-read .stack { display: inline-flex; flex-direction: column; }
+/* 14 Dec 2026 (the owner: "Keep those apart…"): connections in their own list, one line each, never in the actions table. */
+.big-read ul.activity-connections { list-style: none; padding: 0; margin: 8px 0 24px; border-top: 1px solid var(--border); }
+.big-read ul.activity-connections li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 12px 4px;
+  border-bottom: 1px solid var(--border); }
+.big-read ul.activity-connections li .who { flex-basis: 100%; font-size: 17px; }
+.big-read .nowrap, .big-read table.activity-people td .small time { white-space: nowrap; }
 .big-read .small { font-size: 16px; }
 @media (max-width: 640px) {
   .big-read .activity-cards { grid-template-columns: 1fr 1fr; gap: 10px; }
