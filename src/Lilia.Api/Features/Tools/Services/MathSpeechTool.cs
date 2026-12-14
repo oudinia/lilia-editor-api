@@ -20,12 +20,13 @@ public sealed record MathSpeechToolAnswer(int Status, string? Speech = null, str
 
 /// <summary>
 /// "Hear your formula" (13 Dec 2026, the owner's go: a free public tool on liliaeditor.com, a funnel to the accessible
-/// PDF and EPUB): one LaTeX formula in, its MathML and its spoken words (ClearSpeak, English) out. Nothing new under it:
+/// PDF and EPUB): one LaTeX formula in, its MathML and its spoken words (ClearSpeak, English) out. Since 14 Dec 2026 MathML
+/// in as well (<see cref="MathMLInput"/>: parsed safely, kept to presentation MathML, never shown to KaTeX). Nothing new under it:
 /// KaTeX's MathML from the EPUB export's converter (<see cref="IEpubV2MathConverter"/>, <c>trust: false</c>, expansion
 /// limits) and the words from the Speech Rule Engine pool the EPUB alttext and the PDF's <c>/Alt</c> use
 /// (<see cref="IMathSpeech"/>). The formula is never stored, and never logged: an error names its kind and length only.
 ///
-/// <para>Guards: at most <see cref="MaxChars"/> characters; file, shell and package commands refused before KaTeX sees
+/// <para>Guards: at most <see cref="MaxChars"/> characters of LaTeX, <see cref="MaxMathMLChars"/> of MathML; file, shell and package commands refused before KaTeX sees
 /// them (<see cref="Forbidden"/>; KaTeX knows none of them anyway); <c>MathSpeechTool:TimeoutSeconds</c> (5) for the
 /// whole request; at most <see cref="MaxConcurrent"/> formulas at once, so the tool can't crowd out the exports sharing
 /// the pools; <c>MathSpeech:Enabled=false</c> answers 503. The rate limit per address is the controller's.</para>
@@ -33,6 +34,9 @@ public sealed record MathSpeechToolAnswer(int Status, string? Speech = null, str
 public sealed class MathSpeechTool
 {
     public const int MaxChars = 2_000;
+    /// <summary>MathML's cap (14 Dec 2026): MathML is about ten times LaTeX's length for the same formula (\frac{a}{b} is
+    /// 11 characters, its MathML about 110), so ten times LaTeX's; SRE's own limit is 60,000.</summary>
+    public const int MaxMathMLChars = 20_000;
     public const int MaxConcurrent = 4;
     public const string Locale = "en";
 
@@ -61,16 +65,35 @@ public sealed class MathSpeechTool
         _timeout = TimeSpan.FromSeconds(Math.Clamp(config.GetValue<double?>("MathSpeechTool:TimeoutSeconds") ?? 5, 0.5, 60));
     }
 
+    /// <summary>The words and MathML for one formula, LaTeX or MathML (<see cref="MathMLInput.Looks"/> tells them apart).</summary>
     public async Task<MathSpeechToolAnswer> HearAsync(string? latex, CancellationToken aborted)
     {
         if (!_enabled)
             return MathSpeechToolAnswer.Unavailable("disabled", "Reading formulas aloud is switched off on Lilia's server for now. Please try again later.");
-        if ((latex ?? "").Length > MaxChars)
-            return MathSpeechToolAnswer.Refused("too-long", $"This formula is too long: at most {MaxChars:N0} characters, one formula at a time.");
-        var tex = Unwrap(latex ?? "");
-        if (tex.Length == 0) return MathSpeechToolAnswer.Refused("empty", "Paste a LaTeX formula first, for example \\frac{a}{b}.");
-        if (Forbidden.Match(tex) is { Success: true } bad)
-            return MathSpeechToolAnswer.Refused("not-allowed", $"This formula couldn't be read: {bad.Value} isn't allowed here. Paste the formula itself, without file or package commands.");
+        var input = latex ?? "";
+        string? given = null; // the input's MathML, cleaned; null for LaTeX
+        var tex = "";
+        if (MathMLInput.Looks(input))
+        {
+            if (input.Length > MaxMathMLChars)
+                return MathSpeechToolAnswer.Refused("too-long", $"This MathML is too long: at most {MaxMathMLChars:N0} characters, one formula at a time.");
+            var read = MathMLInput.Read(input);
+            if (read.MathML is null)
+            {
+                _logger.LogInformation("[MathSpeechTool] MathML of {Length} characters refused ({Code})", input.Length, read.Code);
+                return MathSpeechToolAnswer.Refused(read.Code!, read.Message!);
+            }
+            given = read.MathML;
+        }
+        else
+        {
+            if (input.Length > MaxChars)
+                return MathSpeechToolAnswer.Refused("too-long", $"This formula is too long: at most {MaxChars:N0} characters, one formula at a time.");
+            tex = Unwrap(input);
+            if (tex.Length == 0) return MathSpeechToolAnswer.Refused("empty", "Paste a LaTeX formula or MathML first, for example \\frac{a}{b}.");
+            if (Forbidden.Match(tex) is { Success: true } bad)
+                return MathSpeechToolAnswer.Refused("not-allowed", $"This formula couldn't be read: {bad.Value} isn't allowed here. Paste the formula itself, without file or package commands.");
+        }
         if (!_speech.Available)
             return MathSpeechToolAnswer.Unavailable("unavailable", "The service is busy, try again in a moment.");
 
@@ -81,7 +104,7 @@ public sealed class MathSpeechTool
         {
             entered = await _gate.WaitAsync(_timeout, timeout.Token);
             if (!entered) return Busy("queue");
-            var (mathml, error) = await _katex.ToMathMLOrErrorAsync(tex, display: true, Macros, timeout.Token);
+            var (mathml, error) = given is not null ? (given, null) : await _katex.ToMathMLOrErrorAsync(tex, display: true, Macros, timeout.Token);
             if (mathml is null)
             {
                 if (error is null) return Busy("katex");

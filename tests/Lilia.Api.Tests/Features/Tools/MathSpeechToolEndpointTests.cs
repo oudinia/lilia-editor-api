@@ -87,6 +87,41 @@ public class MathSpeechToolEndpointTests : IntegrationTestBase
         (await Json(input)).GetProperty("code").GetString().Should().Be("not-allowed");
     }
 
+    // 14 Dec 2026 (the owner's test): MathML in the same field is read as MathML, as text/plain like the site sends it.
+    [Fact]
+    public async Task MathML_comes_back_in_words_and_bad_MathML_gets_a_readable_400()
+    {
+        var client = Anonymous(Fixture.Factory, "198.51.100.14");
+        async Task<HttpResponseMessage> Send(string input) => await client.SendAsync(new HttpRequestMessage(HttpMethod.Post, Route)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { latex = input }), System.Text.Encoding.UTF8, "text/plain"),
+        });
+
+        var ok = await Send("<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mfrac><mi>a</mi><mi>b</mi></mfrac></math>");
+        ok.StatusCode.Should().Be(HttpStatusCode.OK, await ok.Content.ReadAsStringAsync());
+        var body = await Json(ok);
+        body.GetProperty("speech").GetString().Should().Be("a over b");
+        body.GetProperty("mathml").GetString().Should().Be(
+            "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" alttext=\"a over b\"><mfrac><mi>a</mi><mi>b</mi></mfrac></math>");
+
+        var malformed = await Send("<math><mfrac><mi>a</mi></math>");
+        malformed.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var why = await Json(malformed);
+        why.GetProperty("code").GetString().Should().Be("invalid-mathml");
+        why.GetProperty("message").GetString().Should().StartWith("This MathML couldn't be read: ");
+
+        var script = await Send("<math><mi>a</mi><script>alert(1)</script></math>");
+        script.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var raw = await script.Content.ReadAsStringAsync();
+        raw.Should().NotContain("alert(1)").And.NotContain("mathml");
+        (await Json(script)).GetProperty("code").GetString().Should().Be("not-allowed");
+
+        // 20,000 characters of MathML fit in the body (the body limit was 64 KB): too long past that, not a 413.
+        var tooLong = await Send("<math><mi>a</mi>" + new string('\u00e9', 20_000) + "</math>");
+        tooLong.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await Json(tooLong)).GetProperty("code").GetString().Should().Be("too-long");
+    }
+
     [Fact]
     public async Task The_site_may_call_it_from_the_browser_and_other_sites_may_not()
     {
