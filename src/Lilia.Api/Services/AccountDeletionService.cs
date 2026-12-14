@@ -147,6 +147,8 @@ public class AccountDeletionService
         // The journey's steps and their daily summaries go with the account (30 Nov 2026, Features/Steps).
         await _db.UserSteps.Where(s => s.UserId == userId).ExecuteDeleteAsync(ct);
         await _db.UserStepDays.Where(d => d.UserId == userId).ExecuteDeleteAsync(ct);
+        // And the actions they took (14 Dec 2026, activity_events).
+        await _db.ActivityEvents.Where(e => e.UserId == userId).ExecuteDeleteAsync(ct);
         var user = await _db.Users.FirstAsync(u => u.Id == userId, ct);
         var email = user.Email;
         // The record of the emails sent to the account goes too (3 Dec 2026, email_log): its rows and its address's.

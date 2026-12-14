@@ -35,6 +35,7 @@ else if (u is not null)
         </section>
     }
     <p><a href="users/@Uri.EscapeDataString(Id)/story" data-testid="admin-user-story-link">Read this person's story →</a> (sign-up, sessions, connector, documents and errors, step by step)</p>
+    <p><a href="activity-log/@Uri.EscapeDataString(Id)" data-testid="admin-user-activity-log-link">Every action they took →</a> (the activity log: each connector call, save and document opened)</p>
     <p class="muted" data-testid="admin-user-terms">Terms: @(u.TermsVersion is { } v ? $"version {v} accepted {Fmt.When(u.TermsAcceptedAt)}" : "not accepted yet (the notice asks on the next visit)")</p>
 
     <section class="tiles">

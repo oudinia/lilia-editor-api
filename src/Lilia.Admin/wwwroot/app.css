@@ -486,3 +486,23 @@ td.hot { color: var(--danger); font-weight: 600; }
   .usage-accounts table.cards td .meter .track { width: 120px; }
   .meter-note { width: 100%; text-align: right; }
 }
+
+/* The Activity log (14 Dec 2026): large, readable type; the owner reads it on a phone (~20px). */
+.big-read { font-size: 20px; line-height: 1.5; }
+.big-read h1 { font-size: 30px; }
+.big-read h2 { font-size: 22px; }
+.big-read .lede, .big-read .muted, .big-read p { font-size: 19px; }
+.big-read table, .big-read table.cards { font-size: 19px; }
+.big-read th { font-size: 16px; }
+.big-read code { font-size: 18px; overflow-wrap: anywhere; }
+.big-read .chip { font-size: 16px; }
+.big-read .chip.setup { background: var(--surface-2); color: var(--muted); }
+.big-read .filters button, .big-read .search input, .big-read .search button { font-size: 18px; min-height: 44px; }
+.big-read .search { max-width: 760px; flex-wrap: wrap; }
+.big-read .search input { flex: 1 1 220px; }
+.big-read button.link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .big-read table.cards { font-size: 19px; }
+  .big-read table.cards td::before { font-size: 16px; }
+  .big-read table.cards td:first-child { font-size: 20px; }
+}
