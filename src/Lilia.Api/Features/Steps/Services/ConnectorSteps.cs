@@ -152,7 +152,7 @@ public static class ConnectorSteps
         steps.Record(new StepEntry(userId, kind, "/api/mcp", null, null, $"client={name}; {what}={count}; bytes={bytes()}"));
     }
 
-    private static string ClientKey(string userId, System.Security.Claims.ClaimsPrincipal? user) =>
+    internal static string ClientKey(string userId, System.Security.Claims.ClaimsPrincipal? user) =>
         $"clientname|{userId}|{user?.FindFirst("client_id")?.Value}";
 
     /// <summary>clientInfo.name from initialize's params, or from <c>_meta["io.modelcontextprotocol/clientInfo"]</c>.</summary>

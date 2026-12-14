@@ -246,6 +246,19 @@ builder.Host.UseSerilog((context, services, configuration) =>
             }));
     }
 
+    // The [Activity] lines (one per action: Features/Activity), kept 90 days in their own daily file outside the build
+    // folder, so production keeps them across restarts (14 Dec 2026). Only those lines: the request log has the rest.
+    if (Lilia.Api.Features.Activity.ActivityFile.PathFrom(context.Configuration, context.HostingEnvironment) is { } activityPath)
+    {
+        configuration.WriteTo.Logger(sink => sink
+            .Filter.ByIncludingOnly(Serilog.Filters.Matching.FromSource(Lilia.Api.Features.Activity.ActivityLog.Category))
+            .WriteTo.File(activityPath,
+                rollingInterval: RollingInterval.Day,
+                retainedFileCountLimit: Lilia.Api.Features.Activity.ActivityFile.RetainedDays,
+                outputTemplate: Lilia.Api.Features.Activity.ActivityFile.OutputTemplate,
+                shared: true));
+    }
+
     var betterStackToken = context.Configuration["BetterStack:SourceToken"];
     if (!string.IsNullOrEmpty(betterStackToken))
     {
@@ -634,6 +647,9 @@ if (!builder.Environment.IsEnvironment("Testing"))
 builder.Services.AddScoped<AccountDeletionService>();
 builder.Services.AddScoped<TwoStepService>();
 builder.Services.AddScoped<AccountSecurityService>();
+// One [Activity] line per action (14 Dec 2026, the owner: "strong tracing"): connector calls, API writes, document joins.
+// The hub filter goes first, so it is outside the rate filter and logs the joins that filter refuses.
+Lilia.Api.Features.Activity.ActivityRegistration.AddActivityLog(builder.Services);
 // Per-person limits on the hubs: Typst edits a second, document joins a minute (13 Dec 2026, Typst beta audit B4).
 Lilia.Api.Hubs.HubRateFilterRegistration.AddHubRateFilter(builder.Services);
 builder.Services.AddScoped<Lilia.Api.Features.Desktop.DesktopSignInService>();
@@ -962,8 +978,13 @@ builder.Services.AddMcpServer(o =>
     .WithPrompts<Lilia.Api.Mcp.LiliaMcpPrompts>()
     // Free's daily connector allowance (5 Nov 2026): a refused call is a tool error the assistant reads out.
     // The client's name from initialize, for the tool-list step (the server is stateless; 1 Dec 2026).
-    .WithMessageFilters(f => f.AddIncomingFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.RememberClient))
+    .WithMessageFilters(f => f
+        .AddIncomingFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.RememberClient)
+        // One [Activity] line per setup call (initialize, tools/list…; 14 Dec 2026).
+        .AddIncomingFilter(Lilia.Api.Features.Activity.McpActivity.MessageFilter))
     .WithRequestFilters(f => f
+        // One [Activity] line per tool call (14 Dec 2026): the outermost, so refused and limited calls have theirs.
+        .AddCallToolFilter(Lilia.Api.Features.Activity.McpActivity.CallToolFilter)
         // Each call as a step of the person's journey (30 Nov 2026): first, so it sees refused calls too.
         .AddCallToolFilter(Lilia.Api.Features.Steps.Services.ConnectorSteps.Filter)
         // validate_epub while Features:EpubValidate is off: an unknown tool, before anything is counted.
@@ -1328,6 +1349,9 @@ app.UseMiddleware<Lilia.Api.Features.Desktop.DesktopSessionMiddleware>();
 // Development auth - create a fake user when no auth token is provided.
 // Must run AFTER UseAuthentication so the Bearer handler doesn't overwrite the user.
 app.UseDevelopmentAuth();
+// One [Activity] line per write under /api (14 Dec 2026): after sign-in, so it knows who; outside the checks below
+// (rate limit, two-step, closed account), so their refusals have a line too.
+app.UseMiddleware<Lilia.Api.Features.Activity.WebActivityMiddleware>();
 // A connected app's token (MCP sign-in) is good at /api/mcp only.
 app.UseConnectedAppBoundary();
 // After sign-in, so "per-user" and "mcp" partition by the signed-in user. It ran before
