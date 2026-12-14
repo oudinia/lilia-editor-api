@@ -63,7 +63,9 @@ public sealed class AdminActivityLog(IDbContextFactory<LiliaDbContext> factory, 
             var like = "%" + Escape(action.Trim()) + "%";
             q = q.Where(e => EF.Functions.ILike(e.Action, like, "\\"));
         }
-        if (filter.HideSetup) q = q.Where(e => !(e.Source == "mcp" && ActivityEntry.SetupActions.Contains(e.Action)));
+        if (filter.HideSetup)
+            q = q.Where(e => !((e.Source == "mcp" && ActivityEntry.SetupActions.Contains(e.Action))
+                || (e.Source == ActivityEntry.HistorySource && ActivityEntry.HistorySetupActions.Contains(e.Action))));
         if (filter.User is { Length: > 0 } who)
         {
             var ids = await MatchingUsersAsync(db, who.Trim(), ct);
@@ -103,14 +105,14 @@ public sealed class AdminActivityLog(IDbContextFactory<LiliaDbContext> factory, 
             .ToListAsync(ct);
         var real = rows
             .Where(r => !testIds.Contains(r.UserId!))
-            .Select(r => new { Day = Fmt.ParisDay(r.At), r.UserId, r.Source, r.Action, Setup = r.Source == "mcp" && ActivityEntry.SetupActions.Contains(r.Action) })
+            .Select(r => new { Day = Fmt.ParisDay(r.At), r.UserId, r.Source, r.Action, Setup = ActivityEntry.IsSetup(r.Source, r.Action) })
             .Where(r => r.Day >= firstDay && r.Day <= today)
             .ToList();
         var days = Enumerable.Range(0, Days).Select(i => today.AddDays(-i)).Select(day =>
         {
             var of = real.Where(r => r.Day == day).ToList();
             return new ActivityLogDay(day,
-                of.Where(r => r.Source == "mcp").Select(r => r.UserId).Distinct().Count(),
+                of.Where(r => ActivityEntry.IsConnector(r.Source, r.Action)).Select(r => r.UserId).Distinct().Count(),
                 of.Where(r => !r.Setup).Select(r => r.UserId).Distinct().Count(),
                 of.Count(r => !r.Setup));
         }).ToList();
@@ -139,7 +141,7 @@ public sealed class AdminActivityLog(IDbContextFactory<LiliaDbContext> factory, 
         return rows.Select(r => new ActivityLogRow(r.At, r.UserId,
                 r.UserId is null ? "nobody signed in" : emails.TryGetValue(r.UserId, out var email) ? AdminEmails.Mask(email) : r.UserId,
                 r.Source, r.Action, r.DocumentId, r.App, r.Result, r.ElapsedMs,
-                r.Source == "mcp" && ActivityEntry.SetupActions.Contains(r.Action),
+                ActivityEntry.IsSetup(r.Source, r.Action),
                 r.UserId is not null && testIds.Contains(r.UserId)))
             .ToList();
     }

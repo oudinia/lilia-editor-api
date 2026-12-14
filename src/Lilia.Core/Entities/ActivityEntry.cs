@@ -18,6 +18,24 @@ public class ActivityEntry
     public static readonly string[] SetupActions =
         ["initialize", "tools/list", "prompts/list", "resources/list", "resources/templates/list", "logging/setLevel"];
 
+    /// <summary>
+    /// Rows copied from before the log existed (14 Dec 2026: user_steps, audit_logs, connected_app_approvals and
+    /// ai_conversations up to its first live row): <c>source</c> is "history", a connector step's action starts with
+    /// "mcp ", and there's no duration.
+    /// </summary>
+    public const string HistorySource = "history";
+
+    /// <summary>The setup calls as the copied history names them ("mcp tools/list").</summary>
+    public static readonly string[] HistorySetupActions = SetupActions.Select(a => "mcp " + a).ToArray();
+
+    /// <summary>Whether a row is a setup call, live or copied.</summary>
+    public static bool IsSetup(string source, string action) =>
+        (source == "mcp" && SetupActions.Contains(action)) || (source == HistorySource && HistorySetupActions.Contains(action));
+
+    /// <summary>Whether a row came from a connected app, live or copied.</summary>
+    public static bool IsConnector(string source, string action) =>
+        source == "mcp" || (source == HistorySource && action.StartsWith("mcp ", StringComparison.Ordinal));
+
     public long Id { get; set; }
 
     /// <summary>When it ended (a setup call: when it arrived), UTC.</summary>

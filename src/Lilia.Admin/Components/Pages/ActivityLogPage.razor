@@ -108,7 +108,7 @@ else
 @code {
     [Parameter] public string? UserId { get; set; }
 
-    private static readonly (string? Value, string Label)[] Sources = [(null, "Everything"), ("mcp", "Connector"), ("web", "Editor saves"), ("hub", "Documents opened")];
+    private static readonly (string? Value, string Label)[] Sources = [(null, "Everything"), ("mcp", "Connector"), ("web", "Editor saves"), ("hub", "Documents opened"), ("history", "Before 14 Dec")];
 
     private IReadOnlyList<ActivityLogRow>? rows;
     private ActivityLogSummary? summary;
@@ -129,6 +129,7 @@ else
         "mcp" => "Connector",
         "web" => "Editor",
         "hub" => "Opened",
+        "history" => "History",
         _ => source,
     };
 

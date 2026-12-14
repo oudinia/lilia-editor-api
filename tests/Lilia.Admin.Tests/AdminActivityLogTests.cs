@@ -104,4 +104,38 @@ public class AdminActivityLogTests(AdminFixture fx)
         if (mine is not null) mine.Count.Should().Be(2);
         (await Log(scope).SummaryAsync(includeTest: true)).Days.Take(2).Sum(d => d.Actions).Should().BeGreaterThan(recent.Sum(d => d.Actions));
     }
+
+    [Fact]
+    public async Task Copied_history_rows_count_as_connector_and_their_setup_calls_hide()
+    {
+        // 14 Dec 2026: rows copied from user_steps and audit_logs have source "history"; a connector step's action
+        // starts with "mcp ".
+        var tag = Guid.NewGuid().ToString("N")[..10];
+        var now = DateTime.UtcNow;
+        var user = $"user-live-{tag}-h";
+        await using (var db = fx.CreateDbContext())
+        {
+            db.Users.Add(new User { Id = user, Email = $"past{tag}@example.org", CreatedAt = now, UpdatedAt = now });
+            db.ActivityEvents.AddRange(
+                Row(now.AddMinutes(-3), user, "history", "mcp tools/list", result: null),
+                Row(now.AddMinutes(-2), user, "history", "mcp list_documents"),
+                Row(now.AddMinutes(-1), user, "history", "audit document.create", result: null));
+            await db.SaveChangesAsync();
+        }
+        using var scope = fx.Factory.Services.CreateScope();
+        var log = Log(scope);
+
+        var rows = await log.TimelineAsync(user);
+        rows.Single(r => r.Action == "mcp tools/list").Setup.Should().BeTrue();
+        rows.Where(r => r.Action != "mcp tools/list").Should().OnlyContain(r => !r.Setup);
+        (await log.FeedAsync(new ActivityLogFilter(User: user, HideSetup: true))).Select(r => r.Action)
+            .Should().BeEquivalentTo(["mcp list_documents", "audit document.create"]);
+        (await log.FeedAsync(new ActivityLogFilter(Source: "history", User: user))).Should().HaveCount(3);
+
+        ActivityEntry.IsConnector("history", "mcp list_documents").Should().BeTrue();
+        ActivityEntry.IsConnector("history", "audit document.create").Should().BeFalse();
+        ActivityEntry.IsConnector("mcp", "get_outline").Should().BeTrue();
+        ActivityEntry.IsSetup("mcp", "tools/list").Should().BeTrue();
+        ActivityEntry.IsSetup("history", "tools/list").Should().BeFalse();
+    }
 }
