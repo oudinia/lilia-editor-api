@@ -1,0 +1,140 @@
+@page "/activity-log/people"
+@inject AdminActivityLog Log
+@inject TimeProvider Clock
+@inject NavigationManager Nav
+
+@* 14 Dec 2026 (the owner: "I prefer clicking on a card and going to list of activities and users. Sortable by most
+   recent."): the people behind an Activity log card, one row each, newest activity first by default. A row opens the
+   person's timeline. Large type: the owner reads it on a phone. *@
+<PageTitle>@Title · Activity log · Lilia admin</PageTitle>
+
+<div class="big-read">
+    <p><a href="@Href("activity-log", null, null)" data-testid="admin-activitypeople-back">← Activity log</a></p>
+    <h1 data-testid="admin-activitypeople-title">@Title</h1>
+    <p class="lede">@Explain. Real people only unless test accounts are included. Times are Paris time.</p>
+
+    <div class="filters" role="group" aria-label="Which people" data-testid="admin-activitypeople-filters">
+        @foreach (var (value, label) in Filters)
+        {
+            <a class="pill @(filter == value ? "on" : "")" href="@Href("activity-log/people", value, sort)" aria-current="@(filter == value ? "page" : null)"
+               data-testid="admin-activitypeople-filter-@Key(value)">@label</a>
+        }
+        <a class="pill @(includeTest ? "on" : "")" href="@Href("activity-log/people", filter, sort, !includeTest)" aria-label="@(includeTest ? "Include test accounts: on" : "Include test accounts: off")"
+           data-testid="admin-activitypeople-test">Include test accounts</a>
+    </div>
+
+    <div class="filters" role="group" aria-label="Sort by" data-testid="admin-activitypeople-sorts">
+        <span class="muted">Sort by:</span>
+        @foreach (var (value, label) in Sorts)
+        {
+            <a class="pill @(sort == value ? "on" : "")" href="@Href("activity-log/people", filter, value)" aria-current="@(sort == value ? "true" : null)"
+               data-testid="admin-activitypeople-sort-@Key(value)">@label</a>
+        }
+    </div>
+
+    @if (people is null) { <p class="muted" data-testid="admin-loading">Loading…</p> }
+    else if (people.People.Count == 0) { <p class="muted" data-testid="admin-activitypeople-empty">Nobody here yet.</p> }
+    else
+    {
+        <p data-testid="admin-activitypeople-total">@people.People.Count @(people.People.Count == 1 ? "person" : "people")@(people.Capped ? $" (the first {AdminActivityLog.PeopleShown})" : "").</p>
+        <table class="cards activity-people" data-testid="admin-activitypeople-list">
+            <thead>
+                <tr><th>Person</th><th>Last activity</th><th>Last action</th><th>Actions</th><th>Setup calls</th><th>Apps</th><th>Documents</th><th>Joined</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var p in people.People)
+                {
+                    <tr class="clickable" data-testid="admin-activitypeople-row" data-user="@p.UserId" data-test="@p.Test" @onclick="() => Open(p.UserId)">
+                        <td data-label="Person">
+                            <a href="@TimelineHref(p.UserId)" @onclick:stopPropagation="true" data-testid="admin-activitypeople-who">@p.Who</a>
+                            <span class="chip @(p.Test ? "test" : "ok")" data-testid="admin-activitypeople-kind">@(p.Test ? "test" : "real")</span>
+                        </td>
+                        <td data-label="Last activity">
+                            @if (p.LastAt is { } at)
+                            {
+                                <span class="stack"><time datetime="@at.ToString("o")" title="@Fmt.DayLong(Fmt.ParisDay(at)) @Fmt.Time(at)" data-testid="admin-activitypeople-ago">@Fmt.Ago(at, now)</time><span class="muted small">@Fmt.When(at)</span></span>
+                            }
+                            else { <span class="muted">never</span> }
+                        </td>
+                        <td data-label="Last action">
+                            @if (p.LastAction is { } action) { <code>@action</code>@if (p.LastSetup) { <span class="chip setup">setup</span> } }
+                            else { <span class="muted">–</span> }
+                        </td>
+                        <td data-label="Actions" data-testid="admin-activitypeople-actions">@p.Actions</td>
+                        <td data-label="Setup calls">@p.SetupCalls</td>
+                        <td data-label="Apps">@(p.Apps.Count == 0 ? "–" : string.Join(", ", p.Apps))</td>
+                        <td data-label="Documents">@p.Documents</td>
+                        <td data-label="Joined"><time datetime="@p.Joined.ToString("o")">@Fmt.Day(p.Joined)</time></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <p class="muted">Actions and setup calls are over @(filter == ActivityPeopleFilter.Today ? "today" : $"the last {AdminActivityLog.Days} days"). Setup calls are an app getting ready (initialize, loading the tool list): they never count as actions. Rows from before 14 Dec (history) count too.</p>
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "filter")] public string? FilterParam { get; set; }
+    [SupplyParameterFromQuery(Name = "sort")] public string? SortParam { get; set; }
+    [SupplyParameterFromQuery(Name = "test")] public string? TestParam { get; set; }
+
+    private static readonly (ActivityPeopleFilter Value, string Label)[] Filters =
+    [
+        (ActivityPeopleFilter.Today, "Active today"), (ActivityPeopleFilter.Connected, "Connected an app"),
+        (ActivityPeopleFilter.Active, "Did something"), (ActivityPeopleFilter.New, "New accounts"), (ActivityPeopleFilter.All, "Everyone seen"),
+    ];
+
+    private static readonly (ActivityPeopleSort Value, string Label)[] Sorts =
+        [(ActivityPeopleSort.Recent, "Most recent"), (ActivityPeopleSort.Joined, "Joined"), (ActivityPeopleSort.Actions, "Actions")];
+
+    private ActivityPeople? people;
+    private ActivityPeopleFilter filter;
+    private ActivityPeopleSort sort;
+    private bool includeTest;
+    private DateTime now;
+
+    private string Title => filter switch
+    {
+        ActivityPeopleFilter.Today => "People active today",
+        ActivityPeopleFilter.Connected => $"Connected an app ({AdminActivityLog.Days} days)",
+        ActivityPeopleFilter.Active => $"Did something ({AdminActivityLog.Days} days)",
+        ActivityPeopleFilter.New => $"New accounts ({AdminActivityLog.Days} days)",
+        _ => $"Everyone seen ({AdminActivityLog.Days} days)",
+    };
+
+    private string Explain => filter switch
+    {
+        ActivityPeopleFilter.Today => "People with at least one action today that isn't an app setting up",
+        ActivityPeopleFilter.Connected => "People whose app called the connector at least once, setup included",
+        ActivityPeopleFilter.Active => "People with at least one action that isn't an app setting up",
+        ActivityPeopleFilter.New => "Accounts created in these days, active or not",
+        _ => "Everyone with at least one line in the log in these days",
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        filter = AdminActivityLog.ParseFilter(FilterParam);
+        sort = AdminActivityLog.ParseSort(SortParam);
+        includeTest = TestParam is "1" or "true";
+        now = Clock.GetUtcNow().UtcDateTime;
+        people = null;
+        people = await Log.PeopleAsync(filter, sort, includeTest);
+    }
+
+    private static string Key(ActivityPeopleFilter f) => f.ToString().ToLowerInvariant();
+    private static string Key(ActivityPeopleSort s) => s.ToString().ToLowerInvariant();
+
+    /// <summary>A link keeping the test-accounts switch; the default filter and sort are left out of the address.</summary>
+    private string Href(string path, ActivityPeopleFilter? f, ActivityPeopleSort? s, bool? test = null)
+    {
+        var query = new List<string>();
+        if (f is { } fv && fv != ActivityPeopleFilter.All) query.Add("filter=" + Key(fv));
+        if (s is { } sv && sv != ActivityPeopleSort.Recent) query.Add("sort=" + Key(sv));
+        if (test ?? includeTest) query.Add("test=1");
+        return query.Count == 0 ? path : path + "?" + string.Join("&", query);
+    }
+
+    private static string TimelineHref(string userId) => "activity-log/" + Uri.EscapeDataString(userId);
+
+    private void Open(string userId) => Nav.NavigateTo(TimelineHref(userId));
+}

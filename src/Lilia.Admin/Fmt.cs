@@ -19,6 +19,13 @@ public static class Fmt
     /// <summary>The Paris calendar day a moment falls on.</summary>
     public static DateOnly ParisDay(DateTime utc) => DateOnly.FromDateTime(Paris(utc));
 
+    /// <summary>When a Paris day starts, as UTC (14 Dec 2026: the Activity log's "today" and "14 days" start at Paris midnight).</summary>
+    public static DateTime ParisDayStartUtc(DateOnly day) =>
+        DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeToUtc(day.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified), ParisZone), DateTimeKind.Utc);
+
+    /// <summary>How long ago, in plain words: <c>12 min ago</c>, <c>3 days ago</c>; <c>just now</c> under a minute.</summary>
+    public static string Ago(DateTime utc, DateTime now) => now - utc < TimeSpan.FromMinutes(1) ? "just now" : Span(now - utc) + " ago";
+
     /// <summary>A long day heading: <c>Monday 30 November 2026</c>.</summary>
     public static string DayLong(DateOnly day) => day.ToString("dddd d MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture);
 

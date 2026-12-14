@@ -506,3 +506,26 @@ td.hot { color: var(--danger); font-weight: 600; }
   .big-read table.cards td::before { font-size: 16px; }
   .big-read table.cards td:first-child { font-size: 20px; }
 }
+
+/* The Activity log's cards and people list (14 Dec 2026, the owner: "I prefer clicking on a card and going to list of
+   activities and users. Sortable by most recent."): big tappable cards, filter and sort links the size of a thumb. */
+.big-read .activity-cards { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; margin: 18px 0 8px; }
+.big-read .activity-cards .tile { padding: 18px 20px; min-height: 120px; justify-content: space-between; }
+.big-read .activity-cards .tile .label { font-size: 19px; color: var(--ink); font-weight: 600; }
+.big-read .activity-cards .tile .value { font-size: 44px; color: var(--accent); }
+.big-read .activity-cards .tile .note { font-size: 17px; color: var(--accent); }
+.big-read .activity-cards .tile:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.big-read .filters { align-items: center; }
+.big-read .filters a.pill { display: inline-flex; align-items: center; min-height: 44px; padding: 7px 14px; font-size: 18px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--ink); }
+.big-read .filters a.pill:hover { border-color: var(--accent); text-decoration: none; }
+.big-read .filters a.pill.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.big-read .stack { display: inline-flex; flex-direction: column; }
+.big-read .small { font-size: 16px; }
+@media (max-width: 640px) {
+  .big-read .activity-cards { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .big-read .activity-cards .tile { padding: 14px; min-height: 110px; }
+  .big-read .activity-cards .tile .label { font-size: 17px; }
+  .big-read .activity-cards .tile .value { font-size: 36px; }
+  .big-read table.activity-people td .stack { align-items: flex-end; text-align: right; }
+}
