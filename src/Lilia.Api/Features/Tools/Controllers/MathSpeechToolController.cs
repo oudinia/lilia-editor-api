@@ -12,9 +12,10 @@ public sealed record MathSpeechToolRequest(string? Latex);
 
 /// <summary>
 /// <c>POST /api/tools/math-speech</c> <c>{ "latex": "…" }</c> → <c>{ "speech": "…", "mathml": "&lt;math …&gt;" }</c>:
-/// the public "Hear your formula" tool on liliaeditor.com/tools/hear-your-formula (13 Dec 2026). No sign-in. Errors are
+/// the public "Hear your formula" tool on liliaeditor.com/tools/hear-your-formula (13 Dec 2026). No sign-in. The
+/// <c>latex</c> field may hold MathML too (14 Dec 2026): a <c>&lt;math&gt;</c> element is read as MathML. Errors are
 /// <c>{ "message", "code" }</c>: 400 for the formula (<c>empty</c>, <c>too-long</c>, <c>not-allowed</c>,
-/// <c>invalid-latex</c>, <c>unspeakable</c>), 503 for the server (<c>disabled</c>, <c>busy</c>, <c>unavailable</c>),
+/// <c>invalid-latex</c>, <c>invalid-mathml</c>, <c>unspeakable</c>), 503 for the server (<c>disabled</c>, <c>busy</c>, <c>unavailable</c>),
 /// 429 past the limit per address (<see cref="RateLimitPolicy"/>). The site calls it from the browser, under the API's
 /// usual CORS list (liliaeditor.com is on it).
 ///
@@ -31,7 +32,8 @@ public sealed class MathSpeechToolController(MathSpeechTool tool) : ControllerBa
 {
     public const string RateLimitPolicy = "tool-math-speech";
 
-    private const int MaxBodyBytes = 64 * 1024;
+    // Room for 20,000 characters of MathML (MathSpeechTool.MaxMathMLChars), escaped as JSON, some of them not ASCII.
+    private const int MaxBodyBytes = 128 * 1024;
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
     [HttpPost]
