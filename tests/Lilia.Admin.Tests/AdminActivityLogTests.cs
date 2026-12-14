@@ -155,28 +155,85 @@ public class AdminActivityLogTests(AdminFixture fx)
     }
 
     [Fact]
-    public async Task The_pages_keep_setup_calls_out_of_the_actions_and_show_connections_apart()
+    public async Task Each_kind_has_its_own_page_actions_never_hold_setup_calls_and_connections_hold_only_them()
     {
+        // 14 Dec 2026 (the owner: "Separate pages per category better."): Actions, Connections and People are their own
+        // pages behind a tab bar; a person's timeline is two tabs.
         var (real, _, _, _, tag) = await SeedAsync();
         var client = fx.Client(AdminFixture.Token(AdminFixture.AdminEmail));
 
-        var feed = await client.GetStringAsync("/activity-log");
-        feed.Should().Contain("data-testid=\"admin-activitylog-show-connections\"").And.Contain(">Show connections</button>");
-        feed.Should().NotContain("tools/list").And.NotContain("Hide setup calls");
-        feed.Should().NotContain("data-testid=\"admin-activitylog-connections\"", "connections show only when asked");
+        var actions = await client.GetStringAsync("/activity-log");
+        actions.Should().Contain($"add_block_{tag}");
+        actions.Should().NotContain("tools/list").And.NotContain("initialize").And.NotContain("tools list");
+        actions.Should().NotContain("data-testid=\"admin-activitylog-connection\"").And.NotContain("Show connections");
+        actions.Should().Contain("data-testid=\"admin-activitylog-source-history\"", "the source filter stays");
+        Tabs(actions, "actions", test: false);
 
-        var timeline = await client.GetStringAsync($"/activity-log/{real}");
-        timeline.Should().Contain(">What they did</h2>").And.Contain(">Connections</h2>");
-        timeline.IndexOf(">What they did</h2>", StringComparison.Ordinal).Should().BeLessThan(timeline.IndexOf(">Connections</h2>", StringComparison.Ordinal));
-        timeline.Should().Contain("<strong>Connected from Claude</strong>").And.Contain("(initialize, tools list)");
-        timeline.Should().NotContain("tools/list");
-        timeline.Should().Contain($"add_block_{tag}");
-        var did = timeline[..timeline.IndexOf(">Connections</h2>", StringComparison.Ordinal)];
-        did.Should().NotContain("initialize").And.NotContain("tools list");
+        var connections = await client.GetStringAsync("/activity-log/connections");
+        connections.Should().Contain("data-testid=\"admin-activitylog-connection\"");
+        connections.Should().Contain("<strong>Connected from Claude</strong>").And.Contain("(initialize, tools list)");
+        connections.Should().NotContain($"add_block_{tag}").And.NotContain("data-testid=\"admin-activitylog-row\"");
+        connections.Should().Contain($"href=\"activity-log/{real}\"");
+        Tabs(connections, "connections", test: false);
+
+        var did = await client.GetStringAsync($"/activity-log/{real}");
+        did.Should().Contain($"add_block_{tag}").And.Contain("data-testid=\"admin-activitylog-row\"");
+        did.Should().NotContain("initialize").And.NotContain("tools list").And.NotContain("data-testid=\"admin-activitylog-connection\"");
+        did.Should().MatchRegex($"class=\"tab on\" href=\"activity-log/{real}\" aria-current=\"page\" data-testid=\"admin-activityperson-tabs-did\">What they did \\(3\\)<");
+        did.Should().Contain($"href=\"activity-log/{real}/connections\" data-testid=\"admin-activityperson-tabs-connections\">Connections (1)<");
+        Tabs(did, "people", test: false);
+
+        var theirs = await client.GetStringAsync($"/activity-log/{real}/connections");
+        theirs.Should().Contain("<strong>Connected from Claude</strong>").And.Contain("(initialize, tools list)");
+        theirs.Should().NotContain($"add_block_{tag}").And.NotContain("data-testid=\"admin-activitylog-row\"");
+        theirs.Should().Contain("class=\"tab on\" href=\"activity-log/" + real + "/connections\" aria-current=\"page\"");
 
         var people = await client.GetStringAsync("/activity-log/people?test=1");
         people.Should().Contain("<th>Last action</th>").And.Contain("<th>Last connected</th>").And.Contain("<th>Connections</th>");
         people.Should().NotContain("Setup calls").And.NotContain("tools/list");
+        Tabs(people, "people", test: true);
+    }
+
+    [Fact]
+    public async Task The_tabs_keep_the_test_switch_in_every_link()
+    {
+        var (real, _, bot, _, _) = await SeedAsync();
+        var client = fx.Client(AdminFixture.Token(AdminFixture.AdminEmail));
+
+        var actions = await client.GetStringAsync("/activity-log?test=1");
+        Tabs(actions, "actions", test: true);
+        actions.Should().Contain($"href=\"activity-log/{bot}?test=1\"", "a row's person link keeps the switch");
+        actions.Should().Contain("href=\"activity-log/people?filter=today&amp;test=1\"", "the cards keep it too");
+        actions.Should().Contain("href=\"activity-log/connections?test=1\" data-testid=\"admin-activitylog-to-connections\"");
+
+        var connections = await client.GetStringAsync("/activity-log/connections?test=1");
+        Tabs(connections, "connections", test: true);
+        connections.Should().Contain("class=\"pill on\" href=\"activity-log/connections\" aria-label=\"Include test accounts: on\"");
+        (await client.GetStringAsync("/activity-log/connections")).Should()
+            .Contain("href=\"activity-log/connections?test=1\" aria-label=\"Include test accounts: off\"");
+
+        var theirs = await client.GetStringAsync($"/activity-log/{real}/connections?test=1");
+        Tabs(theirs, "people", test: true);
+        theirs.Should().Contain($"href=\"activity-log/{real}?test=1\" data-testid=\"admin-activityperson-tabs-did\"");
+        theirs.Should().Contain("href=\"activity-log/people?test=1\" data-testid=\"admin-activitylog-people-back\"");
+
+        (await client.GetStringAsync("/activity-log/people?test=1")).Should().Contain($"href=\"activity-log/{bot}?test=1\"");
+    }
+
+    /// <summary>The Activity log's tab bar: three links in order, the current one marked, each keeping the switch.</summary>
+    private static void Tabs(string page, string current, bool test)
+    {
+        var q = test ? "?test=1" : "";
+        var tabs = new[] { ("actions", "activity-log", "Actions"), ("connections", "activity-log/connections", "Connections"), ("people", "activity-log/people", "People") };
+        var at = -1;
+        foreach (var (key, href, label) in tabs)
+        {
+            var on = key == current;
+            var link = $"<a class=\"tab {(on ? "on" : "")}\" href=\"{href}{q}\"{(on ? " aria-current=\"page\"" : "")} data-testid=\"admin-activitylog-tabs-{key}\">{label}</a>";
+            page.Should().Contain(link);
+            page.IndexOf(link, StringComparison.Ordinal).Should().BeGreaterThan(at, "the tabs are in order");
+            at = page.IndexOf(link, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

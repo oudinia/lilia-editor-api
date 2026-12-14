@@ -535,3 +535,18 @@ td.hot { color: var(--danger); font-weight: 600; }
   .big-read .activity-cards .tile .value { font-size: 36px; }
   .big-read table.activity-people td .stack { align-items: flex-end; text-align: right; }
 }
+
+/* 14 Dec 2026 (the owner: "Separate pages per category better."): the Activity log's tab bar (Actions, Connections,
+   People) and a person's two tabs. Large, thumb-sized links (~20px, 48px tall) that share a 390px phone's width; each
+   is a whole box, so a tab that wraps to a second line on a phone still reads as a tab. */
+.big-read .activity-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 18px; padding: 0; }
+.big-read .activity-tabs a.tab { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; min-height: 48px;
+  padding: 8px 16px; font-size: 20px; font-weight: 600; color: var(--ink); background: var(--surface); border: 2px solid var(--border);
+  border-radius: 8px; text-align: center; }
+.big-read .activity-tabs a.tab:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+.big-read .activity-tabs a.tab.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.big-read .activity-tabs a.tab:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 640px) {
+  .big-read .activity-tabs { gap: 4px; }
+  .big-read .activity-tabs a.tab { padding: 8px 8px; font-size: 19px; }
+}

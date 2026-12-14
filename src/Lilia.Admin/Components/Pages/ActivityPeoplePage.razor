@@ -7,12 +7,15 @@
    recent."): the people behind an Activity log card, one row each, newest activity first by default. A row opens the
    person's timeline. Large type: the owner reads it on a phone.
    14 Dec 2026 (the owner: "Keep those apart…"): "Last action" is the last real thing they did, never an app connecting;
-   "Last connected" is apart, and connections are counted apart from actions. *@
+   "Last connected" is apart, and connections are counted apart from actions.
+   14 Dec 2026 (the owner: "Separate pages per category better."): the People tab of the Activity log, under its tab bar;
+   a row opens the person's own tabs, keeping the test switch. *@
 <PageTitle>@Title · Activity log · Lilia admin</PageTitle>
 
 <div class="big-read">
-    <p><a href="@Href("activity-log", null, null)" data-testid="admin-activitypeople-back">← Activity log</a></p>
-    <h1 data-testid="admin-activitypeople-title">@Title</h1>
+    <h1>Activity log</h1>
+    <ActivityTabs Tabs="ActivityLinks.Main(includeTest)" Current="people" />
+    <h2 data-testid="admin-activitypeople-title">@Title</h2>
     <p class="lede">@Explain. Real people only unless test accounts are included. Times are Paris time.</p>
 
     <div class="filters" role="group" aria-label="Which people" data-testid="admin-activitypeople-filters">
@@ -48,7 +51,7 @@
                 {
                     <tr class="clickable" data-testid="admin-activitypeople-row" data-user="@p.UserId" data-test="@p.Test" @onclick="() => Open(p.UserId)">
                         <td data-label="Person">
-                            <a href="@TimelineHref(p.UserId)" @onclick:stopPropagation="true" data-testid="admin-activitypeople-who">@p.Who</a>
+                            <a href="@ActivityLinks.Person(p.UserId, includeTest)" @onclick:stopPropagation="true" data-testid="admin-activitypeople-who">@p.Who</a>
                             <span class="chip @(p.Test ? "test" : "ok")" data-testid="admin-activitypeople-kind">@(p.Test ? "test" : "real")</span>
                         </td>
                         <td data-label="Last action" data-testid="admin-activitypeople-last-action">
@@ -139,7 +142,5 @@
         return query.Count == 0 ? path : path + "?" + string.Join("&", query);
     }
 
-    private static string TimelineHref(string userId) => "activity-log/" + Uri.EscapeDataString(userId);
-
-    private void Open(string userId) => Nav.NavigateTo(TimelineHref(userId));
+    private void Open(string userId) => Nav.NavigateTo(ActivityLinks.Person(userId, includeTest));
 }

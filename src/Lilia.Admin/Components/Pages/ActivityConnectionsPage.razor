@@ -1,0 +1,47 @@
+@page "/activity-log/connections"
+@inject AdminActivityLog Log
+
+@* 14 Dec 2026 (the owner: "Separate pages per category better."): the Activity log's Connections tab. Each time an app got
+   ready to work for someone (initialize, loading the tool list…), one line per connection: setup calls from the same app
+   for the same person within two minutes are one connection, as on a person's timeline. Newest first. Never an action:
+   what people did is on the Actions tab. Large type: the owner reads it on a phone. *@
+<PageTitle>Connections · Activity log · Lilia admin</PageTitle>
+
+<div class="big-read">
+    <h1>Activity log</h1>
+    <ActivityTabs Tabs="ActivityLinks.Main(includeTest)" Current="connections" />
+    <p class="lede">Each time an app got ready to work with Lilia for someone: who, which app, when, and the steps. Newest first. <strong>Times are Paris time.</strong> Nothing is done in a connection: what people did is on <a href="@ActivityLinks.With(ActivityLinks.Actions, includeTest)" data-testid="admin-activityconnections-to-actions">Actions</a>.</p>
+
+    <div class="filters" data-testid="admin-activityconnections-filters">
+        <a class="pill @(today ? "" : "on")" href="@Href(false, includeTest)" aria-current="@(today ? null : "true")" data-testid="admin-activityconnections-all">Every day</a>
+        <a class="pill @(today ? "on" : "")" href="@Href(true, includeTest)" aria-current="@(today ? "true" : null)" data-testid="admin-activityconnections-today">Today</a>
+        <a class="pill @(includeTest ? "on" : "")" href="@Href(today, !includeTest)" aria-label="@(includeTest ? "Include test accounts: on" : "Include test accounts: off")" data-testid="admin-activityconnections-test">Include test accounts</a>
+    </div>
+
+    @if (connections is null) { <p class="muted" data-testid="admin-loading">Loading…</p> }
+    else if (connections.Count == 0) { <p class="muted" data-testid="admin-activitylog-connections-empty">No connections@(today ? " today" : "").</p> }
+    else
+    {
+        <p data-testid="admin-activityconnections-total">@connections.Count @(connections.Count == 1 ? "connection" : "connections") · @connections.Select(c => c.UserId).Distinct().Count() accounts@(connections.Count >= AdminActivityLog.FeedSize ? " (the newest)" : "").</p>
+        <ActivityConnectionList Connections="connections" ShowWho="true" Test="includeTest" />
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "test")] public string? TestParam { get; set; }
+    [SupplyParameterFromQuery(Name = "when")] public string? WhenParam { get; set; }
+
+    private IReadOnlyList<ActivityConnection>? connections;
+    private bool includeTest;
+    private bool today;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        includeTest = TestParam is "1" or "true";
+        today = WhenParam == "today";
+        connections = null;
+        connections = await Log.ConnectionsAsync(new ActivityLogFilter(IncludeTest: includeTest, Since: today ? Log.Window().Today : null));
+    }
+
+    private static string Href(bool today, bool test) => ActivityLinks.With(ActivityLinks.Connections, test, today ? "when=today" : null);
+}

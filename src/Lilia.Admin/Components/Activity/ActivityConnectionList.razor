@@ -8,7 +8,7 @@
             @if (ShowWho)
             {
                 <span class="who">
-                    @if (c.UserId is { } id) { <a href="activity-log/@Uri.EscapeDataString(id)" data-testid="admin-activitylog-connection-who">@c.Who</a> }
+                    @if (c.UserId is { } id) { <a href="@ActivityLinks.Person(id, Test)" data-testid="admin-activitylog-connection-who">@c.Who</a> }
                     else { <span class="muted">@c.Who</span> }
                     @(c.Test ? " · test" : "")
                 </span>
@@ -22,4 +22,6 @@
 @code {
     [Parameter, EditorRequired] public IReadOnlyList<ActivityConnection> Connections { get; set; } = [];
     [Parameter] public bool ShowWho { get; set; }
+    /// <summary>The test-accounts switch, kept in the links to a person's timeline.</summary>
+    [Parameter] public bool Test { get; set; }
 }

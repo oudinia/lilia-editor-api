@@ -10,7 +10,7 @@
                 @if (ShowWho)
                 {
                     <td data-label="Who">
-                        @if (r.UserId is { } id) { <a href="activity-log/@Uri.EscapeDataString(id)" data-testid="admin-activitylog-who">@r.Who</a> }
+                        @if (r.UserId is { } id) { <a href="@ActivityLinks.Person(id, Test)" data-testid="admin-activitylog-who">@r.Who</a> }
                         else { <span class="muted">@r.Who</span> }
                         @(r.Test ? " · test" : "")
                     </td>
@@ -27,6 +27,8 @@
 @code {
     [Parameter, EditorRequired] public IReadOnlyList<ActivityLogRow> Rows { get; set; } = [];
     [Parameter] public bool ShowWho { get; set; }
+    /// <summary>The test-accounts switch, kept in the links to a person's timeline.</summary>
+    [Parameter] public bool Test { get; set; }
 
     public static string SourceName(string source) => source switch
     {

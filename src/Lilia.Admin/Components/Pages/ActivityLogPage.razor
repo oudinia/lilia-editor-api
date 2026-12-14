@@ -1,7 +1,5 @@
 @page "/activity-log"
-@page "/activity-log/{UserId}"
 @inject AdminActivityLog Log
-@inject NavigationManager Nav
 
 @* 14 Dec 2026 (the owner: "strong tracing", a pulse of what people do): the rows of activity_events, one per action the API
    saw: a connector call, a write through the API, a document opened. Ids, tool and route names only: the table holds no
@@ -9,19 +7,15 @@
    14 Dec 2026 (the owner: "Keep those apart… Shouldn't show along with documents lists."): an app getting ready to work
    (initialize, loading the tool list…) is never listed with what people did. The feed shows real actions; "Show
    connections" adds the connections in their own list below; a person's timeline has "What they did" and "Connections",
-   one line per connection. *@
+   one line per connection.
+   14 Dec 2026 (the owner: "Separate pages per category better."): one page per kind, behind a tab bar: this page is
+   Actions (real actions only, never a setup call); Connections (ActivityConnectionsPage), People (ActivityPeoplePage)
+   and a person's two tabs (ActivityPersonPage) are their own pages. The test-accounts switch stays in the address. *@
 <PageTitle>Activity log · Lilia admin</PageTitle>
 
 <div class="big-read">
-@if (UserId is { Length: > 0 })
-{
-    <p><a href="activity-log" data-testid="admin-activitylog-back">← Everyone</a> · <a href="activity-log/people" data-testid="admin-activitylog-people-back">People</a> · <a href="users/@Uri.EscapeDataString(UserId)" data-testid="admin-activitylog-account">The account</a></p>
-    <h1 data-testid="admin-activitylog-person">@(timeline?.Who ?? UserId)</h1>
-    <p class="lede">What this person did, then their app's connections, kept apart. Newest first. Times are Paris time.</p>
-}
-else
-{
     <h1>Activity log</h1>
+    <ActivityTabs Tabs="ActivityLinks.Main(includeTest)" Current="actions" />
     <p class="lede">One line per action: what an app did through the connector, what was saved through the editor, each document opened. Newest first. <strong>Times are Paris time.</strong> Nothing here shows what people write.</p>
 
     @* 14 Dec 2026 (the owner: "I prefer clicking on a card and going to list of activities and users"): each card opens
@@ -97,71 +91,37 @@ else
         {
             <button class="@(source == value ? "on" : "")" @onclick="() => SetSource(value)" data-testid="admin-activitylog-source-@(value ?? "all")">@label</button>
         }
-        <button class="@(showConnections ? "on" : "")" @onclick="ToggleConnections" aria-pressed="@(showConnections ? "true" : "false")" data-testid="admin-activitylog-show-connections">Show connections</button>
-        <button class="@(includeTest ? "on" : "")" @onclick="ToggleTest" aria-pressed="@(includeTest ? "true" : "false")" data-testid="admin-activitylog-test">Include test accounts</button>
+        <a class="pill @(includeTest ? "on" : "")" href="@FeedHref(today, !includeTest)" aria-label="@(includeTest ? "Include test accounts: on" : "Include test accounts: off")" data-testid="admin-activitylog-test">Include test accounts</a>
     </div>
     <form class="search" @onsubmit="Load" data-testid="admin-activitylog-search">
         <input @bind="action" placeholder="Action (add_block, PUT /api/…)" aria-label="Action" data-testid="admin-activitylog-action" />
         <input @bind="user" placeholder="Account id or email" aria-label="Account" data-testid="admin-activitylog-user" />
         <button type="submit" data-testid="admin-activitylog-apply">Show</button>
     </form>
-}
+    <p class="muted" data-testid="admin-activitylog-actions-note">Apps connecting are not actions: they are on <a href="@ActivityLinks.With(ActivityLinks.Connections, includeTest)" data-testid="admin-activitylog-to-connections">Connections</a>.</p>
 
-@if (UserId is { Length: > 0 })
-{
-    <h2 id="did">What they did</h2>
-    @if (timeline is null) { <p class="muted" data-testid="admin-loading">Loading…</p> }
-    else if (timeline.Actions.Count == 0) { <p class="muted" data-testid="admin-activitylog-did-empty">— nothing yet</p> }
-    else
-    {
-        <p data-testid="admin-activitylog-total">@timeline.Actions.Count @(timeline.Actions.Count == 1 ? "action" : "actions")@(timeline.Actions.Count >= AdminActivityLog.TimelineSize ? " (the newest)" : "").</p>
-        <ActivityActionTable Rows="timeline.Actions" ShowWho="false" />
-    }
-
-    <h2 id="connections">Connections</h2>
-    <p class="muted">Each time their app got ready to work with Lilia. Nothing is done in a connection: what they did is above.</p>
-    @if (timeline is null) { }
-    else if (timeline.Connections.Count == 0) { <p class="muted" data-testid="admin-activitylog-connections-empty">No connections.</p> }
-    else { <ActivityConnectionList Connections="timeline.Connections" ShowWho="false" /> }
-}
-else
-{
     @if (rows is null) { <p class="muted" data-testid="admin-loading">Loading…</p> }
     else if (rows.Count == 0) { <p class="muted" data-testid="admin-activitylog-empty">Nothing recorded.</p> }
     else
     {
         <p data-testid="admin-activitylog-total">@rows.Count actions · @rows.Select(r => r.UserId).Distinct().Count() accounts@(rows.Count >= AdminActivityLog.FeedSize ? " (the newest)" : "").</p>
-        <ActivityActionTable Rows="rows" ShowWho="true" />
+        <ActivityActionTable Rows="rows" ShowWho="true" Test="includeTest" />
     }
-
-    @if (showConnections)
-    {
-        <h2 id="connections">Connections</h2>
-        <p class="muted">An app getting ready to work for someone, one line each. Nothing is done in a connection: what people did is above.</p>
-        @if (connections is null) { <p class="muted" data-testid="admin-loading">Loading…</p> }
-        else if (connections.Count == 0) { <p class="muted" data-testid="admin-activitylog-connections-empty">No connections.</p> }
-        else { <ActivityConnectionList Connections="connections" ShowWho="true" /> }
-    }
-}
 </div>
 
 @code {
-    [Parameter] public string? UserId { get; set; }
     [SupplyParameterFromQuery(Name = "test")] public string? TestParam { get; set; }
     [SupplyParameterFromQuery(Name = "when")] public string? WhenParam { get; set; }
 
     private static readonly (string? Value, string Label)[] Sources = [(null, "Everything"), ("mcp", "Connector"), ("web", "Editor saves"), ("hub", "Documents opened"), ("history", "Before 14 Dec")];
 
     private IReadOnlyList<ActivityLogRow>? rows;
-    private IReadOnlyList<ActivityConnection>? connections;
-    private ActivityTimeline? timeline;
     private ActivityLogSummary? summary;
     private ActivityLogCards? cards;
     private bool today;
     private string? source;
     private string? action;
     private string? user;
-    private bool showConnections;
     private bool includeTest;
 
     protected override async Task OnParametersSetAsync()
@@ -169,50 +129,24 @@ else
         // The switch and "today" live in the address, so a card's list and the way back keep them.
         includeTest = TestParam is "1" or "true";
         today = WhenParam == "today";
-        if (UserId is null)
-        {
-            summary = await Log.SummaryAsync(includeTest);
-            cards = await Log.CardsAsync(includeTest);
-        }
+        summary = await Log.SummaryAsync(includeTest);
+        cards = await Log.CardsAsync(includeTest);
         await Load();
     }
 
-    private string PeopleHref(string? filter)
-    {
-        var query = new List<string>();
-        if (filter is not null) query.Add("filter=" + filter);
-        if (includeTest) query.Add("test=1");
-        return "activity-log/people" + (query.Count == 0 ? "" : "?" + string.Join("&", query));
-    }
+    private string PeopleHref(string? filter) => ActivityLinks.With(ActivityLinks.People, includeTest, filter is null ? null : "filter=" + filter);
 
-    private string FeedHref(bool today, bool? test = null)
-    {
-        var query = new List<string>();
-        if (today) query.Add("when=today");
-        if (test ?? includeTest) query.Add("test=1");
-        return "activity-log" + (query.Count == 0 ? "" : "?" + string.Join("&", query));
-    }
+    private string FeedHref(bool today, bool? test = null) => ActivityLinks.With(ActivityLinks.Actions, test ?? includeTest, today ? "when=today" : null);
 
     private static string SourceName(string source) => ActivityActionTable.SourceName(source);
 
     private Task SetSource(string? value) { source = value; return Load(); }
-    private Task ToggleConnections() { showConnections = !showConnections; return Load(); }
     private Task FilterAction(string value) { action = value; return Load(); }
-
-    private void ToggleTest() => Nav.NavigateTo(FeedHref(today, !includeTest));
 
     private async Task Load()
     {
-        if (UserId is { Length: > 0 } id)
-        {
-            timeline = null;
-            timeline = await Log.TimelineAsync(id);
-            return;
-        }
         rows = null;
-        connections = null;
         var filter = new ActivityLogFilter(source, action, user, ActivityRows.Actions, includeTest, Since: today ? Log.Window().Today : null);
         rows = await Log.FeedAsync(filter);
-        if (showConnections) connections = await Log.ConnectionsAsync(filter);
     }
 }
