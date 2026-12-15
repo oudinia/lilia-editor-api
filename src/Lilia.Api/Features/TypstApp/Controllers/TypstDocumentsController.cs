@@ -136,13 +136,34 @@ public sealed class TypstDocumentsController : ControllerBase
         return Ok(new TypstBlockDeleted(s.StructureRev, s.Order));
     }
 
-    /// <summary>The PDF: a one-off <c>typst compile</c> of the joined file, in the same sandbox and with the same Typst as the preview.</summary>
+    /// <summary>
+    /// The PDF: a one-off <c>typst compile</c> of the joined file, in the same sandbox and with the same Typst as the preview.
+    /// Only the download button asks for it (the live preview comes over the hub), so it is always an export: one wallet
+    /// (the owner, 15 Dec 2026) charges it as a PDF export at the plan's price, not again for the same text within a day
+    /// (the joined file's hash is its version), and gives it back when no PDF comes out.
+    /// </summary>
     [HttpGet("{id:guid}/pdf")]
     public async Task<ActionResult> Pdf(Guid id, CancellationToken ct)
     {
+        Lilia.Api.Features.Steps.Activity.WebActivityMiddleware.Name(HttpContext, "export typst pdf");
         if (await Denied(id, Permissions.Read, ct) is { } no) return no;
         if (await _store.JoinAsync(id, ct) is not { } joined) return NotFound();
-        var result = await _sandbox.CompileOnceAsync(joined.Map.Text, "pdf", TimeSpan.FromSeconds(60), ct);
+        var userId = UserId();
+        var version = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(joined.Map.Text)));
+        var (refusal, charge) = await ExportCharging.BeginAsync(HttpContext, userId, "export.pdf",
+            CreditWallet.ReuseKey(id, version, "export.pdf"));
+        if (refusal is not null) return (ActionResult)refusal;
+        TypstOnceResult result;
+        try
+        {
+            result = await _sandbox.CompileOnceAsync(joined.Map.Text, "pdf", TimeSpan.FromSeconds(60), ct);
+        }
+        catch
+        {
+            await ExportCharging.EndAsync(HttpContext, userId, charge, given: false);
+            throw;
+        }
+        await ExportCharging.EndAsync(HttpContext, userId, charge, given: result.Output is not null);
         if (result.Code == TypstLimitCodes.CapUnavailable)
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { code = result.Code, error = result.Failure });
         if (result.Output is null)
@@ -159,6 +180,8 @@ public sealed class TypstDocumentsController : ControllerBase
     [HttpGet("{id:guid}/typ")]
     public async Task<ActionResult> Typ(Guid id, CancellationToken ct)
     {
+        // The Typst source: a download with no price in the plans (like LML), named for the [Activity] line only.
+        Lilia.Api.Features.Steps.Activity.WebActivityMiddleware.Name(HttpContext, "export typst typ");
         if (await Denied(id, Permissions.Read, ct) is { } no) return no;
         if (await _store.JoinAsync(id, ct) is not { } joined) return NotFound();
         return File(new UTF8Encoding(false).GetBytes(joined.Map.Text), "text/plain; charset=utf-8", FileName(joined.Title, "typ"));

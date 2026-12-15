@@ -19,9 +19,26 @@ namespace Lilia.Api.Features.Steps.Activity;
 /// </list>
 /// Sign-in and sign-up happen at Stytch, in the browser; what reaches the API (sign-out, two-step, the sign-in and reset
 /// emails, onboarding) is a POST and gets its line like any other write.
+/// <para>Downloads (15 Dec 2026, the owner: "Trace download actions from ui"): a GET gets a line only when its endpoint
+/// names itself as an action (<see cref="Name"/>): the editor's exports and downloads, <c>export pdf</c>,
+/// <c>download pdf</c>, <c>export typst pdf</c>…, with the credits they cost after the status
+/// (<c>status=200 +10cr</c>; <c>+0cr</c> for a free re-download). Every other GET (the live preview, images, reads) stays
+/// silent, and a 202 "still preparing" is not the download yet: only its last answer is.</para>
 /// </summary>
 public sealed partial class WebActivityMiddleware(RequestDelegate next)
 {
+    private const string NameItem = "lilia.activity.action", CreditsItem = "lilia.activity.credits";
+
+    /// <summary>Names this request as an action for its <c>[Activity]</c> line: needed for a GET to get one at all.</summary>
+    public static void Name(HttpContext http, string action) => http.Items[NameItem] = action;
+
+    /// <summary>The credits this request cost, as text ("10", "0", "17.5"), shown after its status.</summary>
+    public static void Credits(HttpContext http, string credits) => http.Items[CreditsItem] = credits;
+
+    /// <summary>The line's result: the status, and the credits when the request says what it cost (<c>200 +10cr</c>; at most 16 characters).</summary>
+    internal static string ResultOf(int status, string? credits) =>
+        credits is null ? status.ToString() : $"{status} +{credits}cr";
+
     private static readonly string[] SkippedPrefixes = ["api/logs", "api/me/steps", "api/tools/math-speech"];
     private static readonly string[] SkippedEndings = ["/preview", "/render", "/png"];
 
@@ -29,7 +46,8 @@ public sealed partial class WebActivityMiddleware(RequestDelegate next)
 
     public async Task InvokeAsync(HttpContext http)
     {
-        if (!IsWrite(http.Request.Method) || !http.Request.Path.StartsWithSegments("/api")
+        var write = IsWrite(http.Request.Method);
+        if (!(write || HttpMethods.IsGet(http.Request.Method)) || !http.Request.Path.StartsWithSegments("/api")
             || http.Request.Path.StartsWithSegments("/api/mcp"))
         {
             await next(http);
@@ -46,15 +64,30 @@ public sealed partial class WebActivityMiddleware(RequestDelegate next)
         {
             try
             {
-                if (Route(http) is { } route && http.RequestServices.GetService<ActivityLog>() is { } log)
+                var ms = (int)Math.Min(int.MaxValue, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                if (http.Items.TryGetValue(NameItem, out var named) && named is string action)
+                {
+                    // A download: its own name; a 202 is "still preparing", and the answer that gives the file gets the line.
+                    if (status != StatusCodes.Status202Accepted && http.RequestServices.GetService<ActivityLog>() is { } log)
+                        log.Record(new ActivityEvent(ActivityLog.Web, action, StepSession.UserIdOf(http.User), null, DocumentOfNamed(http),
+                            ResultOf(status, http.Items.TryGetValue(CreditsItem, out var c) ? c as string : null), ms));
+                }
+                else if (write && Route(http) is { } route && http.RequestServices.GetService<ActivityLog>() is { } log)
                     log.Record(new ActivityEvent(ActivityLog.Web, $"{http.Request.Method} {route}", StepSession.UserIdOf(http.User),
-                        null, DocumentOf(http, route), status.ToString(),
-                        (int)Math.Min(int.MaxValue, Stopwatch.GetElapsedTime(started).TotalMilliseconds)));
+                        null, DocumentOf(http, route), status.ToString(), ms));
             }
             catch
             {
             }
         }
+    }
+
+    /// <summary>A named request's document: the route's <c>documentId</c>, <c>docId</c> or <c>id</c>.</summary>
+    private static Guid? DocumentOfNamed(HttpContext http)
+    {
+        foreach (var key in new[] { "documentId", "docId", "id" })
+            if (http.Request.RouteValues.TryGetValue(key, out var v) && Guid.TryParse(v?.ToString(), out var id)) return id;
+        return null;
     }
 
     internal static bool IsWrite(string method) =>
