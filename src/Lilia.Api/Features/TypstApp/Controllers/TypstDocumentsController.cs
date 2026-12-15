@@ -145,7 +145,7 @@ public sealed class TypstDocumentsController : ControllerBase
     [HttpGet("{id:guid}/pdf")]
     public async Task<ActionResult> Pdf(Guid id, CancellationToken ct)
     {
-        Lilia.Api.Features.Steps.Activity.WebActivityMiddleware.Name(HttpContext, "export typst pdf");
+        Lilia.Api.Features.Steps.Contracts.ActivityName.Name(HttpContext, "export typst pdf");
         if (await Denied(id, Permissions.Read, ct) is { } no) return no;
         if (await _store.JoinAsync(id, ct) is not { } joined) return NotFound();
         var userId = UserId();
@@ -181,7 +181,7 @@ public sealed class TypstDocumentsController : ControllerBase
     public async Task<ActionResult> Typ(Guid id, CancellationToken ct)
     {
         // The Typst source: a download with no price in the plans (like LML), named for the [Activity] line only.
-        Lilia.Api.Features.Steps.Activity.WebActivityMiddleware.Name(HttpContext, "export typst typ");
+        Lilia.Api.Features.Steps.Contracts.ActivityName.Name(HttpContext, "export typst typ");
         if (await Denied(id, Permissions.Read, ct) is { } no) return no;
         if (await _store.JoinAsync(id, ct) is not { } joined) return NotFound();
         return File(new UTF8Encoding(false).GetBytes(joined.Map.Text), "text/plain; charset=utf-8", FileName(joined.Title, "typ"));

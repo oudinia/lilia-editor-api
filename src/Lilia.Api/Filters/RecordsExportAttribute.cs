@@ -1,5 +1,5 @@
 using System.Security.Claims;
-using Lilia.Api.Features.Steps.Activity;
+using Lilia.Api.Features.Steps.Contracts;
 using Lilia.Api.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -49,7 +49,7 @@ public sealed class RecordsExportAttribute(string format) : TypeFilterAttribute(
             var userId = user.FindFirst("sub")?.Value ?? user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             var docId = context.RouteData.Values.TryGetValue("docId", out var raw) && Guid.TryParse(raw?.ToString(), out var id) ? id : (Guid?)null;
             var accessible = format == "pdf" && bool.TryParse(request.Query["accessible"], out var a) && a;
-            WebActivityMiddleware.Name(http, ExportCharging.ActivityName(format, accessible, ((string?)request.Query["via"])?.Trim().ToLowerInvariant()));
+            ActivityName.Name(http, ExportCharging.ActivityAction(format, accessible, ((string?)request.Query["via"])?.Trim().ToLowerInvariant()));
 
             // The same document version in the same format is not charged twice within a day (CreditWallet.ReuseWindow).
             var action = ExportCharging.ActionFor(format, accessible);

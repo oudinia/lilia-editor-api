@@ -74,7 +74,7 @@ public sealed class EpubExportV2Controller : ControllerBase
         // The download's [Activity] line (15 Dec 2026, "Trace download actions from ui"). EPUB has no price in the plans'
         // creditPoints, so the one wallet doesn't charge it.
         if (bool.TryParse(Request.Query["download"], out var asDownload) && asDownload)
-            Lilia.Api.Features.Steps.Activity.WebActivityMiddleware.Name(HttpContext, "export epub");
+            Lilia.Api.Features.Steps.Contracts.ActivityName.Name(HttpContext, "export epub");
         var (target, error) = await _exporter.ResolveTargetAsync(version, ct);
         if (target is null) return BadRequest(new { error = "epub_version", message = error });
 

@@ -20,20 +20,14 @@ namespace Lilia.Api.Features.Steps.Activity;
 /// Sign-in and sign-up happen at Stytch, in the browser; what reaches the API (sign-out, two-step, the sign-in and reset
 /// emails, onboarding) is a POST and gets its line like any other write.
 /// <para>Downloads (15 Dec 2026, the owner: "Trace download actions from ui"): a GET gets a line only when its endpoint
-/// names itself as an action (<see cref="Name"/>): the editor's exports and downloads, <c>export pdf</c>,
+/// names itself as an action (<see cref="Contracts.ActivityName"/>): the editor's exports and downloads, <c>export pdf</c>,
 /// <c>download pdf</c>, <c>export typst pdf</c>…, with the credits they cost after the status
 /// (<c>status=200 +10cr</c>; <c>+0cr</c> for a free re-download). Every other GET (the live preview, images, reads) stays
 /// silent, and a 202 "still preparing" is not the download yet: only its last answer is.</para>
 /// </summary>
 public sealed partial class WebActivityMiddleware(RequestDelegate next)
 {
-    private const string NameItem = "lilia.activity.action", CreditsItem = "lilia.activity.credits";
-
-    /// <summary>Names this request as an action for its <c>[Activity]</c> line: needed for a GET to get one at all.</summary>
-    public static void Name(HttpContext http, string action) => http.Items[NameItem] = action;
-
-    /// <summary>The credits this request cost, as text ("10", "0", "17.5"), shown after its status.</summary>
-    public static void Credits(HttpContext http, string credits) => http.Items[CreditsItem] = credits;
+    private const string NameItem = Contracts.ActivityName.NameItem, CreditsItem = Contracts.ActivityName.CreditsItem;
 
     /// <summary>The line's result: the status, and the credits when the request says what it cost (<c>200 +10cr</c>; at most 16 characters).</summary>
     internal static string ResultOf(int status, string? credits) =>

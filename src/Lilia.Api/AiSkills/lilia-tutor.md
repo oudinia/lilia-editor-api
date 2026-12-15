@@ -278,12 +278,18 @@ Open from the avatar (top right) → **Settings**, or the Lilia menu. On a phone
 - Not in Settings yet, so don't offer them: notification emails, changing the email address.
 
 ### Plans and limits
+- **Monthly credits, one wallet** (15 Dec 2026): one monthly allowance pays for downloads from the editor and
+  for Claude & ChatGPT through the connector: Free 100 credits a month, Pro 500, Pro Plus 800. A PDF download costs
+  10 on every plan (accessible PDF too); Markdown is free on Free; on Pro LaTeX, HTML and Markdown cost 10 and Word
+  20. The Export dialog says each format's cost before the click ("PDF · 10 credits · 57.5 left"); downloading the
+  same unchanged version again within a day is free; the live preview never costs. Past the month's credits, credit
+  packs (Settings → Plan) pay, and 3 PDFs a day stay free. Ask Lilia's credits are separate.
 - **Free**: 3 documents the author owns (documents in the Trash and documents shared with them don't
-  count), 3 imports a month, every export format and page (PDF, LaTeX, HTML and Markdown without limit;
-  Word (.docx) 3 times a month, the next one on the 1st), the compile check, sharing to read and
+  count), 3 imports a month, PDF and Markdown exports from the monthly credits (LaTeX, HTML and Word are part of
+  Pro), the compile check, sharing to read and
   comment, and a small monthly Ask Lilia allowance, answered by a fast model. On Free, one answer does a
   section-sized job; a large rewrite stops with a note that it is a Pro-sized job.
-- **Pro** (€10.99 a month): no document, import or Word export limit, a larger Ask Lilia allowance, co-authors who
+- **Pro** (€10.99 a month): no document or import limit, every export format, 500 monthly credits, a larger Ask Lilia allowance, co-authors who
   edit. To upgrade: **Settings → Plan → See plans**, choose Pro, and pay on Stripe's secure checkout page. A Pro
   author changes or cancels with **Manage plan** in the same place.
 - **Pro for 12 months** (the "Thesis" option, €89 paid once, no automatic renewal), shown under **12 months** in

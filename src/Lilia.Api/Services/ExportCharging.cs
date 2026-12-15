@@ -1,5 +1,5 @@
 using System.Globalization;
-using Lilia.Api.Features.Steps.Activity;
+using Lilia.Api.Features.Steps.Contracts;
 using Lilia.Api.Mcp;
 using Microsoft.AspNetCore.Mvc;
 
@@ -45,7 +45,7 @@ public static class ExportCharging
     };
 
     /// <summary>The activity line's name for an export ("export pdf", "export accessible pdf", "download pdf").</summary>
-    public static string ActivityName(string format, bool accessible, string? via) =>
+    public static string ActivityAction(string format, bool accessible, string? via) =>
         (via == "preview" ? "download" : "export") + " " + (accessible ? "accessible pdf" : format == "markdown" ? "md" : format);
 
     /// <summary>
@@ -58,7 +58,7 @@ public static class ExportCharging
         if (userId is null || http.RequestServices.GetService<CreditWallet>() is not { } wallet) return (null, null);
         var charge = await wallet.ChargeExportAsync(userId, action, reuseKey, http.RequestAborted);
         if (!charge.Refused) return (null, charge);
-        WebActivityMiddleware.Credits(http, "0");
+        ActivityName.Credits(http, "0");
         return (Refused(charge), charge);
     }
 
@@ -72,13 +72,13 @@ public static class ExportCharging
         if (!given)
         {
             await wallet.RefundExportAsync(userId, charge);
-            if (charge.Applies) WebActivityMiddleware.Credits(http, "0");
+            if (charge.Applies) ActivityName.Credits(http, "0");
             return;
         }
         // Off, or no monthly limit (staff, the plan limits off): nothing charged, no credits on the line or in the headers.
         if (!charge.Applies) return;
         await wallet.ConfirmExportAsync(userId, charge, CancellationToken.None);
-        WebActivityMiddleware.Credits(http, ConnectorCredits.Format(charge.Charged));
+        ActivityName.Credits(http, ConnectorCredits.Format(charge.Charged));
         var h = http.Response.Headers;
         h[CostHeader] = ConnectorCredits.Format(charge.Charged);
         h[PriceHeader] = ConnectorCredits.Format(Math.Max(0, charge.Price));
