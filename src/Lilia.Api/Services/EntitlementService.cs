@@ -53,6 +53,7 @@ public class EntitlementService : IEntitlementService
         var soonPlans = configuration?.GetSection("AI:ComingSoonPlans").Get<string[]>();
         _aiComingSoonPlans = soonPlans is { Length: > 0 } ? new HashSet<string>(soonPlans, StringComparer.OrdinalIgnoreCase) : null;
         _pdfSitePages = configuration?.GetValue("Import:PdfSitePagesPerMonth", 2000) ?? 2000;
+        _wallet = configuration?.GetValue(CreditWallet.Setting, false) ?? false;
         _context = context;
         _logger = logger;
         _aiCatalog = aiCatalog;
@@ -275,9 +276,16 @@ public class EntitlementService : IEntitlementService
     /// </summary>
     internal const string WordExportsCap = "wordExportsPerMonth";
 
+    /// <summary>
+    /// One wallet (the owner, 15 Dec 2026): with monthly credits on (<see cref="CreditWallet.Setting"/>) a Word export is
+    /// paid from the plan's credits like every other export, at its price (Pro 20; not on Free), so the Word exports a
+    /// month no longer refuse it. The cap stays in the plans' data, unused, for the day the switch is turned off.
+    /// </summary>
+    private readonly bool _wallet;
+
     public async Task EnsureCanExportWordAsync(string userId, CancellationToken ct = default)
     {
-        if (_options.Enforce) await EnsureQuotaAsync(userId, QuotaResource.WordExportsPerMonth, 1, ct);
+        if (_options.Enforce && !_wallet) await EnsureQuotaAsync(userId, QuotaResource.WordExportsPerMonth, 1, ct);
     }
 
     public async Task<bool> HasFiniteDocumentLimitAsync(string userId, CancellationToken ct = default)

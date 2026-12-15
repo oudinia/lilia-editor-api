@@ -701,6 +701,8 @@ builder.Services.AddScoped<IAiHintAugmenter, AiHintAugmenter>();
 builder.Services.AddScoped<IEntitlementService, EntitlementService>();
 builder.Services.AddScoped<OperationLog>();
 builder.Services.AddScoped<OperationPacks>();
+// One wallet (the owner, 15 Dec 2026): the monthly credits the connector and the editor's exports both spend.
+builder.Services.AddScoped<Lilia.Api.Services.CreditWallet>();
 builder.Services.AddScoped<AccountExportService>();
 builder.Services.AddScoped<IBillingService, BillingService>();
 builder.Services.AddSingleton<IStripeSessionReader, StripeSessionReader>();

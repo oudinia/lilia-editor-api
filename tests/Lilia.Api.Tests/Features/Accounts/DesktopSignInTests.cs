@@ -450,6 +450,8 @@ public class DesktopSignInTests : IntegrationTestBase
     [
         "GET /api/me/plan",
         "GET /api/me/credits",
+        // One wallet (15 Dec 2026): the monthly credits and export prices the export screens show.
+        "GET /api/me/wallet",
         "GET /api/me/profile",
         "PUT /api/me/profile",
         "GET /api/me/legal",

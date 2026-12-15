@@ -21,7 +21,8 @@ public sealed record ActivityLogRow(
         "ok" => "ok",
         "refused" or "limit" => "warn",
         "error" => "bad",
-        _ when int.TryParse(Result, out var status) => status < 400 ? "ok" : status < 500 ? "warn" : "bad",
+        // A download's result carries its credits after the status (15 Dec 2026: "200 +10cr").
+        _ when int.TryParse(Result.Split(' ')[0], out var status) => status < 400 ? "ok" : status < 500 ? "warn" : "bad",
         _ => "",
     };
 }

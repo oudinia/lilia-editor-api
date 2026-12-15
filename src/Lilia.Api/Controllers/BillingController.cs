@@ -80,7 +80,9 @@ public class BillingController : ControllerBase
         {
             p.id, p.slug, p.displayName, p.monthlyPrice,
             yearlyPrice = p.slug == "pro" ? null : p.yearlyPrice,
-            caps = WithoutKey(p.caps, hidden),
+            // One wallet (15 Dec 2026): exports are paid from the monthly credits, so the Word exports a month (unused
+            // while the switch is on) aren't shown as a limit of their own.
+            caps = monthly ? WithoutKey(p.caps, hidden, Lilia.Api.Services.EntitlementService.WordExportsCap) : WithoutKey(p.caps, hidden),
             p.features,
         }).ToList();
 
@@ -407,10 +409,11 @@ public class BillingController : ControllerBase
     }
 
     /// <summary>The plan's caps as JSON, without one key.</summary>
-    private static System.Text.Json.Nodes.JsonNode? WithoutKey(System.Text.Json.JsonDocument caps, string key)
+    private static System.Text.Json.Nodes.JsonNode? WithoutKey(System.Text.Json.JsonDocument caps, params string[] keys)
     {
         var node = System.Text.Json.Nodes.JsonNode.Parse(caps.RootElement.GetRawText());
-        if (node is System.Text.Json.Nodes.JsonObject o) o.Remove(key);
+        if (node is System.Text.Json.Nodes.JsonObject o)
+            foreach (var key in keys) o.Remove(key);
         return node;
     }
 }
