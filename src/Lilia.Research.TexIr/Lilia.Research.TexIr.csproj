@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Launch-bot #318 (8 Dec 2026): research only. A first proof of concept of a structured, zipped package for
+    LaTeX sources (the OOXML idea), limited to the title block. Nothing in the API references this project, so it
+    never ships with production; only Lilia.Api.Tests does, for its Batch318 tests. Run it by hand:
+      dotnet run (this project) report corpus REPORT.md, see Program.cs
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Lilia.Research.TexIr</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Remove="corpus/**" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,2 @@
+# Launch-bot #318: these fixtures test byte-exact round trips (CRLF, BOM, Latin-1); git must never convert them.
+* -text

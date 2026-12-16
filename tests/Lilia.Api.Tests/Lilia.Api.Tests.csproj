@@ -33,6 +33,8 @@
     <ProjectReference Include="..\..\src\Lilia.Tools.Api\Lilia.Tools.Api.csproj" />
     <ProjectReference Include="..\..\src\Lilia.Import\Lilia.Import.csproj" />
     <ProjectReference Include="..\..\src\Lilia.Infrastructure\Lilia.Infrastructure.csproj" />
+    <!-- Launch-bot #318 (8 Dec 2026): research only, the TeX IR title-block PoC; tested here, never referenced by the API. -->
+    <ProjectReference Include="..\..\src\Lilia.Research.TexIr\Lilia.Research.TexIr.csproj" />
   </ItemGroup>
 
   <!-- The ASP.NET runtime's data protection, not the NuGet 10.0.2 copy the key store's package would pull at restore

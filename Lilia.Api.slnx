@@ -11,6 +11,7 @@
     <Project Path="src/Lilia.Features.Sharing/Lilia.Features.Sharing.csproj" />
     <Project Path="src/Lilia.Import/Lilia.Import.csproj" />
     <Project Path="src/Lilia.Infrastructure/Lilia.Infrastructure.csproj" />
+    <Project Path="src/Lilia.Research.TexIr/Lilia.Research.TexIr.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Lilia.Admin.Tests/Lilia.Admin.Tests.csproj" />
